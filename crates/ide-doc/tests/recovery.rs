@@ -135,6 +135,45 @@ fn schedule_snapshots_and_cleans_up() {
     assert!(recovery::scan(&dir).unwrap().is_empty());
 }
 
+/// Hardening Q (finding 1): a document closed with `close_keeping` (a tab kept after Move to
+/// Trash, when its Undo window ends or Iridis quits) keeps its unsaved text: the latest text
+/// is written to the given file, and the document's own snapshot goes, so a new document of
+/// the same path cannot overwrite it. A clean one leaves nothing. `close`, used before,
+/// deleted the snapshot: the text was gone.
+#[test]
+fn close_keeping_keeps_the_unsaved_text() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let held = tmp.path().join("held");
+    let file = tmp.path().join("a.ex");
+    fs::write(&file, "defmodule A do\nend\n").unwrap();
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let id = s.open(&file).unwrap();
+    s.get_mut(id).unwrap().insert(0, "# first\n").unwrap();
+    assert!(s.snapshot_all(WAIT));
+    // Typed after the last snapshot: the kept text is the latest.
+    s.get_mut(id).unwrap().insert(0, "# latest\n").unwrap();
+    let kept = held.join("kept-1.snap");
+    s.close_keeping(id, kept.clone()).unwrap();
+    // The same path opened again and edited: its own snapshot, not the kept one.
+    let again = s.open(&file).unwrap();
+    s.get_mut(again).unwrap().insert(0, "# new\n").unwrap();
+    assert!(s.snapshot_all(WAIT));
+    s.close(again).unwrap();
+    // A clean document leaves nothing.
+    let clean = s.open(&file).unwrap();
+    s.close_keeping(clean, held.join("kept-2.snap")).unwrap();
+    drop(s);
+    let r = recovery::read(&kept).expect("the kept text is on disk");
+    assert_eq!(r.text, "# latest\n# first\ndefmodule A do\nend\n");
+    assert_eq!(r.path.as_deref(), Some(file.as_path()));
+    assert!(
+        recovery::scan(&dir).unwrap().is_empty(),
+        "its own snapshot is gone"
+    );
+    assert_eq!(recovery::scan(&held).unwrap().len(), 1);
+}
+
 #[test]
 fn close_deletes_snapshot_and_snapshot_all() {
     let tmp = common::TempDir::new();

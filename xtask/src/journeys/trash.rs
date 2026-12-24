@@ -11,6 +11,14 @@
 //!    undo history survived the close); no file is touched.
 //! 4. Del again, then Ctrl+Z in another file's editor: text undo there, the delete stays;
 //!    the palette's Undo Move to Trash brings `money.ex` back.
+//! 5. Hardening Q (ADR 1182): unsaved text, Del, the folder made read-only, Ctrl+Z: the
+//!    restore fails and the delete stays undoable with its kept tab; the folder writable
+//!    again, Ctrl+Z restores it with the text.
+//! 6. Hardening Q (ADR 1180), a second start with a 4 s Undo window: unsaved text, Del, the
+//!    window ends: the text is kept in `held/` (said so), and Restore Unsaved Changes…
+//!    brings it back into a tab (the file deleted on disk); Ctrl+S recreates it.
+//! 7. A third start: unsaved text, Del, quit at once (nothing to ask: no tab is unsaved).
+//!    A fourth start offers the text; Restore, Ctrl+S.
 
 use std::path::Path;
 use std::time::Duration;
@@ -208,6 +216,181 @@ pub fn trash_undo(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String
             "trash at {} (scratch XDG_DATA_HOME), empty at the end",
             trash.display()
         ));
+
+        // 5. A restore that fails keeps the delete undoable, with its kept tab.
+        type_unsaved(a, UNSAVED)?;
+        delete_in_files(a)?;
+        let folder = money.parent().ok_or("no folder")?.to_path_buf();
+        set_writable(&folder, false)?;
+        a.step("Ctrl/Cmd+Z in Files with the folder read-only");
+        a.key("secondary-z")?;
+        let st = a.wait_state("the restore failed", MIN, |st| {
+            st["status"]["notice"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("Could not restore money.ex"))
+        });
+        set_writable(&folder, true)?;
+        let st = st?;
+        notes.push(format!(
+            "restore into a read-only folder: {:?}",
+            st["status"]["notice"]
+        ));
+        if st["trash_undoable"].as_u64() != Some(1) || !parked_dirty(&st, "money.ex") {
+            return Err(format!(
+                "a failed restore lost its Undo: undoable {}, parked {}",
+                st["trash_undoable"], st["parked"]
+            ));
+        }
+        a.step("Ctrl/Cmd+Z in Files again");
+        a.key("secondary-z")?;
+        a.wait_state(
+            "restored on the second try, with the unsaved text",
+            MIN,
+            |st| {
+                tabs_have(st, "money.ex")
+                    && st["trash_undoable"].as_u64() == Some(0)
+                    && active_text(st).contains(UNSAVED)
+            },
+        )?;
+        // Leave money.ex clean for the next start.
+        a.key("escape")?;
+        a.wait_state("the editor has focus", MIN, |st| st["focus"] == "editor")?;
+        a.key("secondary-z")?;
+        a.wait_state("the typed text undone, clean", MIN, |st| {
+            !active_text(st).contains(UNSAVED) && st["active"]["dirty"] == Value::Bool(false)
+        })?;
+        Ok(())
+    })?;
+
+    // 6. The Undo window ends: the unsaved text is kept, and Restore Unsaved Changes… has it.
+    let held = spec.data_dir().join("recovery/held");
+    let mut short = spec.clone();
+    short
+        .env
+        .push(("IRIDIS_JOURNEY_UNDO_WINDOW_SECS".into(), "4".into()));
+    drive(env, &short, 1, steps, notes, |a, notes| {
+        wait_open(a, &project)?;
+        a.wait_state("the editor has focus", MIN, |st| st["focus"] == "editor")?;
+        go_to_file(a, "money.ex", "lib/sample_bank/money.ex")?;
+        type_unsaved(a, UNSAVED)?;
+        delete_in_files(a)?;
+        a.step("wait for the 4 s Undo window to end");
+        let st = a.wait_state("the Undo window ended", MIN, |st| {
+            st["parked"].as_array().is_some_and(Vec::is_empty)
+                && st["trash_undoable"].as_u64() == Some(0)
+        })?;
+        let kept = held_texts(&held);
+        notes.push(format!(
+            "window ended: notice {:?}, {} held",
+            st["status"]["notice"],
+            kept.len()
+        ));
+        if !kept.iter().any(|t| t.contains(UNSAVED)) {
+            return Err(format!(
+                "the Undo window ended and the unsaved text was dropped (held: {}, notice {:?})",
+                kept.len(),
+                st["status"]["notice"]
+            ));
+        }
+        a.wait_state("the user is told", MIN, |st| {
+            st["status"]["notice"].as_str().is_some_and(|n| {
+                n == "Kept the unsaved changes to money.ex: Restore Unsaved Changes… brings them back"
+            })
+        })?;
+        a.palette("Restore Unsaved Changes…")?;
+        a.wait_find("id:recovery-restore", MIN)?;
+        a.click_id("recovery-restore")?;
+        restored_then_saved(a, &money, UNSAVED)?;
+        Ok(())
+    })?;
+
+    // 7. Quit with a kept tab's unsaved text: nothing to ask, the text is offered next start.
+    const QUIT: &str = " # unsaved at quit";
+    drive(env, &spec, 2, steps, notes, |a, _| {
+        wait_open(a, &project)?;
+        a.wait_state("the editor has focus", MIN, |st| st["focus"] == "editor")?;
+        go_to_file(a, "money.ex", "lib/sample_bank/money.ex")?;
+        type_unsaved(a, QUIT)?;
+        delete_in_files(a)?;
+        Ok(())
+    })?;
+    drive(env, &spec, 3, steps, notes, |a, notes| {
+        a.step("the next start");
+        if a.wait_find("id:recovery-restore", MIN).is_err() {
+            return Err(
+                "after quitting with a kept tab's unsaved text, the next start offered nothing"
+                    .into(),
+            );
+        }
+        a.click_id("recovery-restore")?;
+        restored_then_saved(a, &money, QUIT)?;
+        notes.push("the kept tab's text came back after the quit".into());
         Ok(())
     })
+}
+
+/// Unsaved text at the end of `defmodule SampleBank.Money do`.
+fn type_unsaved(a: &mut super::app::App, text: &str) -> Res<()> {
+    go_to_text(a, "defmodule SampleBank.Money do")?;
+    a.key("end")?;
+    type_q(a, text)?;
+    let want = text.to_owned();
+    a.wait_state("money.ex has unsaved text", MIN, move |st| {
+        active_text(st).contains(&want) && st["active"]["dirty"] == Value::Bool(true)
+    })?;
+    Ok(())
+}
+
+/// Del in Files on the active file: its tab is kept, dirty.
+fn delete_in_files(a: &mut super::app::App) -> Res<()> {
+    a.palette("Reveal Active File in Tree")?;
+    a.palette("Show Files")?;
+    a.wait_state("Files has the keyboard", MIN, |st| st["focus"] == "files")?;
+    a.step("Del in Files");
+    a.key("delete")?;
+    a.wait_state("moved to the trash, tab kept", MIN, |st| {
+        !tabs_have(st, "money.ex") && parked_dirty(st, "money.ex")
+    })?;
+    Ok(())
+}
+
+/// After Restore in the recovery dialog: the tab has `text`, deleted on disk; Ctrl+S writes
+/// it back.
+fn restored_then_saved(a: &mut super::app::App, money: &Path, text: &str) -> Res<()> {
+    let want = text.to_owned();
+    a.wait_state("restored into a tab", MIN, move |st| {
+        tabs_have(st, "money.ex") && active_text(st).contains(&want)
+    })?;
+    a.key("secondary-s")?;
+    a.wait_state("saved", MIN, |st| {
+        st["active"]["dirty"] == Value::Bool(false)
+    })?;
+    let on_disk = std::fs::read_to_string(money).map_err(|e| e.to_string())?;
+    if !on_disk.contains(text) {
+        return Err("the restored text was not saved".into());
+    }
+    Ok(())
+}
+
+fn held_texts(held: &Path) -> Vec<String> {
+    std::fs::read_dir(held)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".snap"))
+                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn set_writable(dir: &Path, yes: bool) -> Res<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = if yes { 0o755 } else { 0o555 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+fn set_writable(_: &Path, _: bool) -> Res<()> {
+    Ok(())
 }

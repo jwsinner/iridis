@@ -49,7 +49,15 @@ pub(crate) struct SnapshotJob {
 
 pub(crate) enum Job {
     Write(SnapshotJob),
-    Delete { key: u64 },
+    Delete {
+        key: u64,
+    },
+    /// Writes the snapshot to `to` (another folder, a name of its own), then deletes the
+    /// document's own snapshot if that write succeeded (`DocStore::close_keeping`).
+    Keep {
+        job: SnapshotJob,
+        to: PathBuf,
+    },
 }
 
 pub(crate) struct Ack {
@@ -89,6 +97,13 @@ impl RecoveryWriter {
                         }
                         Job::Delete { key } => {
                             let _ = fs::remove_file(snapshot_path(&wdir, key));
+                        }
+                        Job::Keep { job, to } => {
+                            // If the write fails, the document's own snapshot (if any) stays
+                            // where it is, and the next start offers it instead.
+                            if write_snapshot_to(&job, &to).is_ok() {
+                                let _ = fs::remove_file(snapshot_path(&wdir, job.key));
+                            }
                         }
                     }
                 }
@@ -227,16 +242,30 @@ fn rope_hash(rope: &Rope) -> u64 {
 }
 
 fn write_snapshot(dir: &Path, j: &SnapshotJob) -> io::Result<()> {
-    let mut header = Vec::with_capacity(512);
-    write_header(j, rope_hash(&j.rope), &mut header);
     let target = snapshot_path(dir, j.key);
     let tmp = dir.join(file_name(j.key, ".snap.tmp"));
-    let mut f = fs::File::create(&tmp)?;
+    write_snapshot_at(j, &target, &tmp)
+}
+
+/// A kept snapshot at `to` (its folder made if needed), through `<to>.tmp`.
+fn write_snapshot_to(j: &SnapshotJob, to: &Path) -> io::Result<()> {
+    if let Some(dir) = to.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut tmp = to.as_os_str().to_owned();
+    tmp.push(".tmp");
+    write_snapshot_at(j, to, Path::new(&tmp))
+}
+
+fn write_snapshot_at(j: &SnapshotJob, target: &Path, tmp: &Path) -> io::Result<()> {
+    let mut header = Vec::with_capacity(512);
+    write_header(j, rope_hash(&j.rope), &mut header);
+    let mut f = fs::File::create(tmp)?;
     write_rope(&mut f, &header, &j.rope)?;
     f.sync_all()?;
     drop(f);
-    if let Err(e) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
+    if let Err(e) = fs::rename(tmp, target) {
+        let _ = fs::remove_file(tmp);
         return Err(e);
     }
     Ok(())

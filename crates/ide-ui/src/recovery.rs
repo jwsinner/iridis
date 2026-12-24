@@ -156,6 +156,25 @@ fn held_dir(dir: &Path) -> PathBuf {
     dir.join("held")
 }
 
+/// A new file name in `held/` for the unsaved text of a document closed without its tab
+/// (a tab kept after Move to Trash whose Undo ended, or at quit; ADR 1180): `kept-<pid>-<n>`,
+/// unique, never a name a running session's snapshots use. `None` without a data folder.
+pub fn kept_path() -> Option<PathBuf> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let held = held_dir(&dir()?);
+    let pid = std::process::id();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    loop {
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = held.join(format!("kept-{pid}-{now}-{n}.snap"));
+        if !p.exists() {
+            return Some(p);
+        }
+    }
+}
+
 /// One recovered file offered to the user.
 pub struct Offer {
     /// The snapshot (`path` is always set: untitled buffers are not offered yet).

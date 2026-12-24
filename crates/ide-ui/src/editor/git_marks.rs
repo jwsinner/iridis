@@ -260,6 +260,15 @@ impl Editors {
         self.tabs.iter().any(|t| t.path == path && t.dirty)
     }
 
+    /// An open file with unsaved edits at `path` or under it (a folder): what a Discard
+    /// of `path` would close (ADR 1180).
+    pub fn dirty_tab_under(&self, path: &Path) -> Option<&Path> {
+        self.tabs
+            .iter()
+            .find(|t| t.dirty && is_under(&t.path, path))
+            .map(|t| t.path.as_path())
+    }
+
     /// The active tab's selected lines, one-based and inclusive (the cursor's line twice
     /// without a selection; a selection ending at a line's start leaves that line out).
     pub fn selected_rows(&self, cx: &App) -> Option<(u32, u32)> {
@@ -345,5 +354,31 @@ impl Editors {
         };
         cx.emit(EditorsEvent::GitHunk(tab.path.clone(), h.row_start + 1));
         true
+    }
+}
+
+/// `path` is `top` or inside it (by component: `lib2/x` is not under `lib`).
+fn is_under(path: &Path, top: &Path) -> bool {
+    path.starts_with(top)
+}
+
+#[cfg(test)]
+mod under_tests {
+    use super::is_under;
+    use std::path::Path;
+
+    /// Hardening Q (finding 1): the Discard guard covers the files under a discarded
+    /// untracked folder. On main it compared whole paths only, so a dirty `new/a.ex` did not
+    /// stop the Discard of `new/`.
+    #[test]
+    fn files_under_a_discarded_folder_count() {
+        assert!(is_under(Path::new("/p/new/a.ex"), Path::new("/p/new")));
+        assert!(is_under(
+            Path::new("/p/new/deep/b.ex"),
+            Path::new("/p/new/")
+        ));
+        assert!(is_under(Path::new("/p/a.ex"), Path::new("/p/a.ex")));
+        assert!(!is_under(Path::new("/p/new2/a.ex"), Path::new("/p/new")));
+        assert!(!is_under(Path::new("/p/a.ex"), Path::new("/p/new")));
     }
 }

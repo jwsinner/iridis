@@ -1637,20 +1637,46 @@ impl Workspace {
         // is not left half-done and is not counted as unsaved (VSC-01).
         self.editors.update(cx, |e, cx| e.settle_saves_blocking(cx));
         let dirty = self.editors.update(cx, |e, _| e.dirty_count());
+        // Tabs closed by a Move to Trash with unsaved text: never saved (that would bring
+        // the file back), never dropped either: shutdown keeps their text for the next start
+        // (ADR 1180). They are counted and named when the question is asked.
+        let parked = self.editors.update(cx, |e, _| e.parked_dirty());
         if dirty == 0 {
-            // Nothing unsaved: drop the (clean) documents' snapshots, if any.
+            // Nothing unsaved in the tabs: drop the (clean) documents' snapshots, if any;
+            // kept tabs' unsaved text is held, so there is nothing to ask.
+            if !parked.is_empty() {
+                log::info!(
+                    "quit: {} kept tab(s) with unsaved text held for the next start",
+                    parked.len()
+                );
+            }
             self.editors.update(cx, |e, _| e.shutdown());
             return true;
         }
-        let msg = if dirty == 1 {
+        let total = dirty + parked.len();
+        let msg = if total == 1 {
             "You have 1 unsaved file.".to_owned()
         } else {
-            format!("You have {dirty} unsaved files.")
+            format!("You have {total} unsaved files.")
+        };
+        let detail = match parked.as_slice() {
+            [] => "Save them before closing?".to_owned(),
+            [one] => format!(
+                "Save them before closing? {one} was moved to the {}: its unsaved text is kept \
+                 and offered when Iridis next starts.",
+                ide_fs::delete::Trash::display_name()
+            ),
+            more => format!(
+                "Save them before closing? {} files were moved to the {}: their unsaved text \
+                 is kept and offered when Iridis next starts.",
+                more.len(),
+                ide_fs::delete::Trash::display_name()
+            ),
         };
         let answer = window.prompt(
             PromptLevel::Warning,
             &msg,
-            Some("Save them before closing?"),
+            Some(&detail),
             &["Save All", "Don't Save", "Cancel"],
             cx,
         );
@@ -1678,7 +1704,8 @@ impl Workspace {
                     _ => false,
                 };
                 if close {
-                    // Saved, or the user chose to drop the edits: no recovery next start.
+                    // Saved, or the user chose to drop the tabs' edits: no recovery for
+                    // them next start (kept tabs' text is held, ADR 1180).
                     this.editors.update(cx, |e, _| e.shutdown());
                     if then_quit {
                         cx.quit();

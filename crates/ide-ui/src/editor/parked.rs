@@ -4,8 +4,9 @@
 //! it. The document stays in the store (its text, unsaved changes and recovery snapshot)
 //! and the tab keeps its editor (the undo history, cursors, folds), out of every group
 //! and closed in the language server. Undo puts the tab back in the focused group, as it
-//! was; when the window for Undo passes, the workspace discards it, which closes the
-//! document as closing the tab would have.
+//! was. When the window for Undo passes, or Iridis quits, the document closes; unsaved text
+//! is never dropped with it: it is kept as a recovery snapshot of its own in `held/`, which
+//! **Restore Unsaved Changes…** and the next start offer (ADR 1180).
 
 use std::path::{Path, PathBuf};
 
@@ -35,6 +36,26 @@ impl Parked {
     /// The documents of every parked tab (closed with the store at shutdown).
     pub(super) fn docs(&self) -> impl Iterator<Item = ide_doc::DocId> + '_ {
         self.tabs.iter().map(|e| e.tab.doc)
+    }
+}
+
+/// Closes a parked document for good, keeping its unsaved text (ADR 1180): a dirty one is
+/// written to a snapshot of its own in the recovery folder's `held/`, offered by Restore
+/// Unsaved Changes… and at the next start. Returns whether text was kept.
+pub(super) fn close_keeping(store: &mut ide_doc::DocStore, doc: ide_doc::DocId) -> bool {
+    let dirty = store.get_mut(doc).is_some_and(|d| d.refresh_dirty());
+    match crate::recovery::kept_path() {
+        Some(to) if dirty => {
+            store.close_keeping(doc, to);
+            true
+        }
+        _ => {
+            if dirty {
+                log::warn!("no recovery folder: unsaved text of a kept tab is not kept");
+            }
+            store.close(doc);
+            false
+        }
     }
 }
 
@@ -147,9 +168,10 @@ impl Editors {
         n
     }
 
-    /// The Undo window passed: closes the parked documents for good (their recovery
-    /// snapshots go, as closing a tab without saving does).
+    /// The Undo window passed: closes the parked documents for good. Unsaved text is kept
+    /// (ADR 1180) and the user is told where.
     pub fn discard_parked(&mut self, ids: &[ParkId], cx: &mut Context<Self>) {
+        let mut kept = Vec::new();
         for id in ids {
             let Some(pos) = self.parked.tabs.iter().position(|e| e.id == *id) else {
                 continue;
@@ -158,8 +180,54 @@ impl Editors {
             if e.tab.dirty {
                 cx.emit(EditorsEvent::EditsDiscarded(e.tab.path.clone()));
             }
-            self.store.close(e.tab.doc);
+            if close_keeping(&mut self.store, e.tab.doc) {
+                log::info!(
+                    "kept the unsaved text of {} (its Undo ended)",
+                    e.tab.path.display()
+                );
+                kept.push(e.tab.title.clone());
+            }
         }
+        if !kept.is_empty() {
+            let what = match kept.as_slice() {
+                [one] => format!("the unsaved changes to {one}"),
+                more => format!("the unsaved changes to {} files", more.len()),
+            };
+            cx.emit(EditorsEvent::Notice(
+                format!("Kept {what}: Restore Unsaved Changes… brings them back").into(),
+            ));
+        }
+    }
+
+    /// Parked tabs with unsaved changes (re-checked against their saved text): counted by
+    /// the quit prompt (ADR 1180).
+    pub fn parked_dirty(&mut self) -> Vec<SharedString> {
+        let mut out = Vec::new();
+        for e in &mut self.parked.tabs {
+            if let Some(d) = self.store.get_mut(e.tab.doc) {
+                e.tab.dirty = d.refresh_dirty();
+            }
+            if e.tab.dirty {
+                out.push(e.tab.title.clone());
+            }
+        }
+        out
+    }
+
+    /// Whether parked tab `id` is of a file at or under `path`.
+    pub fn parked_under(&self, id: ParkId, path: &Path) -> bool {
+        self.parked
+            .tabs
+            .iter()
+            .any(|e| e.id == id && e.tab.path.starts_with(path))
+    }
+
+    /// Which of `ids` are still parked (an Undo that could not reopen them all).
+    pub fn still_parked(&self, ids: &[ParkId]) -> Vec<ParkId> {
+        ids.iter()
+            .copied()
+            .filter(|id| self.parked.tabs.iter().any(|e| e.id == *id))
+            .collect()
     }
 
     /// The active tab's disk flags (deleted on disk, changed-on-disk banner), for the

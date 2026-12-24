@@ -2609,18 +2609,20 @@ impl Editors {
         })
     }
 
-    /// Before the app exits with nothing left to keep (everything saved, or the user chose
-    /// Don't Save): closes every document, which deletes its recovery snapshot, and waits
-    /// for the snapshot writer to finish. Unsaved text that should survive is never passed
-    /// through here (a crash or kill leaves the snapshots for the next start).
+    /// Before the app exits with nothing left to keep in the tabs (everything saved, or the
+    /// user chose Don't Save): closes every document, which deletes its recovery snapshot,
+    /// and waits for the snapshot writer to finish. Tabs kept after a Move to Trash end
+    /// their Undo with the session (ADR 1092), but their unsaved text is kept, in `held/`,
+    /// for the next start (ADR 1180).
     pub fn shutdown(&mut self) {
         let mut store = std::mem::take(&mut self.store);
         for t in &self.tabs {
             store.close(t.doc);
         }
-        // Tabs closed by a delete: their Undo ends with the session (ADR 1092).
         for doc in self.parked.docs() {
-            store.close(doc);
+            if parked::close_keeping(&mut store, doc) {
+                log::info!("quit: the unsaved text of a kept tab is held for the next start");
+            }
         }
         drop(store);
         crate::recovery::release_instance_dir();
