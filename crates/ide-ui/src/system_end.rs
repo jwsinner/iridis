@@ -180,13 +180,28 @@ fn give_up(code: i32, msg: String) -> ! {
 
 /// Ends the process now with `code` (no destructors, no quit hooks; the crash reaper ends
 /// what Iridis owned).
+///
+/// On Windows that is `TerminateProcess` on Iridis itself, the counterpart of `_exit`, and
+/// never `ExitProcess` (what `std::process::exit` calls): `ExitProcess` ends the other
+/// threads and then runs every DLL's process-detach under the loader lock, which can wait
+/// for ever on a lock a killed thread held (a graphics driver's, mid-frame), the very hang
+/// the budget is there to end (ADR 1381).
 fn exit_now(code: i32) -> ! {
     #[cfg(unix)]
     {
         // SAFETY: `_exit` ends the process at once; nothing runs after it.
         unsafe { libc::_exit(code) }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY: the pseudo-handle of the current process needs no closing; terminating
+        // it ends every thread, this one included, with no DLL notifications.
+        unsafe { TerminateProcess(GetCurrentProcess(), code as u32) };
+        // Only if Windows refused: end without process-detach all the same.
+        std::process::abort()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         std::process::exit(code)
     }
@@ -568,14 +583,20 @@ mod tests {
                         i += 1;
                     }
                 }
-            } else if c == 'r' && (i == 0 || !ident(b[i - 1])) && {
-                let mut j = i + 1;
-                while b.get(j) == Some(&'#') {
-                    j += 1;
+            } else if c == 'r'
+                && (i == 0
+                    || !ident(b[i - 1])
+                    || (matches!(b[i - 1], 'b' | 'c') && (i == 1 || !ident(b[i - 2]))))
+                && {
+                    let mut j = i + 1;
+                    while b.get(j) == Some(&'#') {
+                        j += 1;
+                    }
+                    b.get(j) == Some(&'"')
                 }
-                b.get(j) == Some(&'"')
-            } {
-                // A raw string: `r"…"`, `r#"…"#`.
+            {
+                // A raw string: `r"…"`, `r#"…"#`, and the byte and C ones after a `b` or `c`
+                // (`br"…"`, `cr#"…"#`), where a `\` is no escape (ADR 1384).
                 let mut j = i + 1;
                 while b[j] == '#' {
                     j += 1;
@@ -720,6 +741,26 @@ mod tests {
             0,
             "a raw string"
         );
+        // Hardening batch AK (ADR 1384): byte and C raw strings, where `\` escapes nothing.
+        assert_eq!(
+            found("let s = br\"\\\"; cx.quit();"),
+            1,
+            "a byte raw string"
+        );
+        assert_eq!(
+            found("let s = br#\"x\\\"#; cx.quit();"),
+            1,
+            "a byte raw string with hashes"
+        );
+        assert_eq!(found("let s = cr\"\\\"; cx.quit();"), 1, "a C raw string");
+        assert_eq!(
+            found("let s = br\"cx.quit()\";"),
+            0,
+            "inside a byte raw string"
+        );
+        assert_eq!(found("let s = b\"cx.quit()\";"), 0, "inside a byte string");
+        assert_eq!(found("let br = 1; cx.quit();"), 1, "a name ending in br");
+        assert_eq!(found("let abr = r\"x\"; cx.quit();"), 1);
         assert_eq!(found("self.terminal.quit();"), 0, "not GPUI's");
         assert_eq!(found("fn quit(cx: &mut App) {}"), 0, "a definition");
     }

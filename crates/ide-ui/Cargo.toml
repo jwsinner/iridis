@@ -89,6 +89,11 @@ objc2 = "0.6.5"
 # 1301): its NSView; already in the tree through gpui.
 raw-window-handle = "0.6.2"
 
+[target.'cfg(windows)'.dependencies]
+# The budget's exit at once is `TerminateProcess` on Iridis itself, never `ExitProcess`
+# (ADR 1381); already in the tree through ide-proc, same version and feature.
+windows-sys = { version = "0.61.2", features = ["Win32_System_Threading"] }
+
 [target.'cfg(unix)'.dependencies]
 # The system ends Iridis (ADR 1300): SIGTERM, SIGHUP and SIGINT through a self-pipe, and a
 # second signal exits at once; already in the tree through alacritty_terminal (ide-term).
