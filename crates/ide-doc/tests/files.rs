@@ -112,7 +112,7 @@ fn saves_refuse_to_overwrite_external_changes() {
 
     // The user chooses "Overwrite".
     let done = d.save_job().unwrap().force().run().unwrap();
-    d.finish_save(done);
+    assert!(matches!(d.finish_save(done), ide_doc::Finished::Saved));
     assert_eq!(fs::read_to_string(&p).unwrap(), "mine");
     assert!(!d.is_dirty());
 
@@ -153,7 +153,7 @@ fn background_save_while_typing() {
     d.insert(4, "e").unwrap(); // typing continues
     let done = handle.join().unwrap().unwrap();
     assert_eq!(done.version().get(), 2);
-    d.finish_save(done);
+    assert!(matches!(d.finish_save(done), ide_doc::Finished::Saved));
     assert!(d.is_dirty(), "changed while saving");
     assert_eq!(fs::read_to_string(&p).unwrap(), "abcd");
 }
@@ -168,7 +168,7 @@ fn save_as_untitled_and_reload() {
     assert!(matches!(d.save(), Err(SaveError::NoPath)));
     let p = dir.path().join("new.ex");
     let done = d.save_as_job(&p).unwrap().run().unwrap();
-    d.finish_save(done);
+    assert!(matches!(d.finish_save(done), ide_doc::Finished::Saved));
     assert_eq!(d.path(), Some(p.as_path()));
     assert!(!d.is_dirty());
     // Save-as over an existing other file is a conflict unless forced.

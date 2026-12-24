@@ -2376,6 +2376,26 @@ any step that fails, with a screenshot and Iridis's log.
    Iridis ends itself within about 4 seconds. Its log (`iridis.log`) ends with "system end:
    still running 4.0 s after a quit Iridis did not start …: exiting now", or a clean end.
 
+## Review of the system end (hardening AK)
+
+Batch AK (ADRs 1380–1384) fixes the review findings of batch AI. Linux runs them in `cargo
+xtask crash` (`rename-mid-save`, `sigterm-mid-save`); the Windows exit at once and Windows'
+own rename and file-sharing rules run unseen (xwin clippy). Report any step that fails,
+with a screenshot and Iridis's log.
+
+1. **The end's exit at once.** As in the hardening AI step 3: open a file from a network
+   share, disconnect the share, press Ctrl+S in that file and sign out at once. Iridis must
+   be gone within about 5 seconds (no "Iridis is preventing you from signing out" after
+   that). After signing back in: Iridis's log (`iridis.log`) ends with "system end: still
+   running 4.0 s after …: exiting now", or a clean end; Event Viewer → Windows Logs →
+   Application has **no** "Application Error" or Windows Error Reporting entry for
+   `iridis.exe` at that time (the exit is `TerminateProcess`, not a crash).
+2. **A rename while a save is running.** In a file on a network share (or a slow USB stick),
+   type a line, press Ctrl+S and at once rename the file in Files (F2, a new name, Enter).
+   When the save ends: the tab shows the new name and no unsaved dot, the renamed file has
+   the line, and **no file with the old name** is in the folder (refresh Explorer). No
+   question about the old name is asked.
+
 ## Vim Ctrl-o (hardening AH)
 
 Batch AH fixed the findings of a review of batch AE (ADRs 1350–1358). Linux runs them in

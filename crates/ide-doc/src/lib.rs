@@ -25,7 +25,9 @@ pub mod reformat;
 mod store;
 mod text;
 
-pub use document::{Applied, Document, EditError, Snapshot, SyncError, Transaction, ViewEdit};
+pub use document::{
+    Applied, Document, EditError, Finished, Snapshot, SyncError, Transaction, ViewEdit,
+};
 pub use history::HistoryLimits;
 pub use id::{DocId, Version};
 pub use io::{

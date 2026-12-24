@@ -359,6 +359,12 @@ pub struct SaveJob {
     pub(crate) encoding: Encoding,
     pub(crate) expected: Option<DiskStamp>,
     pub(crate) force: bool,
+    /// A save as: the document takes this path when it ends. Otherwise the save is of the
+    /// document's own file, which may move before it ends (ADR 1380).
+    pub(crate) save_as: bool,
+    /// A save that wrote the document's old path after its file moved: removed once this
+    /// job has put the same bytes where the file is now (ADR 1380).
+    pub(crate) stray: Option<Box<SaveDone>>,
     pub(crate) gate: Arc<SaveGate>,
 }
 
@@ -379,6 +385,10 @@ pub struct SaveDone {
     pub(crate) rope: Rope,
     pub(crate) version: Version,
     pub(crate) stamp: DiskStamp,
+    pub(crate) save_as: bool,
+    pub(crate) force: bool,
+    /// A stray file of an earlier save that could not be removed (ADR 1380).
+    pub(crate) stray_left: Option<PathBuf>,
 }
 
 impl SaveDone {
@@ -395,6 +405,60 @@ impl SaveDone {
     /// Where it was written.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// A file an earlier save of this document wrote at its old path after the file moved,
+    /// which this save could not remove (ADR 1380): worth a line in the log.
+    pub fn stray_left(&self) -> Option<&Path> {
+        self.stray_left.as_deref()
+    }
+
+    /// This result moved to `path` with the file it wrote, stamped `stamp` there.
+    fn moved_to(&self, path: &Path, stamp: DiskStamp) -> SaveDone {
+        SaveDone {
+            path: path.to_path_buf(),
+            stamp,
+            stray_left: None,
+            ..self.clone()
+        }
+    }
+}
+
+/// The stamp of `path` if it holds exactly the bytes `stamp` describes (unchanged, or the
+/// same bytes with another time).
+fn holds(path: &Path, stamp: &DiskStamp) -> Option<DiskStamp> {
+    match disk_state(path, stamp) {
+        Ok(DiskState::Unchanged) => Some(*stamp),
+        Ok(DiskState::Touched(now)) => Some(now),
+        _ => None,
+    }
+}
+
+/// Removes `stray` (a save's file at its document's old path, ADR 1380) once `done` put the
+/// same bytes at the document's path, if it is still exactly what that save wrote (same
+/// bytes and time: a file someone made there since is left alone). `Some` with its path if
+/// it is ours and could not be removed.
+fn remove_stray(stray: &SaveDone, done: &SaveDone) -> Option<PathBuf> {
+    if stray.path == done.path
+        || stray.stamp.len != done.stamp.len
+        || stray.stamp.hash != done.stamp.hash
+    {
+        return None;
+    }
+    let ours = holds(&stray.path, &stray.stamp)
+        .is_some_and(|now| now.modified.is_some() && now.modified == stray.stamp.modified);
+    if !ours {
+        return None;
+    }
+    match fs::remove_file(&stray.path) {
+        Ok(()) => {
+            if let Some(dir) = stray.path.parent() {
+                ide_write::sync_dir(dir);
+            }
+            None
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(stray.path.clone()),
     }
 }
 
@@ -429,30 +493,51 @@ impl SaveJob {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let ours = last.as_ref().filter(|w| w.path == self.path);
-        if let Some(w) = ours {
+        // The document's own last write: to this path, or (a save of the document's own
+        // file) to the path it had, the file having moved here with those bytes since
+        // (ADR 1380). Its stamp is the file's here.
+        let ours = last.as_ref().and_then(|w| {
+            if w.path == self.path {
+                Some((w, w.stamp, false))
+            } else if !self.save_as {
+                holds(&self.path, &w.stamp).map(|now| (w, now, true))
+            } else {
+                None
+            }
+        });
+        if let Some((w, now, moved)) = ours {
             // A newer version is already written; or this very version is, and the file is
             // still as written (a second Ctrl+S, or waiting at close for a save in flight).
             let same_on_disk = || {
-                matches!(
-                    disk_state(&self.path, &w.stamp),
-                    Ok(DiskState::Unchanged | DiskState::Touched(_))
-                )
+                moved
+                    || matches!(
+                        disk_state(&self.path, &w.stamp),
+                        Ok(DiskState::Unchanged | DiskState::Touched(_))
+                    )
             };
             if w.version > self.version
                 || (w.version == self.version && !self.force && same_on_disk())
             {
-                return Ok(w.clone());
+                let mut done = if moved {
+                    w.moved_to(&self.path, now)
+                } else {
+                    w.clone()
+                };
+                if moved {
+                    *last = Some(done.clone());
+                }
+                done.stray_left = self.stray.as_deref().and_then(|s| remove_stray(s, &done));
+                return Ok(done);
             }
         }
         if !self.force {
-            check_unchanged(&self.path, self.expected, ours.map(|w| w.stamp))?;
+            check_unchanged(&self.path, self.expected, ours.map(|(_, now, _)| now))?;
         }
         let w = ide_write::write_with(&self.path, &SAVE, |mut out| {
             write_rope(&mut out, self.encoding.bom(), &self.rope)
         })?;
         let (len, hash) = w.value;
-        let done = SaveDone {
+        let mut done = SaveDone {
             path: self.path,
             rope: self.rope,
             version: self.version,
@@ -461,8 +546,12 @@ impl SaveJob {
                 modified: w.modified,
                 hash,
             },
+            save_as: self.save_as,
+            force: self.force,
+            stray_left: None,
         };
         *last = Some(done.clone());
+        done.stray_left = self.stray.as_deref().and_then(|s| remove_stray(s, &done));
         Ok(done)
     }
 }

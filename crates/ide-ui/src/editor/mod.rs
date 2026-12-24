@@ -72,7 +72,8 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::*;
 use ide_doc::{
-    DiskStamp, DiskState, DocId, DocStore, LoadedFile, Recovered, SaveError, SaveJob, ViewEdit,
+    DiskStamp, DiskState, DocId, DocStore, Finished, LoadedFile, Recovered, SaveError, SaveJob,
+    ViewEdit,
 };
 use ide_fs::watch::{FsBatch, FsChange};
 use ide_index::ParsedFile;
@@ -1903,6 +1904,21 @@ impl Editors {
                 return;
             }
         };
+        self.run_save(ix, job, then_close, window, cx);
+    }
+
+    /// Runs `job`, a save of tab `ix`'s document, on a background thread and records its
+    /// result. A save whose file moved before it ended is made again where the file is now
+    /// (ADR 1380), still in flight for the quit and the system end.
+    fn run_save(
+        &mut self,
+        ix: usize,
+        job: SaveJob,
+        then_close: Option<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(ix) else { return };
         let path = tab.path.clone();
         let state = tab.state.clone();
         let doc_id = tab.doc;
@@ -1915,14 +1931,31 @@ impl Editors {
         self.lsp_flush_tab(ix);
         crate::perf::mark(crate::perf::Phase::SaveIssued);
         let issued = Instant::now();
+        let captured = job.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (result, written) = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::journey::slow_save();
+                    crate::journey::slow_save(job.path());
                     (job.run(), Instant::now())
                 })
                 .await;
+            // A save that failed because its file moved first (the old path was gone) is
+            // made where the file is now, without a question about the old name.
+            if result.is_err() {
+                let again = this.update_in(cx, |this, window, cx| {
+                    let ix = this.tabs.iter().position(|t| t.state == state)?;
+                    this.follow_rename_reported_during_save(ix, cx);
+                    let doc = this.store.get(this.tabs[ix].doc)?;
+                    let again = doc.save_job_after_move(&captured)?;
+                    this.run_save(ix, again, then_close, window, cx);
+                    this.save_ended(doc_id, version, false, window, cx);
+                    Some(())
+                });
+                if matches!(again, Ok(Some(()))) {
+                    return;
+                }
+            }
             match result {
                 Ok(done) => {
                     this.update_in(cx, |this, window, cx| {
@@ -1930,12 +1963,29 @@ impl Editors {
                             this.save_ended(doc_id, version, true, window, cx);
                             return;
                         };
-                        let tab = &mut this.tabs[ix];
-                        if let Some(doc) = this.store.get_mut(tab.doc) {
-                            tab.disk_version = Some(done.version());
-                            doc.finish_save(done);
-                            tab.dirty = doc.is_dirty();
+                        if let Some(stray) = done.stray_left() {
+                            log::warn!("save: could not remove {stray:?} after its file moved");
                         }
+                        this.follow_rename_reported_during_save(ix, cx);
+                        let v = done.version();
+                        let finished = this
+                            .store
+                            .get_mut(this.tabs[ix].doc)
+                            .map(|doc| (doc.finish_save(done), doc.is_dirty()));
+                        match finished {
+                            Some((Finished::Moved(again), _)) => {
+                                // The file moved while the save ran (ADR 1380).
+                                this.run_save(ix, again, then_close, window, cx);
+                                this.save_ended(doc_id, version, true, window, cx);
+                                return;
+                            }
+                            Some((Finished::Saved, dirty)) => {
+                                this.tabs[ix].disk_version = Some(v);
+                                this.tabs[ix].dirty = dirty;
+                            }
+                            None => {}
+                        }
+                        let tab = &mut this.tabs[ix];
                         tab.conflict = None;
                         tab.deleted = false;
                         let saved = tab.path.clone();
@@ -2054,6 +2104,28 @@ impl Editors {
             }
         })
         .detach();
+    }
+
+    /// A save of tab `ix` ended: a rename of its file the watcher reported meanwhile (put
+    /// off while the save ran, ADR 1252) is followed now, before the save is finished, so a
+    /// save that wrote the old name after the move is made again at the new one and the file
+    /// it left at the old name goes (ADR 1380). Its stale check is no reason to wait: the
+    /// save that follows checks the new file itself.
+    fn follow_rename_reported_during_save(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let Some(to) = tab.disk_read.moved.clone() else {
+            return;
+        };
+        if to == tab.path {
+            self.tabs[ix].disk_read.moved = None;
+            return;
+        }
+        log::info!(
+            "{} was renamed to {} while its save ran: followed",
+            tab.path.display(),
+            to.display()
+        );
+        self.move_tab(ix, to, cx);
     }
 
     fn is_saving(&self, doc: DocId) -> bool {
@@ -2326,21 +2398,52 @@ impl Editors {
         let pending = std::mem::take(&mut self.saving);
         let n = pending.len();
         self.save_again.clear();
+        let t0 = Instant::now();
         for f in pending {
-            let r = f.job.run();
-            let Some(tab) = self.tabs.iter_mut().find(|t| t.doc == f.doc) else {
-                continue;
-            };
-            match (r, self.store.get_mut(f.doc)) {
-                (Ok(done), Some(doc)) => {
-                    tab.disk_version = Some(done.version());
-                    doc.finish_save(done);
-                    tab.dirty = doc.is_dirty();
-                    tab.conflict = None;
+            let mut job = f.job;
+            // A save whose file moved before it ended is made again where the file is now
+            // (ADR 1380); a second move during that is not followed again.
+            for _ in 0..2 {
+                let r = job.clone().run();
+                let Some(ix) = self.tabs.iter().position(|t| t.doc == f.doc) else {
+                    break;
+                };
+                self.follow_rename_reported_during_save(ix, cx);
+                let tab = &mut self.tabs[ix];
+                let Some(doc) = self.store.get_mut(f.doc) else {
+                    break;
+                };
+                match r {
+                    Ok(done) => {
+                        if let Some(stray) = done.stray_left() {
+                            log::warn!("save: could not remove {stray:?} after its file moved");
+                        }
+                        let v = done.version();
+                        match doc.finish_save(done) {
+                            Finished::Saved => {
+                                tab.disk_version = Some(v);
+                                tab.dirty = doc.is_dirty();
+                                tab.conflict = None;
+                                break;
+                            }
+                            Finished::Moved(again) => job = again,
+                        }
+                    }
+                    Err(e) => match doc.save_job_after_move(&job) {
+                        Some(again) => job = again,
+                        None => {
+                            log::warn!("save {:?}: {e}", tab.path);
+                            break;
+                        }
+                    },
                 }
-                (Err(e), _) => log::warn!("save {:?}: {e}", tab.path),
-                _ => {}
             }
+        }
+        if n > 0 {
+            log::info!(
+                "saves in flight: {n} settled in {} ms",
+                t0.elapsed().as_millis()
+            );
         }
         cx.notify();
         n
@@ -2837,24 +2940,60 @@ impl Editors {
                     jobs.into_iter()
                         .map(|(doc, state, title, job)| {
                             let version = job.version();
-                            (doc, state, title, version, job.run(), Instant::now())
+                            let r = job.clone().run();
+                            (doc, state, title, version, job, r, Instant::now())
                         })
                         .collect::<Vec<_>>()
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 let mut failed = Vec::new();
-                for (doc_id, state, title, version, result, written) in done {
+                for (doc_id, state, title, version, job, result, written) in done {
                     let ok = result.is_ok();
+                    let ix = this.tabs.iter().position(|t| t.state == state);
+                    if let Some(ix) = ix {
+                        this.follow_rename_reported_during_save(ix, cx);
+                    }
+                    // A save whose file moved before it ended is made again where the file
+                    // is now (ADR 1380), as an ordinary save of the tab.
+                    let again = match (&result, ix) {
+                        (Err(_), Some(ix)) => this
+                            .store
+                            .get(this.tabs[ix].doc)
+                            .and_then(|d| d.save_job_after_move(&job)),
+                        _ => None,
+                    };
+                    if let (Some(again), Some(ix)) = (again, ix) {
+                        this.run_save(ix, again, None, window, cx);
+                        this.save_ended(doc_id, version, false, window, cx);
+                        continue;
+                    }
                     match result {
                         Ok(done) => {
-                            if let Some(ix) = this.tabs.iter().position(|t| t.state == state) {
-                                let tab = &mut this.tabs[ix];
-                                if let Some(doc) = this.store.get_mut(tab.doc) {
-                                    tab.disk_version = Some(done.version());
-                                    doc.finish_save(done);
-                                    tab.dirty = doc.is_dirty();
+                            if let Some(ix) = ix {
+                                if let Some(stray) = done.stray_left() {
+                                    log::warn!(
+                                        "save: could not remove {stray:?} after its file moved"
+                                    );
                                 }
+                                let v = done.version();
+                                let finished = this
+                                    .store
+                                    .get_mut(this.tabs[ix].doc)
+                                    .map(|doc| (doc.finish_save(done), doc.is_dirty()));
+                                match finished {
+                                    Some((Finished::Moved(again), _)) => {
+                                        this.run_save(ix, again, None, window, cx);
+                                        this.save_ended(doc_id, version, true, window, cx);
+                                        continue;
+                                    }
+                                    Some((Finished::Saved, dirty)) => {
+                                        this.tabs[ix].disk_version = Some(v);
+                                        this.tabs[ix].dirty = dirty;
+                                    }
+                                    None => {}
+                                }
+                                let tab = &mut this.tabs[ix];
                                 tab.conflict = None;
                                 tab.deleted = false;
                                 let path = tab.path.clone();

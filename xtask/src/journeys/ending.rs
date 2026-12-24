@@ -43,6 +43,15 @@
 //!   is torn, and the next start offers the last snapshot written before.
 //! - `display-gone-hung-save`: the display goes away (no signal) and the end hangs after the
 //!   text was kept, as a save on a stuck network mount: the budget ends Iridis all the same.
+//!
+//! Hardening batch AK (ADRs 1380–1384):
+//!
+//! - `sigterm-mid-save` now holds the save inside its write, with the document's save lock
+//!   taken (`IRIDIS_JOURNEY_SLOW_SAVE_MS`, ADR 1383), and checks that the end waited for it.
+//! - `rename-mid-save`: Ctrl+S, and the file renamed in Iridis while the save is inside its
+//!   write, so the write lands at the old name: the tab ends clean at the new name with the
+//!   saved text, no file is left at the old name, nothing is asked, and the next start
+//!   offers nothing (ADR 1380).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -772,8 +781,30 @@ pub(super) fn rename_mid_edit(
     }
 }
 
-/// Ctrl+S, more typing, then `SIGTERM` while the save is in flight: the next start offers
-/// the newer text without a false "changed on disk" (ADR 1361).
+/// How long `sigterm-mid-save` holds its save inside the write (ADR 1383): long enough that
+/// the end has to wait for it, short enough to stay well inside the 4 s budget.
+const SAVE_HELD: Duration = Duration::from_millis(2500);
+
+/// The log line the driver build writes when a held save reaches its hold.
+const HELD_LOG: &str = "journey: a save is held";
+
+/// The log line the driver build writes when a held save goes on to its rename.
+const HELD_GOES_ON: &str = "journey: the held save goes on";
+
+/// Waits for the save just started to be held inside its write (more than `seen` held
+/// lines); a build whose hook holds the save elsewhere (before its lock, as before ADR 1383)
+/// writes no such line: noted in `found` after 3 s, and the case goes on.
+fn wait_held(a: &mut App, seen: usize, found: &mut Vec<String>) {
+    if a.wait_log_after(HELD_LOG, seen, Duration::from_secs(3))
+        .is_err()
+    {
+        found.push("the save was never held inside its write (no held-save log line)".into());
+    }
+}
+
+/// Ctrl+S, more typing, then `SIGTERM` while the save is inside its write: the end waits for
+/// it, and the next start offers the newer text without a false "changed on disk"
+/// (ADRs 1361, 1383).
 pub(super) fn sigterm_mid_save(
     env: &mut Env,
     steps: &mut Vec<String>,
@@ -783,8 +814,10 @@ pub(super) fn sigterm_mid_save(
     let file = project.join("lib/sample_bank/money.ex");
     let mut spec = env.spec("sigterm-mid-save", vec![s(&project), s(&file)], &project);
     spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
-    spec.env
-        .push(("IRIDIS_JOURNEY_SLOW_SAVE_MS".into(), "4000".into()));
+    spec.env.push((
+        "IRIDIS_JOURNEY_SLOW_SAVE_MS".into(),
+        SAVE_HELD.as_millis().to_string(),
+    ));
     let saved = "# hai line saved by Ctrl+S";
     let newest = "# hai typed while the save was in flight";
     let mut found: Vec<String> = Vec::new();
@@ -792,22 +825,55 @@ pub(super) fn sigterm_mid_save(
     let r = (|| -> Res<()> {
         super::flows::wait_open(&mut a, &project)?;
         type_unsaved(&mut a, "defmodule SampleBank.Money do", saved)?;
-        a.step("Ctrl+S: the save waits 4 s before it writes");
+        a.step("Ctrl+S: the save is held inside its write");
+        let held = a.log_count(HELD_LOG);
         a.key("secondary-s")?;
+        let t_save = Instant::now();
+        wait_held(&mut a, held, &mut found);
         type_newest(&mut a, newest)?;
         let t0 = Instant::now();
+        let left = SAVE_HELD.saturating_sub(t0 - t_save);
         a.signal("TERM")?;
         let st = a.wait_exit(MIN)?;
+        let took = t0.elapsed();
         notes.push(format!(
-            "SIGTERM to exit: {:.2} s ({st})",
-            t0.elapsed().as_secs_f64()
+            "SIGTERM to exit: {:.2} s ({st}); the save had {:.2} s of its hold left",
+            took.as_secs_f64(),
+            left.as_secs_f64()
         ));
         if !st.success() {
             found.push(format!("the app ended by the signal itself ({st})"));
         }
+        if took > EXIT_WITHIN {
+            found.push(format!("the exit took {:.1} s", took.as_secs_f64()));
+        }
         let log = a.log_text();
         if let Some(l) = log.lines().find(|l| l.contains("kept for the next start")) {
             notes.push(l.trim().to_owned());
+        }
+        // The end waited for the save mid-write: the settle took about what was left of it.
+        let settled = log
+            .lines()
+            .find(|l| l.contains("saves in flight: 1 settled in"))
+            .and_then(|l| l.split("settled in ").nth(1))
+            .and_then(|r| r.split(" ms").next())
+            .and_then(|n| n.trim().parse::<u64>().ok());
+        match settled {
+            Some(ms) => {
+                notes.push(format!("the end waited {ms} ms for the save in flight"));
+                let want = left.saturating_sub(Duration::from_millis(400));
+                if Duration::from_millis(ms) < want {
+                    found.push(format!(
+                        "the end waited {ms} ms for a save with {} ms of its hold left: it \
+                         did not wait for the save mid-write",
+                        left.as_millis()
+                    ));
+                }
+            }
+            None => found.push("the end settled no save in flight".into()),
+        }
+        if !log.contains(HELD_GOES_ON) {
+            found.push("the held save never finished its write".into());
         }
         let disk = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
         if !disk.contains(saved) || disk.contains(newest) {
@@ -855,6 +921,145 @@ pub(super) fn sigterm_mid_save(
         b.wait_state("saved", MIN, |st| {
             st["active"]["dirty"] == Value::Bool(false)
         })?;
+        quit_clean(&mut b, notes)
+    })();
+    keep(env, &mut b, steps, "restart");
+    r?;
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(found.join("; "))
+    }
+}
+
+/// Ctrl+S, then the file renamed in Iridis while the save is inside its write, so the write
+/// lands at the old name after the move: the save is made again at the new name and the
+/// file at the old name goes; nothing is asked; the next start offers nothing (ADR 1380).
+pub(super) fn rename_mid_save(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    const HELD: Duration = Duration::from_millis(7000);
+    let project = copy_fixture(env, "rename-mid-save", "library")?;
+    let from = project.join("lib/sample_bank/money.ex");
+    let to = project.join("lib/sample_bank/money_renamed.ex");
+    let mut spec = env.spec("rename-mid-save", vec![s(&project), s(&from)], &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    spec.env.push((
+        "IRIDIS_JOURNEY_SLOW_SAVE_MS".into(),
+        HELD.as_millis().to_string(),
+    ));
+    let saved = "# hai line saved by Ctrl+S, then the file renamed";
+    let mut found: Vec<String> = Vec::new();
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        super::flows::wait_open(&mut a, &project)?;
+        type_unsaved(&mut a, "defmodule SampleBank.Money do", saved)?;
+        a.step("Ctrl+S: the save is held inside its write");
+        let held = a.log_count(HELD_LOG);
+        let went_on = a.log_count(HELD_GOES_ON);
+        a.key("secondary-s")?;
+        let t_save = Instant::now();
+        a.palette("Rename…")?;
+        super::flows::fill_input(
+            &mut a,
+            "the new name",
+            |_, v| v == "money.ex",
+            "money_renamed.ex",
+        )?;
+        a.key("enter")?;
+        // The rename on disk, while the save is still held (the tab follows it when the save
+        // ends: a rename reported during a save is put off until then, ADR 1252).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !to.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let renamed_at = t_save.elapsed();
+        let still_held = a.log_count(HELD_GOES_ON) == went_on;
+        if !to.exists() {
+            return Err("the file was not renamed on disk".into());
+        }
+        notes.push(format!(
+            "renamed on disk {:.2} s after Ctrl+S, inside the save's {:.1} s hold",
+            renamed_at.as_secs_f64(),
+            HELD.as_secs_f64()
+        ));
+        if a.log_count(HELD_LOG) <= held {
+            found.push("the save was never held inside its write (no held-save log line)".into());
+        } else if !still_held || renamed_at >= HELD {
+            return Err("the rename came after the held save had written".into());
+        }
+        a.wait_state("the tab follows the rename", MIN, |st| {
+            st["active"]["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("money_renamed.ex"))
+        })?;
+        // The held write lands, at the old name; the save is then made at the new one.
+        let t0 = Instant::now();
+        let clean = a.wait_state("the tab is saved at the new name", MIN, |st| {
+            st["active"]["dirty"] == Value::Bool(false) || st["dialog"] == Value::Bool(true)
+        });
+        let st = a.state().ok_or("no probe state")?;
+        if clean.is_err() || st["dialog"] == Value::Bool(true) {
+            found.push(format!(
+                "the save asked a question or never ended (dialog {}, notice {:?}, dirty {})",
+                st["dialog"], st["status"]["notice"], st["active"]["dirty"]
+            ));
+        } else {
+            notes.push(format!(
+                "saved at the new name {:.2} s after the rename",
+                t0.elapsed().as_secs_f64()
+            ));
+        }
+        let path = st["active"]["path"].as_str().unwrap_or("").to_owned();
+        if !path.ends_with("money_renamed.ex") {
+            found.push(format!("the tab is at {path}"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        if from.exists() {
+            let left = std::fs::read_to_string(&from).unwrap_or_default();
+            found.push(format!(
+                "a file is left at the old name ({})",
+                if left.contains(saved) {
+                    "holding the saved text"
+                } else {
+                    "without the saved text"
+                }
+            ));
+        }
+        if !std::fs::read_to_string(&to)
+            .unwrap_or_default()
+            .contains(saved)
+        {
+            found.push("the renamed file lacks the saved text".into());
+        }
+        let temps = stray_temps(&project);
+        if !temps.is_empty() {
+            found.push(format!("temporary files left: {temps:?}"));
+        }
+        a.kill()?;
+        super::check_reaped(&a.seen, Duration::from_secs(15))
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    // The next start opens the file at its new name.
+    let mut next = spec.clone();
+    next.args = vec![s(&project), s(&to)];
+    let mut b = App::start(&next, 1)?;
+    let r = (|| -> Res<()> {
+        super::flows::wait_open(&mut b, &project)?;
+        if b.wait_find("id:recovery-restore", Duration::from_secs(5))
+            .is_ok()
+        {
+            found.push("the next start offered unsaved text for a saved file".into());
+            b.click_id("recovery-later")?;
+        } else {
+            notes.push("the next start offered nothing".into());
+        }
+        if from.exists() {
+            found.push("the next start made the old file again".into());
+        }
         quit_clean(&mut b, notes)
     })();
     keep(env, &mut b, steps, "restart");

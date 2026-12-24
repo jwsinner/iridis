@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use ide_doc::{DocStore, RecoveryPolicy, recovery};
+use ide_doc::{DocStore, Finished, RecoveryPolicy, recovery};
 
 const CHILD_ENV: &str = "IDE_DOC_CRASH_CHILD";
 const WAIT: Duration = Duration::from_secs(10);
@@ -413,7 +413,10 @@ fn a_save_finished_after_the_snapshot_leaves_no_disk_change() {
     assert!(s.snapshot_all(WAIT));
     // ...then the save in flight finishes and is recorded...
     let done = job.run().unwrap();
-    s.get_mut(id).unwrap().finish_save(done);
+    assert!(matches!(
+        s.get_mut(id).unwrap().finish_save(done),
+        Finished::Saved
+    ));
     assert!(s.get(id).unwrap().is_dirty(), "typed after the save");
     // ...and the snapshots are written again.
     assert!(s.snapshot_all(WAIT));
@@ -559,4 +562,62 @@ fn close_without_waiting_does_not_wait_for_a_stuck_writer() {
     drop(s);
     let _ = reader.join();
     assert!(took < Duration::from_secs(1), "closing took {took:?}");
+}
+
+/// Hardening batch AK (ADR 1380): Ctrl+S writes `a.ex`, then the file is moved to `b.ex`
+/// (a module rename, Rename… in Files, `git mv` seen by the watcher) before the save's result
+/// reaches the document. `finish_save` took the save's path for a Save As and put the
+/// document back on `a.ex`: the snapshot named the deleted file, the next save wrote it again.
+#[test]
+fn a_save_finished_after_its_file_moved_keeps_the_new_path() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let from = tmp.path().join("a.ex");
+    let to = tmp.path().join("b.ex");
+    fs::write(&from, "defmodule A do\nend\n").unwrap();
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let id = s.open(&from).unwrap();
+    s.get_mut(id).unwrap().insert(0, "# saved\n").unwrap();
+    let job = s.get(id).unwrap().save_job().unwrap();
+    let done = job.run().unwrap();
+    // The move lands between the write and its result.
+    fs::rename(&from, &to).unwrap();
+    s.get_mut(id).unwrap().set_path(Some(to.clone()));
+    // Nothing is recorded: the same save is to be put where the file is now...
+    let Finished::Moved(again) = s.get_mut(id).unwrap().finish_save(done) else {
+        panic!("a save that ended after its file moved was taken as saved");
+    };
+    assert_eq!(again.path(), to.as_path());
+    // ...where the move took the saved bytes: nothing is written, the save is recorded.
+    let before = fs::metadata(&to).unwrap().modified().unwrap();
+    let done = again.run().unwrap();
+    assert_eq!(
+        fs::metadata(&to).unwrap().modified().unwrap(),
+        before,
+        "b.ex rewritten"
+    );
+    assert!(matches!(
+        s.get_mut(id).unwrap().finish_save(done),
+        Finished::Saved
+    ));
+    let d = s.get(id).unwrap();
+    assert_eq!(
+        d.path(),
+        Some(to.as_path()),
+        "doc path after finish_save: {:?}",
+        d.path()
+    );
+    assert!(!d.is_dirty(), "the saved text is in b.ex");
+    assert_eq!(d.check_disk().unwrap(), Some(ide_doc::DiskState::Unchanged));
+    assert!(!from.exists(), "a.ex was made again");
+    // Typing after the save: the snapshot names b.ex.
+    s.get_mut(id).unwrap().insert(0, "# typed\n").unwrap();
+    assert!(s.snapshot_all(WAIT));
+    drop(s);
+    let found = recovery::scan(&dir).unwrap();
+    assert_eq!(found.len(), 1);
+    let rec = found[0].1.as_ref().unwrap();
+    assert_eq!(rec.path.as_deref(), Some(to.as_path()), "snapshot path");
+    assert_eq!(rec.disk_changed().ok(), Some(false));
+    assert!(!from.exists(), "a.ex was made again");
 }
