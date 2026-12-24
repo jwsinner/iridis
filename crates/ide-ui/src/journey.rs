@@ -87,26 +87,46 @@ pub fn stall_end(at: &str) {
 #[inline]
 pub fn stall_end(_at: &str) {}
 
-/// Crash cases only (the driver build): with `IRIDIS_JOURNEY_SLOW_SAVE_MS=<ms>` a save
-/// waits that long on its background thread before it writes, so a system end comes while
-/// it is in flight (ADR 1361).
+/// Crash cases only (the driver build): with `IRIDIS_JOURNEY_SLOW_SAVE_MS=<ms>` every save
+/// of `path` is held that long inside its write, after its conflict check and with the
+/// temporary file complete, just before the rename, while it holds the document's save lock
+/// (an `ide-write` fault hook): a system end or a move comes while the save is mid-write, and
+/// the system end's settle must wait for it (ADRs 1361, 1383). Called on the save's thread.
 #[cfg(feature = "driver")]
-pub fn slow_save() {
+pub fn slow_save(path: &Path) {
+    use ide_write::fault::{self, Fault};
     static MS: OnceLock<u64> = OnceLock::new();
+    static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let ms = *MS.get_or_init(|| {
         std::env::var("IRIDIS_JOURNEY_SLOW_SAVE_MS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     });
-    if ms > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+    if ms == 0 {
+        return;
     }
+    let Ok(target) = ide_write::resolve(path) else {
+        return;
+    };
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if held.contains(&target) {
+        return;
+    }
+    held.push(target.clone());
+    fault::inject(
+        &target,
+        Fault::BeforeRename(std::sync::Arc::new(move || {
+            log::info!("journey: a save is held {ms} ms inside its write");
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            log::info!("journey: the held save goes on");
+        })),
+    );
 }
 
 #[cfg(not(feature = "driver"))]
 #[inline]
-pub fn slow_save() {}
+pub fn slow_save(_path: &Path) {}
 
 /// The last notices shown in the status bar (they disappear after a few seconds; a
 /// journey that looks a moment later still sees them here).

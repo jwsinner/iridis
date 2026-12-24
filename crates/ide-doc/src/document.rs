@@ -893,7 +893,9 @@ impl Document {
     /// Captures a save to another path ("save as"). Writing over an existing file other
     /// than the document's own is reported as a conflict unless forced.
     pub fn save_as_job(&self, path: impl Into<PathBuf>) -> Result<SaveJob, SaveError> {
-        self.save_job_to(path.into())
+        let mut job = self.save_job_to(path.into())?;
+        job.save_as = true;
+        Ok(job)
     }
 
     fn save_job_to(&self, path: PathBuf) -> Result<SaveJob, SaveError> {
@@ -912,18 +914,66 @@ impl Document {
             encoding: self.encoding,
             expected,
             force: false,
+            save_as: false,
+            stray: None,
             gate: self.save_gate.clone(),
         })
     }
 
-    /// Records a completed save: new path and disk stamp, and the saved text for dirty
-    /// tracking. The document stays dirty if it changed while the save ran.
+    /// The same save (text, version, `force`) to where the file is now, for a save of the
+    /// document's own file that moved after it was captured (ADR 1380).
+    fn moved_job(
+        &self,
+        rope: &Rope,
+        version: Version,
+        force: bool,
+        stray: Option<SaveDone>,
+    ) -> Option<SaveJob> {
+        let path = self.path.as_deref()?.to_path_buf();
+        Some(SaveJob {
+            path,
+            rope: rope.clone(),
+            version,
+            encoding: self.encoding,
+            expected: self.disk,
+            force,
+            save_as: false,
+            stray: stray.map(Box::new),
+            gate: self.save_gate.clone(),
+        })
+    }
+
+    /// For a save of this document's own file (not a save as) that failed after the file
+    /// moved (it ran after the move: the old path was gone): the same save to where the file
+    /// is now. `None` if the document is still where the job wrote (ADR 1380).
+    pub fn save_job_after_move(&self, job: &SaveJob) -> Option<SaveJob> {
+        if job.save_as || self.lossy || self.path.as_deref() == Some(job.path.as_path()) {
+            return None;
+        }
+        self.moved_job(&job.rope, job.version, job.force, None)
+    }
+
+    /// Records a completed save: disk stamp and the saved text for dirty tracking, and for
+    /// a save as the new path. The document stays dirty if it changed while the save ran.
     ///
     /// Finishing an older save after a newer one (saves end in any order) changes nothing.
-    pub fn finish_save(&mut self, done: SaveDone) {
+    ///
+    /// A save of the document's own file that ends after the file moved (a rename, a module
+    /// move, `git mv` seen by the watcher) records nothing: the document stays where its file
+    /// is, and [`Finished::Moved`] holds the same save to that path, to run and finish in its
+    /// place (ADR 1380). It writes nothing if the move took the saved bytes along, and
+    /// otherwise writes them there and removes the file the save left at the old path.
+    pub fn finish_save(&mut self, done: SaveDone) -> Finished {
         let same_path = self.path.as_deref() == Some(done.path.as_path());
+        if !same_path && !done.save_as && !self.lossy {
+            let (rope, version, force) = (done.rope.clone(), done.version, done.force);
+            if let Some(job) = self.moved_job(&rope, version, force, Some(done)) {
+                return Finished::Moved(job);
+            }
+            return Finished::Saved;
+        }
         if same_path && self.finished.is_some_and(|v| v > done.version) {
-            return;
+            return Finished::Saved;
         }
         self.finished = Some(done.version);
         if !same_path {
@@ -935,15 +985,30 @@ impl Document {
         self.disk = Some(done.stamp);
         self.dirty = done.version != self.version;
         self.saved = Some((done.version, done.rope));
+        Finished::Saved
     }
 
     /// Saves on the calling thread (conflict-checked, atomic, fsynced).
     pub fn save(&mut self) -> Result<Version, SaveError> {
         let done = self.save_job()?.run()?;
         let v = done.version;
-        self.finish_save(done);
+        if let Finished::Moved(job) = self.finish_save(done) {
+            let done = job.run()?;
+            let _ = self.finish_save(done);
+        }
         Ok(v)
     }
+}
+
+/// What [`Document::finish_save`] did with a save's result.
+#[must_use = "a save that moved must be run again where the file is now"]
+#[derive(Debug)]
+pub enum Finished {
+    /// Recorded (or older than one already recorded).
+    Saved,
+    /// The document's file moved after the save was captured, so nothing was recorded: run
+    /// this job (off the UI thread, it may write) and finish its result instead (ADR 1380).
+    Moved(SaveJob),
 }
 
 /// Narrows a replacement of `old[start..old_end]` by `new[start..new_end]` (the rest of the

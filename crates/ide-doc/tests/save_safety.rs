@@ -13,7 +13,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use ide_doc::{DiskState, DocStore, LoadedFile, SaveError};
+use ide_doc::{DiskState, DocStore, Finished, LoadedFile, SaveError};
 
 /// Runs `body` in a child copy of this test binary (only test `name`, one thread), for
 /// process-wide state such as `RLIMIT_FSIZE` that must not leak into the other tests.
@@ -140,7 +140,7 @@ fn a_save_as_through_a_dangling_symlink_creates_the_target() {
     let id = s.create("made\n");
     let d = s.get_mut(id).unwrap();
     let done = d.save_as_job(&link).unwrap().force().run().unwrap();
-    d.finish_save(done);
+    assert!(matches!(d.finish_save(done), Finished::Saved));
     assert!(
         fs::symlink_metadata(&link)
             .unwrap()
@@ -282,8 +282,8 @@ fn sequential_saves_captured_before_either_ran_do_not_conflict() {
     let b = d.save_job().unwrap();
     let done_a = a.run().unwrap();
     let done_b = b.run().unwrap();
-    d.finish_save(done_a);
-    d.finish_save(done_b);
+    assert!(matches!(d.finish_save(done_a), Finished::Saved));
+    assert!(matches!(d.finish_save(done_b), Finished::Saved));
     assert_eq!(fs::read_to_string(&p).unwrap(), "baone\n");
     assert!(!d.is_dirty());
     assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
@@ -307,8 +307,8 @@ fn an_older_save_that_ends_last_does_not_overwrite_a_newer_one() {
     let done_b = b.run().unwrap();
     let done_a = a.run().unwrap();
     assert_eq!(fs::read_to_string(&p).unwrap(), "newer\n");
-    d.finish_save(done_b);
-    d.finish_save(done_a);
+    assert!(matches!(d.finish_save(done_b), Finished::Saved));
+    assert!(matches!(d.finish_save(done_a), Finished::Saved));
     assert!(!d.is_dirty(), "the buffer is what is on disk");
     assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
 }
@@ -342,8 +342,8 @@ fn concurrent_saves_of_one_document_stress() {
         let disk = fs::read(&p).unwrap();
         match (r1, r2) {
             (Ok(a), Ok(b)) => {
-                d.finish_save(a);
-                d.finish_save(b);
+                assert!(matches!(d.finish_save(a), Finished::Saved));
+                assert!(matches!(d.finish_save(b), Finished::Saved));
             }
             (a, b) => bad.push(format!("round {i}: {:?} / {:?}", a.err(), b.err())),
         }
@@ -473,8 +473,8 @@ fn a_save_waits_for_the_one_in_flight() {
     let rb = tb.join().unwrap().unwrap();
     fault::clear(&p);
     assert_eq!(fs::read_to_string(&p).unwrap(), "B\n");
-    d.finish_save(rb);
-    d.finish_save(ra);
+    assert!(matches!(d.finish_save(rb), Finished::Saved));
+    assert!(matches!(d.finish_save(ra), Finished::Saved));
     assert!(!d.is_dirty());
     assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
 }
@@ -498,7 +498,7 @@ fn running_a_finished_save_again_writes_nothing() {
     let again = job.clone().run().unwrap();
     assert_eq!(fs::metadata(&p).unwrap().ino(), ino, "not rewritten");
     assert_eq!(again.stamp(), first.stamp());
-    d.finish_save(again);
+    assert!(matches!(d.finish_save(again), Finished::Saved));
     assert!(!d.is_dirty());
     fs::write(&p, "someone else\n").unwrap();
     assert!(matches!(job.run(), Err(SaveError::Conflict { .. })));
@@ -536,4 +536,153 @@ fn a_same_length_change_with_a_coarse_time_is_seen() {
         ),
         "a same-length change hidden by a whole-second time"
     );
+}
+
+/// Hardening batch AK (ADR 1380): the file is moved while its save is inside the write,
+/// after the conflict check and before the rename (held there by a hook). The rename then
+/// makes `a.ex` again next to the moved `b.ex`, which keeps the text from before the save.
+/// The document must end at `b.ex` with the saved text, and no stray `a.ex` is left.
+#[test]
+fn a_save_written_after_its_file_moved_leaves_no_stray_file() {
+    use ide_write::fault::{self, Fault};
+    let dir = common::TempDir::new();
+    let from = dir.path().join("a.ex");
+    let to = dir.path().join("b.ex");
+    fs::write(&from, "old\n").unwrap();
+    let mut s = DocStore::new();
+    let id = s.open(&from).unwrap();
+    let d = s.get_mut(id).unwrap();
+    d.replace(0..d.len(), "saved\n").unwrap();
+    let job = d.save_job().unwrap();
+    let (a, b) = (from.clone(), to.clone());
+    let once = std::sync::atomic::AtomicBool::new(false);
+    fault::inject(
+        &from,
+        Fault::BeforeRename(std::sync::Arc::new(move || {
+            if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                fs::rename(&a, &b).unwrap();
+            }
+        })),
+    );
+    let done = job.run().unwrap();
+    fault::clear(&from);
+    d.set_path(Some(to.clone()));
+    assert!(from.exists(), "the save made a.ex again");
+    let Finished::Moved(again) = d.finish_save(done) else {
+        panic!("a save that wrote the old path was taken as saved");
+    };
+    assert_eq!(
+        fs::read_to_string(&to).unwrap(),
+        "old\n",
+        "the move took the old text"
+    );
+    let done = again.run().unwrap();
+    assert_eq!(done.stray_left(), None);
+    assert!(matches!(d.finish_save(done), Finished::Saved));
+    assert_eq!(d.path(), Some(to.as_path()), "doc path after finish_save");
+    assert_eq!(fs::read_to_string(&to).unwrap(), "saved\n", "b.ex");
+    assert!(!from.exists(), "a stray a.ex is left");
+    assert!(!d.is_dirty());
+    assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
+}
+
+/// ADR 1380: the file moved before its save ran, so the save found the old path gone ("was
+/// deleted on disk") and wrote nothing. The same save goes to the moved file; text typed
+/// meanwhile stays unsaved.
+#[test]
+fn a_save_that_ran_after_its_file_moved_is_made_where_the_file_is() {
+    let dir = common::TempDir::new();
+    let from = dir.path().join("a.ex");
+    let to = dir.path().join("b.ex");
+    fs::write(&from, "old\n").unwrap();
+    let mut s = DocStore::new();
+    let id = s.open(&from).unwrap();
+    let d = s.get_mut(id).unwrap();
+    d.replace(0..d.len(), "saved\n").unwrap();
+    let job = d.save_job().unwrap();
+    d.insert(0, "# typed\n").unwrap();
+    fs::rename(&from, &to).unwrap();
+    d.set_path(Some(to.clone()));
+    let r = job.clone().run();
+    assert!(
+        matches!(r, Err(SaveError::Conflict { current: None })),
+        "{r:?}"
+    );
+    assert!(!from.exists());
+    let again = d.save_job_after_move(&job).expect("the file moved");
+    assert!(
+        d.save_job_after_move(&again).is_none(),
+        "already where the file is"
+    );
+    let done = again.run().unwrap();
+    assert!(matches!(d.finish_save(done), Finished::Saved));
+    assert_eq!(fs::read_to_string(&to).unwrap(), "saved\n");
+    assert!(!from.exists(), "a.ex was made again");
+    assert!(d.is_dirty(), "typed after Ctrl+S");
+    assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
+}
+
+/// ADR 1380: a Save As still takes its new path, and leaves the old file alone.
+#[test]
+fn a_save_as_still_moves_the_document() {
+    let dir = common::TempDir::new();
+    let from = dir.path().join("a.ex");
+    let to = dir.path().join("c.ex");
+    fs::write(&from, "old\n").unwrap();
+    let mut s = DocStore::new();
+    let id = s.open(&from).unwrap();
+    let d = s.get_mut(id).unwrap();
+    d.replace(0..d.len(), "saved\n").unwrap();
+    // An earlier save to a.ex, so the document's last write is there.
+    d.save().unwrap();
+    d.insert(0, "# more\n").unwrap();
+    let done = d.save_as_job(&to).unwrap().run().unwrap();
+    assert!(matches!(d.finish_save(done), Finished::Saved));
+    assert_eq!(d.path(), Some(to.as_path()));
+    assert_eq!(
+        fs::read_to_string(&from).unwrap(),
+        "saved\n",
+        "a.ex left alone"
+    );
+    assert_eq!(fs::read_to_string(&to).unwrap(), "# more\nsaved\n");
+    assert!(!d.is_dirty());
+}
+
+/// ADR 1380: a file someone makes at the old path after the save's stray is not ours, and
+/// is never removed.
+#[test]
+fn a_file_made_at_the_old_path_since_is_not_removed() {
+    use ide_write::fault::{self, Fault};
+    let dir = common::TempDir::new();
+    let from = dir.path().join("a.ex");
+    let to = dir.path().join("b.ex");
+    fs::write(&from, "old\n").unwrap();
+    let mut s = DocStore::new();
+    let id = s.open(&from).unwrap();
+    let d = s.get_mut(id).unwrap();
+    d.replace(0..d.len(), "saved\n").unwrap();
+    let job = d.save_job().unwrap();
+    let (a, b) = (from.clone(), to.clone());
+    let once = std::sync::atomic::AtomicBool::new(false);
+    fault::inject(
+        &from,
+        Fault::BeforeRename(std::sync::Arc::new(move || {
+            if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                fs::rename(&a, &b).unwrap();
+            }
+        })),
+    );
+    let done = job.run().unwrap();
+    fault::clear(&from);
+    d.set_path(Some(to.clone()));
+    // Someone writes a.ex (the same text) after the stray was made.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&from, "saved\n").unwrap();
+    let Finished::Moved(again) = d.finish_save(done) else {
+        panic!("taken as saved");
+    };
+    let done = again.run().unwrap();
+    assert!(matches!(d.finish_save(done), Finished::Saved));
+    assert_eq!(fs::read_to_string(&to).unwrap(), "saved\n");
+    assert_eq!(fs::read_to_string(&from).unwrap(), "saved\n", "a.ex kept");
 }

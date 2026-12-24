@@ -14,8 +14,9 @@ path = "src/main.rs"
 
 [features]
 # In-process UI driver (debug builds only) for scripted screenshots on Linux:
-# `GPUI_KIT_DRIVER=stdin`. Never enabled in the demo build.
-driver = ["gpui-kit/driver"]
+# `GPUI_KIT_DRIVER=stdin`. Never enabled in the demo build. The crash cases' slow save holds
+# a save inside its write through ide-write's fault hook (ADR 1383).
+driver = ["gpui-kit/driver", "ide-write/fault-inject"]
 # macOS: compile GPUI's Metal shaders when the app starts instead of at build time, for a
 # Mac without the Metal compiler (full Xcode). Costs startup time; the demo build leaves it
 # off unless asked (`cargo xtask demo macos --runtime-shaders`, ADR 0371).

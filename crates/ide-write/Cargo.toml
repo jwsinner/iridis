@@ -11,7 +11,8 @@ publish = false
 # ide-search, ide-mix, ide-hex, ide-git, ide-toolchain and ide-ui.
 [features]
 # Path-keyed fault injection (a refused rename, a write that fails part-way, a hook just
-# before the rename) for tests in this crate and its users. Never enabled in a build.
+# before the rename) for tests in this crate and its users, and for ide-ui's driver builds
+# (the crash cases' slow save, ADR 1383). Never enabled in a demo or release build.
 fault-inject = ["dep:libc"]
 
 [target.'cfg(unix)'.dependencies]
