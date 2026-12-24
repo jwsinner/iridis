@@ -36,6 +36,9 @@ pub const NAMES: &[&str] = &[
     "mid-credo-deps",
     "mid-save",
     "phoenix-orphans",
+    "sigterm-mid-edit",
+    "sighup-mid-edit",
+    "display-gone-mid-edit",
 ];
 
 /// `cargo xtask crash`.
@@ -59,6 +62,9 @@ pub fn run(opts: &Opts) -> Res<()> {
             "mid-credo-deps" => mid_credo_deps(&mut env, steps, notes),
             "mid-save" => mid_save(&mut env, steps, notes),
             "phoenix-orphans" => phoenix_orphans(&mut env, steps, notes),
+            "sigterm-mid-edit" => super::ending::sigterm_mid_edit(&mut env, steps, notes),
+            "sighup-mid-edit" => super::ending::sighup_mid_edit(&mut env, steps, notes),
+            "display-gone-mid-edit" => super::ending::display_gone_mid_edit(&mut env, steps, notes),
             _ => unreachable!(),
         }));
     }
@@ -83,11 +89,11 @@ pub fn run(opts: &Opts) -> Res<()> {
     Ok(())
 }
 
-fn s(p: &Path) -> String {
+pub(super) fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn copy_fixture(env: &Env, run: &str, fixture: &str) -> Res<PathBuf> {
+pub(super) fn copy_fixture(env: &Env, run: &str, fixture: &str) -> Res<PathBuf> {
     let to = env.work.join(run).join("project");
     copy_tree(&util::root().join("fixtures").join(fixture), &to, false)?;
     env.canaries.seed_project(&to)?;
@@ -96,7 +102,7 @@ fn copy_fixture(env: &Env, run: &str, fixture: &str) -> Res<PathBuf> {
 }
 
 /// Every file under `dir` (but `.git`, `_build`, `deps`, `.expert`) with its bytes.
-fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(super) fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
@@ -124,7 +130,7 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 /// The differences between two snapshots, as `+path`, `-path`, `~path`.
-fn diff(before: &[(PathBuf, Vec<u8>)], after: &[(PathBuf, Vec<u8>)]) -> Vec<String> {
+pub(super) fn diff(before: &[(PathBuf, Vec<u8>)], after: &[(PathBuf, Vec<u8>)]) -> Vec<String> {
     let mut d = Vec::new();
     for (p, b) in before {
         match after.iter().find(|(q, _)| q == p) {
@@ -158,7 +164,7 @@ fn wait_ready(a: &mut App, root: &Path) -> Res<Value> {
     )
 }
 
-fn go_to_line(a: &mut App, needle: &str) -> Res<()> {
+pub(super) fn go_to_line(a: &mut App, needle: &str) -> Res<()> {
     let st = a.state().ok_or("no probe state")?;
     let line = active_text(&st)
         .lines()
@@ -173,7 +179,7 @@ fn go_to_line(a: &mut App, needle: &str) -> Res<()> {
 
 /// Types an unsaved line after the line containing `needle` and waits until the buffer is
 /// dirty and holds it.
-fn type_unsaved(a: &mut App, needle: &str, text: &str) -> Res<()> {
+pub(super) fn type_unsaved(a: &mut App, needle: &str, text: &str) -> Res<()> {
     a.step(&format!("type unsaved text: {text}"));
     go_to_line(a, needle)?;
     a.key("enter")?;
@@ -193,7 +199,7 @@ fn reaped(a: &App, notes: &mut Vec<String>) -> Res<()> {
     check_reaped(&a.seen, Duration::from_secs(15))
 }
 
-fn quit_clean(a: &mut App, notes: &mut Vec<String>) -> Res<()> {
+pub(super) fn quit_clean(a: &mut App, notes: &mut Vec<String>) -> Res<()> {
     let st = a.quit(MIN)?;
     notes.push(format!("final exit: {st}"));
     check_reaped(&a.seen, Duration::from_secs(10))?;
@@ -205,7 +211,7 @@ fn quit_clean(a: &mut App, notes: &mut Vec<String>) -> Res<()> {
 
 /// The step log for the report; a screenshot when the app is still up (a failed case:
 /// passing ones end with a kill or a quit).
-fn keep(env: &Env, a: &mut App, steps: &mut Vec<String>, tag: &str) {
+pub(super) fn keep(env: &Env, a: &mut App, steps: &mut Vec<String>, tag: &str) {
     if a.running()
         && let Some(dir) = a.log.parent().map(Path::to_path_buf)
     {

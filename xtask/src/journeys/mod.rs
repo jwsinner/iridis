@@ -24,6 +24,7 @@
 pub mod alpha;
 pub mod app;
 pub mod crash;
+pub mod ending;
 pub mod flows;
 pub mod hexrepo;
 pub mod leaving;
