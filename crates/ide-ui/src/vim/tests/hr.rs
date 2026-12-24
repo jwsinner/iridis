@@ -8,7 +8,11 @@ use super::*;
 
 /// Runs `cases` on a CRLF copy of each text: the result must be the CRLF copy of the LF
 /// result, with no bare `\n` and no `\r` left inside a line. Returns the failures.
-fn crlf_failures(cases: &[Case], setup: &dyn Fn(Sim) -> Sim, label: &str) -> Vec<String> {
+pub(super) fn crlf_failures(
+    cases: &[Case],
+    setup: &dyn Fn(Sim) -> Sim,
+    label: &str,
+) -> Vec<String> {
     let mut failures = Vec::new();
     for (name, before, keys, after) in cases {
         let crlf_before = before.replace('\n', "\r\n");
@@ -575,7 +579,48 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
         "gUiw",
         "g~~",
         "<C-a>",
+        // Hardening U (ADR 1220): Backspace past the insert's start then `.`, and IDE
+        // edits landing between keys (`!`, see `outside` below), also mid-insert.
+        "i<BS>y<Esc>",
+        "a<BS><BS>z<Esc>",
+        "i<BS>y<Esc>j.",
+        "ox<Esc>k.",
+        "3oq<Esc>",
+        "Rx<CR><BS><Esc>",
+        "!above",
+        "!indent",
+        "!shrink",
+        "!reload",
+        "!caret-line",
+        "i",
+        "a",
+        "o",
+        "y",
+        "<CR>",
+        "<Esc>",
     ];
+    // An IDE edit (a format, a reload, a code action), in the file's own line ending as
+    // those edits arrive.
+    let outside =
+        |what: &str, t: &str, caret: usize, nl: &str| -> (std::ops::Range<usize>, String) {
+            use unicode_segmentation::UnicodeSegmentation;
+            match what {
+                "!above" => (0..0, format!("z = 1{nl}")),
+                "!indent" => (0..0, "  ".to_owned()),
+                "!shrink" => (
+                    0..t.graphemes(true).next().map_or(0, str::len),
+                    String::new(),
+                ),
+                "!reload" => (t.len()..t.len(), format!("{nl}tail")),
+                _ => {
+                    let c = caret.min(t.len());
+                    let ls = t[..t.floor_char_boundary(c)]
+                        .rfind('\n')
+                        .map_or(0, |i| i + 1);
+                    (ls..ls, "q".to_owned())
+                }
+            }
+        };
     let run = |text: &str, native: bool, crlf: bool, seq: &[&str]| -> Result<(), String> {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut s = Sim::new(&format!("¦{text}"));
@@ -586,7 +631,13 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
                 s = s.crlf();
             }
             for (i, k) in seq.iter().enumerate() {
-                s.keys(k);
+                if k.starts_with('!') {
+                    let nl = if crlf { "\r\n" } else { "\n" };
+                    let (r, t) = outside(k, &s.text.to_string(), s.cursor, nl);
+                    s.outside_edit(r, &t);
+                } else {
+                    s.keys(k);
+                }
                 if !s.bad_cursors.is_empty() {
                     return Err(format!("after key {i} {k:?}: {}", s.bad_cursors[0]));
                 }

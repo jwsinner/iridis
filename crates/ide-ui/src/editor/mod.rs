@@ -50,12 +50,14 @@ mod vim_input;
 mod vim_keys;
 
 #[cfg(test)]
-pub(crate) use line_endings::{conversion as line_ending_conversion, map_offset};
+pub(crate) use line_endings::{
+    conversion as line_ending_conversion, conversion_fixes, inserted_break_to_convert, map_offset,
+};
 pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
 pub use toggles::EditorToggle;
-#[cfg(test)]
-pub(crate) use vim_keys::apply_keymap;
 pub use vim_keys::{UserCtrlKeys, VimKeymap, VimSetting, register_keys_provider, user_ctrl_keys};
+#[cfg(test)]
+pub(crate) use vim_keys::{apply_keymap, vim_text_to_editor};
 
 use crate::design::TypeScale as _;
 use std::path::{Path, PathBuf};
@@ -1148,13 +1150,16 @@ impl Editors {
         if !self.tabs[ix].mirrors.is_empty() {
             self.mirror_edits(ix, ev, window, cx);
         }
-        self.vim_observed(state, ev);
+        let Some(before) = self.store.get(self.tabs[ix].doc).map(|d| d.rope().clone()) else {
+            return;
+        };
+        // Vim's marks and insert session follow the edit; it reads the text before it.
+        self.vim_observed(state, &before, ev);
         let tab = &mut self.tabs[ix];
         let Some(doc) = self.store.get_mut(tab.doc) else {
             return;
         };
-        // The text before the edit (O(1)), for the line-ending check (ADR 1112).
-        let before = doc.rope().clone();
+        // The text before the edit (O(1)), for the line-ending check (ADR 1112) and Vim.
         let synced = doc.sync_from_view(ev.edits().iter().map(|(e, after)| ViewEdit {
             start: e.start_byte,
             old_end: e.old_end_byte,

@@ -39,7 +39,12 @@ pub(super) fn needs_converting(nl: LineEnding, ev: &InputEditsEvent) -> bool {
 }
 
 /// [`needs_converting`] for one edit that put `start..new_end` of `after` in.
-fn inserted_break_to_convert(nl: LineEnding, start: usize, new_end: usize, after: &Rope) -> bool {
+pub(crate) fn inserted_break_to_convert(
+    nl: LineEnding,
+    start: usize,
+    new_end: usize,
+    after: &Rope,
+) -> bool {
     if new_end <= start {
         return false;
     }
@@ -118,6 +123,51 @@ pub(crate) fn conversion(before: &Rope, fin: &Rope, nl: LineEnding) -> Option<Co
     }
 }
 
+impl Conversion {
+    /// The edit to make to `before`: `before[s..ea]` becomes `text`. A pure insertion that
+    /// starts with a line break where `before` has one too is made after that break instead
+    /// (the same text either way): its undo then leaves the caret at the start of the line
+    /// after, as on LF text, where the diff's prefix takes the `\n` (`o` then `.` then `u`;
+    /// hardening U, ADR 1222).
+    pub fn replacement(&self, before: &Rope, nl: LineEnding) -> (Range<usize>, String) {
+        let brk = nl.as_str();
+        let n = brk.len();
+        // Byte reads: a slice of the rope would panic inside a character.
+        let after_break = self.s + n <= before.len()
+            && brk
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| before.byte(self.s + i) == b);
+        if self.ea == self.s && self.text.starts_with(brk) && after_break {
+            let at = self.s + n;
+            (at..at, format!("{}{brk}", &self.text[n..]))
+        } else {
+            (self.s..self.ea, self.text.clone())
+        }
+    }
+}
+
+/// The line breaks converting `span` (which starts at offset `s`) to `nl` fixes, one at a
+/// time: for CRLF the offset of each bare `\n`, where a `\r` goes in, and for LF the offset
+/// of each `\r` of a `\r\n`, which goes; each offset as it is once the ones before it are
+/// fixed. Applied in turn they give `nl.convert(span)` (ADR 1222).
+pub(crate) fn conversion_fixes(span: &str, s: usize, nl: LineEnding) -> Vec<usize> {
+    let b = span.as_bytes();
+    let breaks = (0..b.len()).filter(|&i| b[i] == b'\n');
+    match nl {
+        LineEnding::CrLf => breaks
+            .filter(|&i| i == 0 || b[i - 1] != b'\r')
+            .enumerate()
+            .map(|(n, i)| s + i + n)
+            .collect(),
+        LineEnding::Lf => breaks
+            .filter(|&i| i > 0 && b[i - 1] == b'\r')
+            .enumerate()
+            .map(|(n, i)| s + i - 1 - n)
+            .collect(),
+    }
+}
+
 /// `o`, an offset in the text `fin` of which `fin[s..eb]` became its conversion to `nl`,
 /// after the conversion: unchanged before `s`, shifted by the size change after `eb`, and
 /// inside by the bytes the conversion added or removed before it.
@@ -166,19 +216,9 @@ impl Editors {
             return false;
         }
         let fin = fin.clone();
-        let sels = state.read(cx).selections();
-        let fh = state.read(cx).focus_handle(cx);
-        fh.dispatch_action(&Undo, window, cx);
-        if *state.read(cx).text() != *before {
-            // Not one edit on top of `before` (an undo or redo bringing old text back, or a
-            // change in several steps): leave it as it was.
-            fh.dispatch_action(&Redo, window, cx);
-            if *state.read(cx).text() != fin {
-                log::warn!("line endings: redo did not restore the edit");
-            }
-            return false;
-        }
-        let fin_s = fin.to_string();
+        // Nothing to convert once diffed (an edit putting back the same text in a file of
+        // mixed endings): nothing to undo. Undoing and redoing such an edit brought its redo
+        // back here without end, and the window froze (hardening U, ADR 1223).
         let Some(Conversion {
             s,
             ea,
@@ -186,10 +226,29 @@ impl Editors {
             text: new,
         }) = conversion(before, &fin, nl)
         else {
-            // The undo brought `before` back: redo the edit, it needs nothing.
-            fh.dispatch_action(&Redo, window, cx);
             return false;
         };
+        let sels = state.read(cx).selections();
+        let fh = state.read(cx).focus_handle(cx);
+        fh.dispatch_action(&Undo, window, cx);
+        let undone = state.read(cx).text().clone();
+        if undone != *before {
+            // Not one edit on top of `before` (an undo or redo bringing old text back, or a
+            // change in several steps): leave it as it was. When nothing was undone (no older
+            // step), nothing is redone either: a redo would make the change an undo had just
+            // taken back (hardening U, ADR 1223).
+            if undone != fin {
+                fh.dispatch_action(&Redo, window, cx);
+                if *state.read(cx).text() == fin {
+                    self.vim_line_endings_fixed(&state, &[], true, 2);
+                } else {
+                    log::warn!("line endings: redo did not restore the edit");
+                }
+            }
+            return false;
+        }
+        let fin_s = fin.to_string();
+        let fixes = conversion_fixes(&fin_s[s..eb], s, nl);
         let sels: Vec<(Range<usize>, bool)> = sels
             .into_iter()
             .map(|(r, rev)| {
@@ -199,18 +258,26 @@ impl Editors {
                 )
             })
             .collect();
+        let (range, new) = Conversion {
+            s,
+            ea,
+            eb,
+            text: new,
+        }
+        .replacement(before, nl);
         state.update(cx, |st: &mut EditorState, cx| {
-            st.set_selected_range(s..ea, cx);
+            st.set_selected_range(range, cx);
             st.replace(new, window, cx);
             st.set_selections(sels, cx);
         });
+        self.vim_line_endings_fixed(&state, &fixes, nl == LineEnding::CrLf, 2);
         true
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{conversion, inserted_break_to_convert, map_offset};
+    use super::{conversion, conversion_fixes, inserted_break_to_convert, map_offset};
 
     use ide_doc::Rope;
 
@@ -263,6 +330,38 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Hardening U (ADR 1222): the breaks a conversion fixes, one at a time, give the
+    /// converted text when applied in turn.
+    #[test]
+    fn conversion_fixes_applied_in_turn_give_the_conversion() {
+        let cases: &[(&str, LineEnding)] = &[
+            ("a\nb\nc", LineEnding::CrLf),
+            ("\n\n", LineEnding::CrLf),
+            ("a\r\nb\nc\r\n\n", LineEnding::CrLf),
+            ("é\n漢\n", LineEnding::CrLf),
+            ("a\r\nb\r\n", LineEnding::Lf),
+            ("\r\n\r\nx\n", LineEnding::Lf),
+            ("plain", LineEnding::CrLf),
+        ];
+        for &(span, nl) in cases {
+            let at = 3;
+            let mut t = format!("xyz{span}");
+            for o in conversion_fixes(span, at, nl) {
+                match nl {
+                    LineEnding::CrLf => {
+                        assert_eq!(&t[o..o + 1], "\n", "{span:?}");
+                        t.insert(o, '\r');
+                    }
+                    LineEnding::Lf => {
+                        assert_eq!(&t[o..o + 2], "\r\n", "{span:?}");
+                        t.remove(o);
+                    }
+                }
+            }
+            assert_eq!(t, format!("xyz{}", nl.convert(span)), "{span:?}");
+        }
     }
 
     #[test]

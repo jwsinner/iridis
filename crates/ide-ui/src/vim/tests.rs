@@ -7,6 +7,7 @@
 //! is on). `after` ends with ` <MODE>` when the keys leave Vim outside normal mode.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 use ide_doc::Rope;
 
@@ -28,13 +29,38 @@ fn split(s: &str) -> (String, usize) {
     (s.replacen(CUR, "", 1), i)
 }
 
+/// An edit the editor reports (gpui-base's `InputEditsEvent`): its range, and the text before
+/// and after it.
+#[derive(Clone)]
+struct Event {
+    start: usize,
+    old_end: usize,
+    new_end: usize,
+    before: Rope,
+    after: Rope,
+}
+
+/// What the app's effect queue holds when an update ends (hardening U, ADR 1220): the
+/// editor's events, delivered to the adapter only then, so the engine hears of its own edits
+/// after the keys have run; and the keystrokes the adapter dispatches to the editor later
+/// (`Effect::Native`, `window.defer`).
+enum Queued {
+    Edit(Event),
+    Key(Key),
+}
+
+/// An edit's `start`, `old_end` and `new_end`.
+type Span = (usize, usize, usize);
+
 /// The simulated editor.
 struct Sim {
     vim: Vim,
     text: Rope,
     cursor: usize,
-    undo: Vec<(Rope, usize)>,
-    redo: Vec<(Rope, usize)>,
+    /// Undo steps: the text before the step, the caret, and the step's edit when it was
+    /// one (gpui-base replays a step's exact ranges; ADR 1220).
+    undo: Vec<(Rope, usize, Option<Span>)>,
+    redo: Vec<(Rope, usize, Option<Span>)>,
     /// The last undo step is typing still open for more (as the editor coalesces typing).
     typing: bool,
     clip: RefCell<Option<String>>,
@@ -65,6 +91,12 @@ struct Sim {
     /// Carets the engine's effects left inside a grapheme cluster or a `\r\n` (checked
     /// after every step; hardening R, ADR 1190).
     bad_cursors: Vec<String>,
+    /// Events and deferred keystrokes not yet delivered (ADR 1220).
+    queued: VecDeque<Queued>,
+    /// The adapter's counters (`vim_keys::VimKeys`): edits applied from the engine's effects
+    /// whose events have not arrived, and events to pass over (a collapse's undos).
+    own_edits: usize,
+    skip_edits: usize,
 }
 
 /// Whether `c` is a grapheme cluster boundary of `s` (UAX #29, extended clusters: `\r\n`
@@ -102,6 +134,9 @@ impl Sim {
             complete: None,
             steps: 0,
             bad_cursors: Vec::new(),
+            queued: VecDeque::new(),
+            own_edits: 0,
+            skip_edits: 0,
         }
     }
 
@@ -141,7 +176,7 @@ impl Sim {
 
     /// One undo step, kept to the editor's cap.
     fn push_undo(&mut self) {
-        self.undo.push((self.text.clone(), self.cursor));
+        self.undo.push((self.text.clone(), self.cursor, None));
         if self.undo.len() > UNDO_CAP {
             self.undo.remove(0);
         }
@@ -153,23 +188,132 @@ impl Sim {
         self
     }
 
-    /// The editor's line-ending check (`editor::line_endings`): the text changed from
-    /// `before`; bare `\n`s in the changed span become `\r\n`, the caret moving with them.
-    fn match_line_endings(&mut self, before: &Rope) {
-        if !self.crlf || self.text == *before {
+    /// Changes the text and queues the editor's event for the change.
+    fn edit_text(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let before = self.text.clone();
+        let (start, old_end, new_end) = (range.start, range.end, range.start + text.len());
+        // The undo step's own edit, when this is its first.
+        if let Some(top) = self.undo.last_mut() {
+            top.2 = (top.0 == before).then_some((start, old_end, new_end));
+        }
+        self.replace(range, text);
+        self.queued.push_back(Queued::Edit(Event {
+            start,
+            old_end,
+            new_end,
+            before,
+            after: self.text.clone(),
+        }));
+    }
+
+    /// The app's effect flush when an update ends: each editor event reaches the adapter
+    /// (`vim_keys::vim_observed`, with its counters) and then the line-ending check
+    /// (`Editors::on_edits`); a keystroke the adapter deferred reaches the editor in its turn.
+    fn deliver(&mut self) {
+        let mut n = 0;
+        while let Some(q) = self.queued.pop_front() {
+            n += 1;
+            assert!(n < 100_000, "the editor's events never settle");
+            match q {
+                Queued::Key(k) => self.type_native(k),
+                Queued::Edit(ev) => {
+                    if self.skip_edits > 0 {
+                        self.skip_edits -= 1;
+                    } else {
+                        let ours = self.own_edits > 0;
+                        if ours {
+                            self.own_edits -= 1;
+                        }
+                        // As the adapter narrows an input method's whole-text edit.
+                        let (s, oe, ne) = crate::vim::narrow_edit(
+                            &ev.before, &ev.after, ev.start, ev.old_end, ev.new_end,
+                        );
+                        self.vim.observed_edit(1, s, oe, ne, ours, &ev.after);
+                    }
+                    self.match_line_endings(&ev);
+                }
+            }
+        }
+    }
+
+    /// The editor's line-ending check (`Editors::match_line_endings`) for one event, as the
+    /// app runs it: only for the newest edit with something to convert, by undoing it and,
+    /// when that gives the text before it back, making it again converted; when the undo
+    /// took something else back, redoing that. The adapter passes over the two events and
+    /// gives the engine the breaks fixed (hardening U, ADRs 1222 and 1223).
+    fn match_line_endings(&mut self, ev: &Event) {
+        let nl = ide_doc::LineEnding::CrLf;
+        if !self.crlf
+            || !crate::editor::inserted_break_to_convert(nl, ev.start, ev.new_end, &ev.after)
+            || self.text != ev.after
+        {
             return;
         }
-        let fin = self.text.to_string();
-        let nl = ide_doc::LineEnding::CrLf;
-        let Some(c) = crate::editor::line_ending_conversion(before, &self.text, nl) else {
+        let Some(c) = crate::editor::line_ending_conversion(&ev.before, &ev.after, nl) else {
             return;
         };
-        self.cursor = crate::editor::map_offset(self.cursor, c.s, c.eb, &fin, nl);
-        let mut t = fin.clone();
-        t.replace_range(c.s..c.eb, &c.text);
-        self.text = Rope::from(t.as_str());
-        self.vim
-            .observed_edit(1, c.s, c.eb, c.s + c.text.len(), false);
+        let caret = self.cursor;
+        self.undo_one();
+        if self.text != ev.before {
+            if self.text != ev.after {
+                self.redo_one();
+                if self.text == ev.after {
+                    self.skip_edits += 2;
+                }
+            }
+            self.cursor = caret;
+            return;
+        }
+        let fin = ev.after.to_string();
+        self.push_undo();
+        self.typing = false;
+        let (range, text) = c.replacement(&ev.before, nl);
+        self.edit_text(range, &text);
+        self.cursor = crate::editor::map_offset(caret, c.s, c.eb, &fin, nl);
+        self.skip_edits += 2;
+        for at in crate::editor::conversion_fixes(&fin[c.s..c.eb], c.s, nl) {
+            self.vim.observed_line_ending(1, at, true);
+        }
+    }
+
+    /// An edit the IDE makes between keystrokes (a format on save, a reload, a code action):
+    /// an undo step of its own, reported as the editor reports any edit Vim did not make. The
+    /// caret moves with the text around it.
+    fn outside_edit(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let c = self.cursor;
+        let (s, oe) = (range.start, range.end);
+        self.push_undo();
+        self.typing = false;
+        self.edit_text(range, text);
+        self.cursor = if c >= oe {
+            c + text.len() - (oe - s)
+        } else {
+            c.min(s)
+        };
+        self.deliver();
+    }
+
+    /// Text an input method commits, routed as the adapter routes it for the mode (ADR 1133):
+    /// to the editor, which reports an input method's change as one edit over the whole text
+    /// (gpui-base's `emit_change`), or to the engine as keys.
+    fn commit_text(&mut self, text: &str) {
+        if crate::editor::vim_text_to_editor(self.vim.mode()) {
+            let before = self.text.clone();
+            let at = self.cursor;
+            self.push_undo();
+            self.typing = false;
+            self.replace(at..at, text);
+            self.queued.push_back(Queued::Edit(Event {
+                start: 0,
+                old_end: before.len(),
+                new_end: self.text.len(),
+                before,
+                after: self.text.clone(),
+            }));
+            self.deliver();
+        } else if self.vim.feed_text(text) {
+            self.run();
+        }
     }
 
     fn native(mut self) -> Self {
@@ -223,9 +367,9 @@ impl Sim {
 
     fn press(&mut self, k: Key) {
         if self.native && self.vim.passthrough(k, &self.text) {
-            let before = self.text.clone();
+            // The editor types it, and its event arrives when the keystroke is over.
             self.type_native(k);
-            self.match_line_endings(&before);
+            self.deliver();
             return;
         }
         self.vim.feed(k);
@@ -266,11 +410,9 @@ impl Sim {
         let Some(effects) = effects else {
             return false;
         };
-        let before = self.text.clone();
         for e in effects {
             self.apply(e);
         }
-        self.match_line_endings(&before);
         self.check_cursor("a step", false);
         true
     }
@@ -311,6 +453,8 @@ impl Sim {
         for e in effects {
             self.apply(e);
         }
+        // The keystroke's update is over: the editor's events arrive.
+        self.deliver();
         self.check_cursor("the keys ran", true);
     }
 
@@ -330,11 +474,14 @@ impl Sim {
     fn apply(&mut self, e: Effect) {
         match e {
             Effect::Edit { range, text } => {
+                // As `vim_keys::vim_apply`: its event is counted as the engine's own.
+                if range.is_empty() && text.is_empty() {
+                    return;
+                }
                 self.push_undo();
                 self.typing = false;
-                let (s, old_end, new_end) = (range.start, range.end, range.start + text.len());
-                self.replace(range, &text);
-                self.vim.observed_edit(1, s, old_end, new_end, true);
+                self.own_edits += 1;
+                self.edit_text(range, &text);
             }
             Effect::Cursor(c) => {
                 assert!(c <= self.text.len(), "cursor {c} past {}", self.text.len());
@@ -357,7 +504,11 @@ impl Sim {
                 );
             }
             Effect::Collapse { before, cap } => {
+                // As `vim_keys::vim_collapse`: its undos and edit are events to pass over.
                 let fin = self.text.clone();
+                if fin == before {
+                    return;
+                }
                 let fin_cursor = self.cursor;
                 let mut n = 0;
                 while self.text != before && n < cap && !self.undo.is_empty() {
@@ -368,13 +519,15 @@ impl Sim {
                     let (s, ea, eb) = diff(&before, &fin);
                     let new = fin.to_string()[s..eb].to_owned();
                     self.push_undo();
-                    self.replace(s..ea, &new);
+                    self.skip_edits += n + 1;
+                    self.edit_text(s..ea, &new);
                     self.cursor = fin_cursor;
                 } else {
                     self.failed_collapses += 1;
                     for _ in 0..n {
                         self.redo_one();
                     }
+                    self.skip_edits += 2 * n;
                 }
             }
             Effect::Undo(n) => {
@@ -393,8 +546,9 @@ impl Sim {
             Effect::Message(m) => self.messages.push(m),
             Effect::Error(m) => self.errors.push(m),
             Effect::Native(k) => {
+                // The adapter dispatches it to the editor after the frame (`window.defer`).
                 if self.native && matches!(self.vim.mode(), Mode::Insert | Mode::Replace) {
-                    self.type_native(k);
+                    self.queued.push_back(Queued::Key(k));
                 } else {
                     self.natives.push(k);
                 }
@@ -406,22 +560,33 @@ impl Sim {
 
     fn undo_one(&mut self) {
         self.typing = false;
-        if let Some((t, _)) = self.undo.pop() {
-            let (s, _, _) = diff(&t, &self.text);
-            self.redo.push((self.text.clone(), self.cursor));
-            self.text = t;
-            self.cursor = s.min(self.text.len());
+        if let Some((t, _, span)) = self.undo.pop() {
+            self.redo.push((self.text.clone(), self.cursor, span));
+            self.history_to(t, span.map(|(s, oe, ne)| (s, ne, oe)));
         }
     }
 
     fn redo_one(&mut self) {
         self.typing = false;
-        if let Some((t, _)) = self.redo.pop() {
-            let (s, _, _) = diff(&self.text, &t);
-            self.undo.push((self.text.clone(), self.cursor));
-            self.text = t;
-            self.cursor = s.min(self.text.len());
+        if let Some((t, _, span)) = self.redo.pop() {
+            self.undo.push((self.text.clone(), self.cursor, span));
+            self.history_to(t, span);
         }
+    }
+
+    /// An undo or redo bringing `t` back: one event, over the step's own edit when it was
+    /// one, else over the changed span.
+    fn history_to(&mut self, t: Rope, span: Option<Span>) {
+        let (s, ea, eb) = span.unwrap_or_else(|| diff(&self.text, &t));
+        let before = std::mem::replace(&mut self.text, t);
+        self.cursor = s.min(self.text.len());
+        self.queued.push_back(Queued::Edit(Event {
+            start: s,
+            old_end: ea,
+            new_end: eb,
+            before,
+            after: self.text.clone(),
+        }));
     }
 
     /// The editor typing a key (coalescing into one undo step, as the editor does).
@@ -465,15 +630,15 @@ impl Sim {
         self.type_text_native(range, &text);
     }
 
-    /// The editor's typing edit (one coalesced undo step).
+    /// The editor's typing edit: typing coalesces into one undo step, and a line break is
+    /// a step of its own (gpui-base's `EditIntent::Atomic`).
     fn type_text_native(&mut self, range: std::ops::Range<usize>, text: &str) {
-        if !self.typing {
+        let atomic = text.contains(['\n', '\r']);
+        if !self.typing || atomic {
             self.push_undo();
-            self.typing = true;
         }
-        let (s, oe, ne) = (range.start, range.end, range.start + text.len());
-        self.replace(range, text);
-        self.vim.observed_edit(1, s, oe, ne, false);
+        self.typing = !atomic;
+        self.edit_text(range, text);
     }
 
     fn state(&self) -> String {
@@ -1706,3 +1871,6 @@ mod k2;
 
 /// Hardening batch R (ADRs 1190-1199).
 mod hr;
+
+/// Hardening batch U (ADRs 1220-1229).
+mod hu;

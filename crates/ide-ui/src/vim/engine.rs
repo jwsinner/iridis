@@ -455,13 +455,86 @@ pub(super) struct BlockInsert {
     pub append: bool,
 }
 
+/// The span an insert session has changed, from where its starting text was taken: an edit
+/// the engine did not make that touches it is the session's own typing (the editor's keys,
+/// Backspace past the start, a completion), and one clear of it is an IDE edit to the text
+/// around (a format, a reload), which the starting text takes too (hardening U, ADR 1221).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Typed {
+    /// Where the span starts, in the current text and in the starting text: the two agree
+    /// before it.
+    pub lo: usize,
+    /// Where it ends in the current text.
+    pub hi: usize,
+    /// Where it ends in the starting text.
+    pub base_hi: usize,
+}
+
+/// Where an edit lies against an insert session's [`Typed`] span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Side {
+    Before,
+    Touches,
+    After,
+}
+
+impl Typed {
+    /// Nothing typed yet, at `at`.
+    pub fn at(at: usize) -> Self {
+        Self {
+            lo: at,
+            hi: at,
+            base_hi: at,
+        }
+    }
+
+    pub fn side(&self, start: usize, old_end: usize) -> Side {
+        if old_end < self.lo {
+            Side::Before
+        } else if start > self.hi {
+            Side::After
+        } else {
+            Side::Touches
+        }
+    }
+
+    /// Offset `o` of the current text (at or after the span's end) in the starting text.
+    pub fn base(&self, o: usize) -> usize {
+        o - self.hi + self.base_hi
+    }
+
+    /// The session changed `start..old_end` into `start..new_end`: the span covers it.
+    pub fn take(&mut self, start: usize, old_end: usize, new_end: usize) {
+        if old_end > self.hi {
+            // Starting text past the span's end is the session's now.
+            self.base_hi = self.base(old_end);
+            self.hi = new_end;
+        } else {
+            self.hi = self.hi + new_end - old_end;
+        }
+        self.lo = self.lo.min(start);
+        self.hi = self.hi.max(self.lo);
+    }
+
+    /// An edit before the span changed its length by `delta`.
+    pub fn shift(&mut self, delta: isize) {
+        let mv = |o: usize| (o as isize + delta).max(0) as usize;
+        self.lo = mv(self.lo);
+        self.hi = mv(self.hi);
+        self.base_hi = mv(self.base_hi);
+    }
+}
+
 /// An insert session (from `i` to Esc).
 pub(super) struct InsertSession {
-    /// Where typing began.
+    /// Where typing began, in [`at_start`](Self::at_start).
     pub start: usize,
     /// The text when typing began (after an operator's deletion), taken at the first step
-    /// after the command's effects were applied.
+    /// after the command's effects were applied. IDE edits to the text around the session
+    /// are made to it too, so it differs from the current text only by what was typed.
     pub at_start: Option<Rope>,
+    /// What the session changed since `at_start` was taken (ADR 1221).
+    pub typed: Typed,
     /// `3i`: the text is inserted this many times.
     pub count: usize,
     /// What a count's extra copies start with (`3o`: a line break and the indent).
@@ -893,8 +966,15 @@ impl Vim {
         b.min(t.last_char(l)).max(t.line_start(l))
     }
 
-    /// One edit (one editor undo step), counted in the change in progress.
+    /// One edit (one editor undo step), counted in the change in progress. In an insert
+    /// session it is the session's own (ADR 1221).
     pub(super) fn edit(&mut self, ctx: &Ctx, range: Range<usize>, text: String) {
+        if let Some(s) = &mut self.insert
+            && s.at_start.is_some()
+        {
+            s.typed
+                .take(range.start, range.end, range.start + text.len());
+        }
         let ch = self.change.get_or_insert_with(|| ChangeTrack {
             before: ctx.text.clone(),
             steps: 0,
@@ -952,9 +1032,10 @@ impl Vim {
         }
     }
 
-    /// The editor reports an edit (typed, an IDE action, an undo, or one of ours: `ours`):
-    /// marks move with it, and a change in progress counts the edits it did not make
-    /// itself (the editor's typing), to bound the collapse's undo.
+    /// The editor reports an edit (typed, an IDE action, an undo, or one of ours: `ours`),
+    /// with the text after it: marks move with it, a change in progress counts the edits it
+    /// did not make itself (the editor's typing), to bound the collapse's undo, and an insert
+    /// session tells its own typing from an IDE edit around it (ADR 1221).
     pub fn observed_edit(
         &mut self,
         buffer: u64,
@@ -962,6 +1043,7 @@ impl Vim {
         old_end: usize,
         new_end: usize,
         ours: bool,
+        after: &Rope,
     ) {
         if !ours && let Some(ch) = &mut self.change {
             ch.observed += 1;
@@ -969,6 +1051,66 @@ impl Vim {
         if !ours && let Some(g) = &mut self.macro_group {
             g.steps += 1;
         }
+        self.positions_follow(buffer, start, old_end, new_end);
+        if !ours && let Some(s) = &mut self.insert {
+            s.observed(start, old_end, new_end, after);
+        }
+    }
+
+    /// The editor's line-ending check fixed one line break (ADR 1112): `added`, a `\r` put
+    /// in at `at` before the `\n` there (a CRLF file), or else the `\r` at `at` taken out
+    /// (an LF file). Reported one break at a time, each at its offset once the ones before it
+    /// are fixed, in place of the check's undo and redo: whether the break is one the session
+    /// typed is known exactly, where an edit's offsets alone can't tell a `\r` put before the
+    /// break `O` opened from a key typed there (hardening U, ADR 1222).
+    pub fn observed_line_ending(&mut self, buffer: u64, at: usize, added: bool) {
+        let (old_end, new_end) = if added { (at, at + 1) } else { (at + 1, at) };
+        self.positions_follow(buffer, at, old_end, new_end);
+        let Some(s) = &mut self.insert else {
+            return;
+        };
+        let Some(base) = &mut s.at_start else {
+            if s.start > at {
+                s.start = (s.start as isize + new_end as isize - old_end as isize) as usize;
+            }
+            return;
+        };
+        let t = &mut s.typed;
+        let fix = |base: &mut Rope, b: usize| {
+            if added && b <= base.len() && base.is_char_boundary(b) {
+                base.insert(b, "\r");
+                true
+            } else if !added && b < base.len() && base.byte(b) == b'\r' {
+                base.remove(b..b + 1);
+                true
+            } else {
+                false
+            }
+        };
+        let kept = if at >= t.lo && at < t.hi {
+            // A break the session typed: what `.` repeats ends in the file's ending.
+            t.take(at, old_end, new_end);
+            true
+        } else if at < t.lo {
+            let ok = fix(base, at);
+            if ok {
+                let d = if added { 1 } else { -1 };
+                s.start = (s.start as isize + d) as usize;
+                t.shift(d);
+            }
+            ok
+        } else {
+            fix(base, t.base(at))
+        };
+        if !kept {
+            // Out of step (never expected): the starting text is taken again at the next
+            // key, and `.` repeats what is typed from there.
+            s.at_start = None;
+        }
+    }
+
+    /// Marks, jumps and `gv`'s selection move with an edit to `buffer`.
+    fn positions_follow(&mut self, buffer: u64, start: usize, old_end: usize, new_end: usize) {
         let delta = new_end as isize - old_end as isize;
         for ((b, _), pos) in self.marks.iter_mut() {
             if *b != buffer {
@@ -984,16 +1126,6 @@ impl Vim {
             if *b == buffer && *pos >= old_end {
                 *pos = (*pos as isize + delta).max(start as isize) as usize;
             }
-        }
-        // Where the insert session began moves with an edit before it that the engine did
-        // not make: the line-ending check adding the `\r` of the line `o` opened, an IDE
-        // edit. Typing at that point leaves it (hardening R, ADR 1192).
-        if !ours
-            && let Some(s) = &mut self.insert
-            && s.start > start
-            && s.start >= old_end
-        {
-            s.start = (s.start as isize + delta).max(start as isize) as usize;
         }
         // `gv`'s selection moves as the marks do, so it never points into the middle of a
         // character after an edit (hardening R, ADR 1193).
@@ -3125,6 +3257,24 @@ pub fn visual_selections(
 
 /// The common prefix and suffix of two ropes: `(start, end in a, end in b)` of the part
 /// that differs.
+/// An edit the editor reported over the whole of `before` (gpui-base reports an input
+/// method's change so), narrowed to the span that changed; any other edit as it is. Marks,
+/// jumps and an insert session then follow the commit as they follow typing (hardening U,
+/// ADR 1229). One pass over the text, for whole-text edits only.
+pub fn narrow_edit(
+    before: &Rope,
+    after: &Rope,
+    start: usize,
+    old_end: usize,
+    new_end: usize,
+) -> (usize, usize, usize) {
+    if start == 0 && old_end == before.len() && new_end == after.len() && old_end > 0 {
+        diff(before, after)
+    } else {
+        (start, old_end, new_end)
+    }
+}
+
 pub fn diff(a: &Rope, b: &Rope) -> (usize, usize, usize) {
     let mut ia = a.bytes();
     let mut ib = b.bytes();

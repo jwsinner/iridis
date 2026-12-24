@@ -20,7 +20,9 @@ pub mod textobj;
 #[cfg(test)]
 mod tests;
 
-pub use engine::{Ctx, Effect, ExEffect, Highlight, Mode, Scroll, Status, View, Vim, diff};
+pub use engine::{
+    Ctx, Effect, ExEffect, Highlight, Mode, Scroll, Status, View, Vim, diff, narrow_edit,
+};
 pub use keys::Key;
 
 /// Whether Vim mode runs this Ex command line (`w`, `noh`, `m .+1`); the Neovim import

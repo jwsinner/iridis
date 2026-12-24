@@ -6,7 +6,9 @@
 
 use ide_doc::Rope;
 
-use super::engine::{BlockInsert, Ctx, Dot, Effect, Input, InsertRecord, InsertSession, Mode, Vim};
+use super::engine::{
+    BlockInsert, Ctx, Dot, Effect, Input, InsertRecord, InsertSession, Mode, Side, Typed, Vim,
+};
 use super::indent;
 use super::keys::{Code, Key};
 use super::mapping::{Lookup, MapMode};
@@ -101,6 +103,69 @@ fn block_lines(
     Some((span, out))
 }
 
+impl InsertSession {
+    /// An edit the engine did not make, while the session runs (ADR 1221). Before the
+    /// starting text is taken, the session's start moves with an edit before it. After, an
+    /// edit touching what the session changed is its own typing, and changes nothing here:
+    /// the starting text and the start stay, so `.` repeats the keys, Backspace past the
+    /// start included. An edit clear of it, before or after, is made to the starting text
+    /// too, and one before moves the start: the record then holds only what was typed.
+    pub(super) fn observed(&mut self, start: usize, old_end: usize, new_end: usize, after: &Rope) {
+        let delta = new_end as isize - old_end as isize;
+        let Some(base) = &mut self.at_start else {
+            if self.start > start && self.start >= old_end {
+                self.start = (self.start as isize + delta).max(start as isize) as usize;
+            }
+            return;
+        };
+        let new = || {
+            let e = new_end.min(after.len());
+            after.slice(start.min(e)..e).to_string()
+        };
+        let edit = |base: &mut Rope, s: usize, e: usize, text: &str| {
+            let e = e.min(base.len());
+            let s = s.min(e);
+            if base.is_char_boundary(s) && base.is_char_boundary(e) {
+                base.remove(s..e);
+                base.insert(s, text);
+                true
+            } else {
+                false
+            }
+        };
+        let kept = match self.typed.side(start, old_end) {
+            Side::Touches => {
+                self.typed.take(start, old_end, new_end);
+                true
+            }
+            Side::Before => {
+                let ok = edit(base, start, old_end, &new());
+                if ok {
+                    self.start = (self.start as isize + delta) as usize;
+                    self.typed.shift(delta);
+                }
+                ok
+            }
+            Side::After => {
+                let (s, e) = (self.typed.base(start), self.typed.base(old_end));
+                edit(base, s, e, &new())
+            }
+        };
+        if !kept {
+            self.restart(after);
+        }
+    }
+
+    /// The bookkeeping is out of step with the text (never expected): the record starts
+    /// again from the text as it is, so `.` repeats only what is typed from here, and no
+    /// offset points inside a character.
+    pub(super) fn restart(&mut self, now: &Rope) {
+        self.start = now.floor_char_boundary(self.start.min(now.len()));
+        self.at_start = Some(now.clone());
+        self.typed = Typed::at(self.start);
+    }
+}
+
 /// An unmodified cursor key in insert mode: it starts a new undo step
 /// (`:help ins-special-special`; VIM-13, ADR 1136).
 pub(super) fn is_insert_arrow(k: Key) -> bool {
@@ -122,6 +187,7 @@ impl Vim {
             && s.at_start.is_none()
         {
             s.at_start = Some(text.clone());
+            s.typed = Typed::at(s.start);
         }
     }
 
@@ -174,6 +240,7 @@ impl Vim {
         self.insert = Some(InsertSession {
             start: at,
             at_start: None,
+            typed: Typed::at(at),
             count: count.clamp(1, 10_000),
             repeat_prefix: String::new(),
             replaced: Vec::new(),
@@ -303,7 +370,13 @@ impl Vim {
             self.finish_insert(ctx);
             return;
         }
-        let engine = self.replaying || !ctx.native_insert || self.mode == Mode::Replace;
+        // The engine types a key itself when more keys wait in this run (a held key of a
+        // mapping, flushed before an arrow): the editor's typing of a key handed back comes
+        // after the run, behind the arrow's move (hardening U, ADR 1226).
+        let engine = self.replaying
+            || !ctx.native_insert
+            || self.mode == Mode::Replace
+            || !self.queue.is_empty();
         if k.ctrl
             && !k.alt
             && !k.cmd
@@ -364,9 +437,6 @@ impl Vim {
                         self.cursor = r.start + c.len_utf8();
                         self.expected = Some(self.cursor);
                         return;
-                    }
-                    if let Some(s) = &mut self.insert {
-                        s.replaced.push(None);
                     }
                 }
                 self.type_text(ctx, &c.to_string());
@@ -479,10 +549,19 @@ impl Vim {
         self.begin_change(ctx);
     }
 
-    /// Types `text` at the cursor (an engine edit).
+    /// Types `text` at the cursor (an engine edit). In Replace mode it replaces nothing (a
+    /// line break, an indent, text past the line's end), so Backspace takes each of its
+    /// characters back without putting anything in its place (`:help Replace-mode`; hardening
+    /// U, ADR 1227).
     fn type_text(&mut self, ctx: &Ctx, text: &str) {
         if text.is_empty() {
             return;
+        }
+        if self.mode == Mode::Replace
+            && let Some(s) = &mut self.insert
+        {
+            let n = super::text::str_clusters(text);
+            s.replaced.extend(std::iter::repeat_n(None, n));
         }
         let at = self.cursor.min(ctx.text.len());
         self.edit(ctx, at..at, text.to_owned());
@@ -741,10 +820,12 @@ impl Vim {
             }
             lo + text.len()
         };
-        let back = if simple_block.is_some() {
-            end
-        } else {
-            t.back_from_insert(lo, hi, &text)
+        // A block at the line ends leaves the caret on the last character put on its first
+        // line, as Esc does (hardening U, ADR 1225); another block, at its column.
+        let back = match simple_block {
+            Some(b) if !b.to_eol => end,
+            Some(_) => t.back_from_insert(c, c, &text),
+            None => t.back_from_insert(lo, hi, &text),
         };
         self.end_insert(ctx, &t, end, back, simple_block);
         if for_macro {

@@ -16,7 +16,9 @@
 //!   `prefers_ime_for_printable_keys`, whose own documentation names Vim's normal mode as
 //!   the case for `false`), so with an input method on, `j` still moves on macOS.
 //!
-//! In insert mode it hands everything on unchanged (until the next frame drops it).
+//! In Replace mode text an input method or a dead key commits goes to the engine as keys
+//! too, so it replaces characters as typed keys do (hardening U, ADR 1227). In insert mode
+//! it hands everything on unchanged (until the next frame drops it).
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -33,9 +35,12 @@ use super::Editors;
 /// Where typed text goes, as the engine's mode says (kept by the adapter after each key).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum TextRoute {
-    /// Insert or replace mode, or Vim off: the editor's.
+    /// Insert mode, or Vim off: the editor's.
     #[default]
     Editor,
+    /// Replace mode: committed text is keys for the engine, which replaces characters with
+    /// it; input methods compose as usual.
+    Replace,
     /// Normal or visual mode: keys for the engine; input methods after key handling.
     Keys,
     /// The command line: keys for the engine; input methods compose as usual (a search
@@ -126,8 +131,8 @@ impl InputHandler for VimInput {
     }
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut App) {
-        if self.keys() {
-            // A platform paste outside insert mode is not typing; `p` puts.
+        if matches!(self.route.get(), TextRoute::Keys | TextRoute::Cmdline) {
+            // A platform paste outside insert and Replace mode is not typing; `p` puts.
             return;
         }
         self.inner.paste(item, window, cx);
@@ -189,7 +194,7 @@ impl InputHandler for VimInput {
     fn prefers_ime_for_printable_keys(&mut self, window: &mut Window, cx: &mut App) -> bool {
         match self.route.get() {
             TextRoute::Keys => false,
-            TextRoute::Editor | TextRoute::Cmdline => {
+            TextRoute::Editor | TextRoute::Replace | TextRoute::Cmdline => {
                 self.inner.prefers_ime_for_printable_keys(window, cx)
             }
         }
