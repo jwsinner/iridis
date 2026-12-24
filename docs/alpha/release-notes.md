@@ -182,7 +182,10 @@ when Expert brings its engine back by itself, the status goes back to ready.
   one; the window keeps painting while a long one runs, and what you type meanwhile waits
   for it. `.` repeats what you typed, Backspace past where the insert began included, and
   not a format or reload that landed meanwhile. Replace mode takes an input method's text
-  as typed and shows it while it is composed. Accents, emoji, flags and CJK characters are
+  as typed and shows it while it is composed. In Replace mode Backspace, Ctrl-w and Ctrl-u
+  put back what you replaced, and after an arrow key, a click or Ctrl-o they only move.
+  Ctrl-o in insert mode is an undo step of its own, and `.` after it repeats what you typed
+  after it, as in Vim. Accents, emoji, flags and CJK characters are
   one character each for every command, Replace mode included, and
   a CRLF line break is one line break. Replays put in
   what auto-pairs and completion put in while recording. Characters typed with Option or

@@ -551,6 +551,12 @@ pub(super) struct InsertSession {
     pub block: Option<BlockInsert>,
     /// `<C-o>`: one normal mode command, then back.
     pub one_command: bool,
+    /// `R`: the session replaces (`<C-o>` comes back to Replace mode).
+    pub replace: bool,
+    /// After `<C-o>`'s command: the insert starts again where the caret is once the
+    /// command's effects have landed (an undo moves the caret only when the editor runs it),
+    /// at the next key or caret sync (hardening AE, ADR 1322).
+    pub restart: bool,
     /// `<C-r>` waits for a register name.
     pub ctrl_r: bool,
 }
@@ -1043,28 +1049,42 @@ impl Vim {
         }
     }
 
-    /// The editor reports an edit (typed, an IDE action, an undo, or one of ours: `ours`),
-    /// with the text after it: marks move with it, a change in progress counts the edits it
-    /// did not make itself (the editor's typing), to bound the collapse's undo, and an insert
-    /// session tells its own typing from an IDE edit around it (ADR 1221).
+    /// The editor reports an edit, with what the adapter expected of it (`by`: the engine's
+    /// own edit, the engine's undo or redo, or `None`, an edit the engine did not ask for:
+    /// typing, an IDE action) and the text after it: marks move with it, a change in progress
+    /// counts the edits it did not make itself (the editor's typing), to bound the collapse's
+    /// undo, and an insert session tells its own typing from an IDE edit around it (ADR 1221).
+    ///
+    /// The engine's undo and redo run when the engine asks (ADR 1291), so the text the next
+    /// key sees has them, and their events come later. An insert session or a change begun
+    /// after one already holds it: neither takes its event (hardening AE, ADR 1322).
     pub fn observed_edit(
         &mut self,
         buffer: u64,
         start: usize,
         old_end: usize,
         new_end: usize,
-        ours: bool,
+        by: Option<super::events::Expected>,
         after: &Rope,
     ) {
-        if !ours && let Some(ch) = &mut self.change {
+        use super::events::Expected;
+        let ours = by == Some(Expected::Own);
+        let ide = by.is_none();
+        if ide && let Some(ch) = &mut self.change {
             ch.observed += 1;
         }
         if !ours && let Some(g) = &mut self.macro_group {
             g.steps += 1;
         }
         self.positions_follow(buffer, start, old_end, new_end);
-        if !ours && let Some(s) = &mut self.insert {
+        if ide && let Some(s) = &mut self.insert {
             s.observed(start, old_end, new_end, after);
+            // Replace mode's stacks hold the clusters just before the caret: an edit before
+            // it changes what they cover, so Backspace only moves from here (ADR 1320).
+            if self.mode == Mode::Replace && start < self.cursor {
+                s.replaced.clear();
+                s.joined.clear();
+            }
         }
     }
 
@@ -1077,6 +1097,17 @@ impl Vim {
     pub fn observed_line_ending(&mut self, buffer: u64, at: usize, added: bool) {
         let (old_end, new_end) = if added { (at, at + 1) } else { (at + 1, at) };
         self.positions_follow(buffer, at, old_end, new_end);
+        // The editor's caret moves with the fix: the engine's own caret is still its own, so
+        // Replace mode keeps what Backspace puts back (`R<CR><BS>` in a CRLF file; ADR 1320).
+        if at < self.cursor && self.expected == Some(self.cursor) {
+            let c = if added {
+                self.cursor + 1
+            } else {
+                self.cursor - 1
+            };
+            self.cursor = c;
+            self.expected = Some(c);
+        }
         let Some(s) = &mut self.insert else {
             return;
         };
@@ -1239,6 +1270,26 @@ impl Vim {
     /// over the one before, and the next character would replace the one just typed
     /// (hardening AB, ADR 1293).
     fn adopt(&mut self, ctx: &Ctx, mid_run: bool) {
+        self.adopt_caret(ctx, mid_run);
+        // `<C-o>`'s command has run and its effects have landed: the insert starts again at
+        // the caret, a change of its own (`:help ins-special-special`; ADR 1322).
+        if matches!(self.mode, Mode::Insert | Mode::Replace)
+            && let Some(s) = &mut self.insert
+            && s.restart
+        {
+            let at = self.cursor.min(ctx.text.len());
+            s.restart = false;
+            s.start = at;
+            s.at_start = None;
+            s.typed = Typed::at(at);
+            self.begin_change(ctx);
+        }
+    }
+
+    /// [`Vim::adopt`]'s caret: the editor's, snapped as the mode wants it. In Replace mode a
+    /// caret the engine did not put there (a click, a jump, an IDE edit before it) is a new
+    /// insert point: Backspace only moves before it (`:help ins-special-special`; ADR 1320).
+    fn adopt_caret(&mut self, ctx: &Ctx, mid_run: bool) {
         let len = ctx.text.len();
         self.cursor = self.cursor.min(len);
         let t = Text::new(ctx.text);
@@ -1294,6 +1345,13 @@ impl Vim {
                 self.emit(Effect::Cursor(c));
             }
             Mode::Insert | Mode::Replace | Mode::Cmdline(_) => {
+                if self.mode == Mode::Replace
+                    && self.expected != Some(ctx.cursor)
+                    && let Some(s) = &mut self.insert
+                {
+                    s.replaced.clear();
+                    s.joined.clear();
+                }
                 self.cursor = snapped;
                 self.expected = Some(snapped);
                 if snapped != at {
@@ -1422,13 +1480,21 @@ impl Vim {
 
     /// Processes the next queued key. `None` when nothing is queued.
     pub fn step(&mut self, ctx: &Ctx) -> Option<Vec<Effect>> {
-        self.snapshot(ctx.text);
+        // After `<C-o>`'s command the starting text is taken once the insert has started
+        // again at the caret (ADR 1322).
+        let restarting = self.insert.as_ref().is_some_and(|s| s.restart);
+        if !restarting {
+            self.snapshot(ctx.text);
+        }
         self.word_extra = Self::extra(ctx);
         let inp = self.queue.pop_front()?;
         if self.queue.is_empty() && !inp.mapped {
             self.map_depth = 0;
         }
         self.adopt(ctx, true);
+        if restarting {
+            self.snapshot(ctx.text);
+        }
         // Macro recording takes the keys as typed, once.
         let mut inp = inp;
         if !inp.replay
@@ -1549,15 +1615,7 @@ impl Vim {
                     && self.insert.is_some()
                 {
                     self.return_to_insert = false;
-                    self.mode = Mode::Insert;
-                    let at = self.cursor;
-                    if let Some(s) = &mut self.insert {
-                        // Typing from here is a new change (the command was one).
-                        s.one_command = false;
-                        s.start = at;
-                        s.at_start = None;
-                    }
-                    self.begin_change(ctx);
+                    self.resume_insert();
                 }
             }
         }

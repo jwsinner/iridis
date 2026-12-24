@@ -1852,6 +1852,25 @@ screenshot and Iridis's log (Help → Open Log Folder).
 5. **An ordinary quit is unchanged.** ⌘Q with nothing running quits at once; with
    `sleep 600` it asks, as before.
 
+## Vim macros and Replace mode (hardening AE)
+
+Batch AE fixed the findings of a review of batch AB (ADRs 1320–1324). Linux runs them in
+tests and the `vim-mode` journey; the focusing click and the input method go through
+macOS's own mouse and input code. Report any step that fails, with a screenshot.
+
+1. **Backspace after a click in Replace mode.** On a line `abcd` with a line `efgh` below,
+   `0R`, type `XY`, then click between `f` and `g` on the next line and press Backspace:
+   the caret moves left and no text changes. Type `Z`: it replaces `f`. Backspace: `f` comes
+   back. Esc, `u` takes it all back.
+2. **Replace mode with an input method, then Backspace.** Add Pinyin (System Settings →
+   Keyboard → Input Sources). On a line `abcdef`, `0R`, type `ni` and pick 你 from the
+   candidates: it replaces `a`. Backspace: `a` comes back, and nothing else changes. Esc.
+3. **A focusing click stops a long macro (kept, ADR 1324).** On a line, `qaA!` Esc `q`,
+   then `20000@a`, and while it runs Cmd+Tab to another app, then click in the Iridis
+   editor to bring it back: the run stops ("Macro interrupted"). Again with Cmd+Tab back
+   instead of a click: the run goes on to its end or until you click. `u` takes the `!`
+   back.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

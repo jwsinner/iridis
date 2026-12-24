@@ -47,6 +47,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | AB: review of batch Z (a sliced run stopped by its own IDE actions, the engine's undo in the event queue, expected events that never come, Replace mode after a lone regional indicator) | VIM-02, VIM-11 reopened by the review (4 findings) | Merged (ADRs 1290–1293); verdicts below; Mac and Windows checks in the demo READMEs |
 | AC: the system ends Iridis (logout, shutdown, `SIGTERM`, `SIGHUP`, the display gone, Windows' end of a session), and two review findings of batch AA (a Dock quit's question unseen, an OS quit left unanswered) | No catalogued class: ADR 1280's "not done" and two review findings | Done on the branch (ADRs 1300–1301); verdicts below; Mac and Windows checks in the demo READMEs |
 | AD: review of the debugger and the test runner (a module left instrumented after detach, a crashed VM's test keeping its pass, a tick that stopped, `assert_receive`'s 5 minutes) | No catalogued class: four review findings, AD-1 to AD-4 | Merged (ADRs 1310–1313); verdicts below; no platform-only part |
+| AE: review of batch AB (Backspace in Replace mode after the caret moved, Replace mode's `<C-w>`/`<C-u>`, `.` after an insert with `<C-o>`, the focusing click on macOS) | VIM-02, VIM-11 reopened by the review (4 findings), and two more its tests found | Merged (ADRs 1320–1324); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -249,6 +250,23 @@ branch's hooks) and passes now.
 | Refresh Project ends terminals and the run without asking (data loss) | Exposed, fixed: it asks first while something works (ADR 1230) | journey `new-project`, step "refresh project while the terminal runs a command" (main's refresh: the question never came, the `sleep 600` terminal ended); `ide-proc/tests/unix.rs::pty_says_when_its_shell_runs_a_command`; `workspace_refresh::tests` |
 | A closing panel takes the focus from a file just opened (Go to File after the fetch panel) | Exposed, fixed (ADR 1231): the next-frame focus check ran before the new editor was drawn | journey `new-project` with `IRIDIS_JOURNEY_LATE_FOCUS_CHECK` (main: "lib/f03a_app.ex active and focused: not reached within 60 s … focus=\"workspace\""); `workspace.rs` `focus_lost_tests::a_closing_view_never_takes_the_focus_from_an_editor_just_focused` (main: `!focus_lost(Some(&1), Some((&2, false)))` failed) |
 | Two Experts build one engine cache at once; the loser says "ready" (ELS-style shared-cache race, like ELS-10) | Exposed, fixed for Iridis's own Experts (ADR 1232); another editor's Expert is not covered | gated `ide-lsp/tests/expert.rs::two_experts_build_one_engine_cache_in_turn` (main: 2 of 18 rounds lost the engine, "Engine build script exited with status: 1", definition never answered, nothing reported); `engine::tests`, `tests::a_second_session_on_the_cache_folder_waits_for_the_first_engine`, `tests::an_engine_failure_in_the_log_is_reported_and_frees_the_lock`, `services.rs::expert_state_tests::a_failed_engine_never_shows_as_ready` |
+
+### Batch AE verdicts
+A read-only review of batch AB found 5 items; fixing the first found one more (Replace mode's
+`<C-w>`/`<C-u>`) and a simulator gap. Each defect was confirmed by a test that failed on main
+f6cd33a (the branch's tests against main's `vim/engine.rs`, `vim/insert.rs` and
+`editor/vim_keys.rs`) and passes now. Tests are in `crates/ide-ui/src/vim/tests/hae.rs`
+unless named otherwise.
+
+| Class | Verdict after batch AE | Test (how it failed on main) |
+|---|---|---|
+| VIM-11 (Replace mode, Backspace after a move) | Exposed (the stacks of replaced and joined clusters were kept across arrow keys, `<C-o>`, clicks and jumps, so Backspace wrote them over the user's text; `<C-o>` came back in insert mode), fixed (ADR 1320) | `backspace_in_replace_mode_after_the_caret_moved_only_moves` (main: 76 of 88, `RX<Right><BS>` gave `Xacd`, an accent then `<Right><BS>` gave `éebc`); journey `vim-mode` step "Backspace after a move in Replace mode only moves" |
+| VIM-11 (Replace mode's `<C-w>`, `<C-u>`; found here) | Exposed (they deleted the typed text, the replaced characters were gone, and a later Backspace wrote a stale one over text), fixed (ADR 1321) | `ctrl_w_and_ctrl_u_in_replace_mode_put_back_what_was_replaced` (main: 28 of 28, `RXY<C-w>` on `xx abcd ef` gave `xx cd ef`) |
+| VIM-07 (`.` after `<C-o>`) | Exposed (the insert started again where the caret was before `<C-o>u`'s undo, the undo's event was taken for typing, and `.` kept the command the insert began with: it deleted text the insert never touched), fixed (ADR 1322) | `dot_after_an_insert_with_ctrl_o_repeats_only_what_was_typed_after_it` (main: 32 of 40, `Ac<C-o>ud<Esc>j.` turned `wv` into `wd` and a line break); `dot_after_ctrl_o_never_deletes_text_the_insert_did_not_touch` (main: 242 of 648) |
+| Docs: the caret inside a cluster | Exposed (vim-mode.md said the cursor never rests inside one; ADR 1293 lets Replace mode's own caret), fixed | `docs/alpha/vim-mode.md` |
+| VIM-02 (macros), the focusing click on macOS | Kept by decision: it moves the caret or acts like any click (gpui-fast-macos marks it `first_mouse`, nothing reads that) (ADR 1324) | founder step "Vim macros and Replace mode (hardening AE)" in README-macos.md |
+| Test harness (simulator undo steps; found here) | The simulator coalesced Backspace into typing, making a step that changed nothing, so its collapse failed and lost text the app keeps; fixed in the simulator (ADR 1323) | `hr::random_keys_over_hard_texts_never_panic_or_split_a_cluster` with the new keys |
+| Standing defence | The random-keys test moves the caret inside Replace sessions (arrows, `<C-o>l`, `<C-o>u`, a click) and checks that a Backspace right after leaves the text as it was; it also types `<C-w>`, `<C-u>` and `<C-o>` inserts followed by `.` | `hr::random_keys_over_hard_texts_never_panic_or_split_a_cluster` (main: 32 of 384) |
 
 ### Batch AB verdicts
 A read-only review of batch Z found 4 defects. Each was confirmed by a test that failed on

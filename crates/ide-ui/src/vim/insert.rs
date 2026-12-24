@@ -229,7 +229,9 @@ impl Vim {
         let Some(s) = &self.insert else {
             return false;
         };
-        if s.ctrl_r || key.is_escape() || is_insert_arrow(key) {
+        // After `<C-o>`'s command the engine starts the insert again at the caret first
+        // (ADR 1322).
+        if s.ctrl_r || s.restart || key.is_escape() || is_insert_arrow(key) {
             return false;
         }
         if key.ctrl
@@ -275,6 +277,8 @@ impl Vim {
             joined: Vec::new(),
             block: None,
             one_command: false,
+            replace: false,
+            restart: false,
             ctrl_r: false,
         });
         // Recording: the keys typed from here on are this session's (ADR 1131).
@@ -300,6 +304,9 @@ impl Vim {
     pub(super) fn start_replace(&mut self, ctx: &Ctx) {
         self.start_insert(ctx, self.cursor);
         self.mode = Mode::Replace;
+        if let Some(s) = &mut self.insert {
+            s.replace = true;
+        }
     }
 
     /// `.`: the last change again, with a new count if one is typed.
@@ -413,7 +420,11 @@ impl Vim {
         {
             match c {
                 'o' => {
-                    // One normal-mode command, then back here.
+                    // One normal-mode command, then back here. As an arrow key, it stops the
+                    // insert: what was typed so far is its own change and undo step, and `.`
+                    // repeats it until more is typed after the command (`:help
+                    // ins-special-special`; hardening AE, ADR 1322).
+                    self.split_insert(ctx);
                     self.mode = Mode::Normal;
                     self.return_to_insert = true;
                     if let Some(s) = &mut self.insert {
@@ -512,27 +523,7 @@ impl Vim {
     /// knows where the new insert starts.
     fn insert_arrow(&mut self, k: Key, ctx: &Ctx, t: &Text) {
         let replace = self.mode == Mode::Replace;
-        // What was typed so far is the change `.` repeats, until more is typed.
-        if let Some(s) = &self.insert
-            && !self.replaying_dot
-        {
-            let at_start = s.at_start.clone().unwrap_or_else(|| ctx.text.clone());
-            let rec = record(&at_start, ctx.text, s.start);
-            if !rec.text.is_empty() || rec.back > 0 || rec.fwd > 0 {
-                if let Some((keys, count)) = self.pending_dot.clone()
-                    && !keys.is_empty()
-                {
-                    self.dot = Some(Dot {
-                        keys,
-                        count,
-                        insert: Some(rec.clone()),
-                        visual: None,
-                    });
-                }
-                self.registers.last_insert = rec.text;
-            }
-        }
-        self.seal_change();
+        self.split_insert(ctx);
         match k.code {
             Code::Left => {
                 let l = t.line_of(self.cursor);
@@ -571,17 +562,68 @@ impl Vim {
             _ => {}
         }
         let at = self.cursor;
+        self.new_insert_point(at, replace);
+        self.begin_change(ctx);
+    }
+
+    /// An arrow key or `<C-o>` stops the insert: what was typed so far is the change `.`
+    /// repeats, until more is typed, and its own undo step (`:help ins-special-special`;
+    /// VIM-13, ADR 1136; ADR 1322).
+    fn split_insert(&mut self, ctx: &Ctx) {
+        if let Some(s) = &self.insert
+            && !self.replaying_dot
+        {
+            let at_start = s.at_start.clone().unwrap_or_else(|| ctx.text.clone());
+            let rec = record(&at_start, ctx.text, s.start);
+            if !rec.text.is_empty() || rec.back > 0 || rec.fwd > 0 {
+                if let Some((keys, count)) = self.pending_dot.clone()
+                    && !keys.is_empty()
+                {
+                    self.dot = Some(Dot {
+                        keys,
+                        count,
+                        insert: Some(rec.clone()),
+                        visual: None,
+                    });
+                }
+                self.registers.last_insert = rec.text;
+            }
+        }
+        self.seal_change();
+    }
+
+    /// The insert starts again at `at`: a count, a block and a prefix are done with, `.`
+    /// repeats what is typed from here as `i` (as `R` in Replace mode, ADR 1136), and in
+    /// Replace mode Backspace only moves before `at` (`:help Replace-mode`; ADR 1320).
+    fn new_insert_point(&mut self, at: usize, replace: bool) {
         if let Some(s) = &mut self.insert {
             s.start = at;
             s.at_start = None;
+            s.typed = Typed::at(at);
             s.count = 1;
             s.repeat_prefix.clear();
             s.block = None;
+            s.replaced.clear();
+            s.joined.clear();
         }
         // Recording: a replay types this session's keys (ADR 1131).
         self.rec_session = None;
         self.pending_dot = Some((vec![Key::ch(if replace { 'R' } else { 'i' })], None));
-        self.begin_change(ctx);
+    }
+
+    /// `<C-o>`'s command is done: back to insert or Replace mode. The insert starts again
+    /// where the caret is once the command's effects have landed ([`InsertSession::restart`]):
+    /// at the next key or caret sync, not here, where an undo has not moved the caret yet
+    /// (ADR 1322).
+    pub(super) fn resume_insert(&mut self) {
+        let replace = self.insert.as_ref().is_some_and(|s| s.replace);
+        self.mode = if replace { Mode::Replace } else { Mode::Insert };
+        let at = self.cursor;
+        self.new_insert_point(at, replace);
+        if let Some(s) = &mut self.insert {
+            s.one_command = false;
+            s.restart = true;
+        }
     }
 
     /// Types `text` at the cursor (an engine edit). In Replace mode it replaces nothing (a
@@ -601,7 +643,7 @@ impl Vim {
                 // was there before `R` began, no entry covers it: Backspace gives it back as
                 // it was (ADR 1293).
                 let p = t.prev(at);
-                if n < super::text::str_clusters(text) && p < s.start {
+                if n < super::text::str_clusters(text) && (p < s.start || s.replaced.is_empty()) {
                     s.joined.push((s.replaced.len(), t.slice(p..at)));
                 }
                 s.replaced.extend(std::iter::repeat_n(None, n));
@@ -619,38 +661,13 @@ impl Vim {
         }
         let p = t.prev(self.cursor);
         if self.mode == Mode::Replace {
-            // A character typed that joined a cluster from before `R` began goes; the cluster
-            // stays as it was (ADR 1293).
-            let joined = self.insert.as_mut().and_then(|s| {
-                if s.joined
-                    .last()
-                    .is_some_and(|(at, _)| *at == s.replaced.len())
-                {
-                    s.joined.pop().map(|(_, old)| old)
-                } else {
-                    None
-                }
-            });
-            if let Some(old) = joined {
-                let len = t.len() - (self.cursor - p) + old.len();
-                let c = p + old.len();
-                self.edit(ctx, p..self.cursor, old);
-                self.set_cursor(c, len);
-                return;
+            let (edit, c) = self.replace_back(t);
+            let mut len = t.len();
+            if let Some((r, old)) = edit {
+                len = len - r.len() + old.len();
+                self.edit(ctx, r, old);
             }
-            // Put back what was replaced; before where `R` began, only move.
-            let restored = self.insert.as_mut().and_then(|s| s.replaced.pop());
-            match restored {
-                Some(Some(old)) => {
-                    self.edit(ctx, p..self.cursor, old);
-                    self.set_cursor(p, t.len());
-                }
-                Some(None) => {
-                    self.edit(ctx, p..self.cursor, String::new());
-                    self.set_cursor(p, t.len());
-                }
-                None => self.set_cursor(p, t.len()),
-            }
+            self.set_cursor(c, len);
             return;
         }
         self.edit(ctx, p..self.cursor, String::new());
@@ -659,7 +676,40 @@ impl Vim {
         self.emit(Effect::Cursor(p));
     }
 
-    /// `<C-w>` (a word) and `<C-u>` (to the indent) before the cursor.
+    /// Replace mode's Backspace at the cursor in `t` (`:help Replace-mode`): the edit that
+    /// takes back the last character typed, putting back what it replaced, and the cursor
+    /// after it. Before where the insert began (or the last arrow key, `<C-o>` or click,
+    /// ADR 1320) it only moves.
+    fn replace_back(&mut self, t: &Text) -> (Option<(std::ops::Range<usize>, String)>, usize) {
+        let p = t.prev(self.cursor);
+        // A character typed that joined a cluster from before `R` began goes; the cluster
+        // stays as it was (ADR 1293).
+        let joined = self.insert.as_mut().and_then(|s| {
+            if s.joined
+                .last()
+                .is_some_and(|(at, _)| *at == s.replaced.len())
+            {
+                s.joined.pop().map(|(_, old)| old)
+            } else {
+                None
+            }
+        });
+        if let Some(old) = joined {
+            let c = p + old.len();
+            return (Some((p..self.cursor, old)), c);
+        }
+        // Put back what was replaced; before where `R` began, only move.
+        match self.insert.as_mut().and_then(|s| s.replaced.pop()) {
+            Some(Some(old)) => (Some((p..self.cursor, old)), p),
+            Some(None) => (Some((p..self.cursor, String::new())), p),
+            None => (None, p),
+        }
+    }
+
+    /// `<C-w>` (a word) and `<C-u>` (to the indent) before the cursor. In Replace mode they
+    /// take back what was typed as Backspace does, putting the replaced characters back, and
+    /// only move before where the insert began (`:help Replace-mode`; hardening AE, ADR
+    /// 1321).
     fn delete_back(&mut self, ctx: &Ctx, t: &Text, word: bool) {
         let c = self.cursor.min(t.len());
         let l = t.line_of(c);
@@ -695,7 +745,24 @@ impl Vim {
                 ls
             }
         };
-        if s < c {
+        if s < c && self.mode == Mode::Replace {
+            // One Backspace at a time, each against the text the ones before it left: every
+            // edit is at or after `s`, so `s` stays where it is.
+            let mut now = ctx.text.clone();
+            while self.cursor > s {
+                let t = Text::new(&now);
+                let (edit, to) = self.replace_back(&t);
+                if let Some((r, old)) = edit {
+                    now.remove(r.clone());
+                    now.insert(r.start, &old);
+                    self.edit(ctx, r, old);
+                }
+                if to >= self.cursor {
+                    break;
+                }
+                self.set_cursor(to, now.len());
+            }
+        } else if s < c {
             self.edit(ctx, s..c, String::new());
             self.cursor = s;
             self.expected = Some(s);

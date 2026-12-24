@@ -69,6 +69,10 @@ struct Sim {
     redo: Vec<(Rope, usize, Option<Span>)>,
     /// The last undo step is typing still open for more (as the editor coalesces typing).
     typing: bool,
+    /// The open typing step is Backspace's: gpui-base keeps typing and Backspace in steps of
+    /// their own (`EditIntent::Typing`, `EditIntent::Backspace`), each coalescing only with
+    /// its own kind (hardening AE).
+    backspacing: bool,
     clip: RefCell<Option<String>>,
     /// Insert-mode keys go to the "editor" (as in the app) instead of the engine.
     native: bool,
@@ -128,6 +132,7 @@ impl Sim {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
+            backspacing: false,
             clip: RefCell::new(None),
             native: false,
             elixir: false,
@@ -242,7 +247,6 @@ impl Sim {
                 Queued::Edit(ev) => {
                     let next = self.expect.next();
                     if next != Some(super::events::Expected::Skip) {
-                        let ours = next == Some(super::events::Expected::Own);
                         // As the adapter narrows an input method's whole-text edit.
                         let (s, oe, ne) = crate::vim::narrow_edit(
                             &ev.before,
@@ -252,7 +256,7 @@ impl Sim {
                             ev.new_end,
                             self.cursor,
                         );
-                        self.vim.observed_edit(1, s, oe, ne, ours, &ev.after);
+                        self.vim.observed_edit(1, s, oe, ne, next, &ev.after);
                     }
                     self.match_line_endings(&ev);
                 }
@@ -512,6 +516,26 @@ impl Sim {
         if l + 1 < t.line_count() {
             self.cursor = t.line_start(l + 1);
         }
+        self.caret_moved();
+    }
+
+    /// A click at `at` (a grapheme boundary, as the editor puts a click's caret): the caret
+    /// goes there, and the adapter's caret observer has the engine adopt it outside insert,
+    /// Replace and command-line modes; in those the engine adopts it at the next key
+    /// (`Vim::step`).
+    fn click(&mut self, at: usize) {
+        assert!(
+            on_boundary(&self.text.to_string(), at),
+            "click inside a cluster"
+        );
+        // A caret move ends the editor's typing group.
+        self.typing = false;
+        self.cursor = at;
+        self.caret_moved();
+    }
+
+    /// `vim_keys::vim_caret_moved`: the editor's caret moved by itself.
+    fn caret_moved(&mut self) {
         if matches!(
             self.vim.mode(),
             Mode::Insert | Mode::Replace | Mode::Cmdline(_)
@@ -747,14 +771,16 @@ impl Sim {
         self.type_text_native(range, &text);
     }
 
-    /// The editor's typing edit: typing coalesces into one undo step, and a line break is
-    /// a step of its own (gpui-base's `EditIntent::Atomic`).
+    /// The editor's typing edit: typing coalesces into one undo step, Backspace into one of
+    /// its own, and a line break is a step of its own (gpui-base's `EditIntent::Atomic`).
     fn type_text_native(&mut self, range: std::ops::Range<usize>, text: &str) {
         let atomic = text.contains(['\n', '\r']);
-        if !self.typing || atomic {
+        let backspace = text.is_empty() && !range.is_empty();
+        if !self.typing || atomic || backspace != self.backspacing {
             self.push_undo();
         }
         self.typing = !atomic;
+        self.backspacing = backspace;
         self.edit_text(range, text);
     }
 
@@ -1997,3 +2023,6 @@ mod hz;
 
 /// Hardening batch AB (ADRs 1290-1299).
 mod hab;
+
+/// Hardening batch AE (ADRs 1320-1329).
+mod hae;
