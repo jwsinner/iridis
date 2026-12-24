@@ -52,8 +52,46 @@ pub enum HunkOp {
     Discard,
 }
 
+/// Diff lines over this many bytes are shown shortened (VSC-07, JB-07, ZED-07; ADR 1114).
+/// The `Diff` component shapes its widest lines whole on the UI thread: a diff holding a
+/// 2 MB line (minified JavaScript, a one-line JSON dump) stalled it for 1.7 s (0.9 s at
+/// 1 MB, llvmpipe under Xvfb). The editor itself stops highlighting at the same length.
+/// Copy as Patch and staging use the whole lines.
+const LONG_LINE: usize = 10_000;
+
+/// `patch` with each line longer than [`LONG_LINE`] bytes cut there (at a character
+/// boundary) and ended with ` …`, and how many lines were cut. Borrows when none is.
+fn shown_patch(patch: &str) -> (std::borrow::Cow<'_, str>, usize) {
+    if patch.len() <= LONG_LINE || !patch.split('\n').any(|l| l.len() > LONG_LINE) {
+        return (std::borrow::Cow::Borrowed(patch), 0);
+    }
+    let mut out = String::with_capacity(patch.len().min(1 << 20));
+    let mut cut = 0;
+    for line in patch.split_inclusive('\n') {
+        let (body, end) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        if body.len() > LONG_LINE {
+            let mut at = LONG_LINE;
+            while !body.is_char_boundary(at) {
+                at -= 1;
+            }
+            out.push_str(&body[..at]);
+            out.push_str(" …");
+            out.push_str(end);
+            cut += 1;
+        } else {
+            out.push_str(line);
+        }
+    }
+    (std::borrow::Cow::Owned(out), cut)
+}
+
 /// A finished diff computation.
 pub struct Computed {
+    /// Lines shown shortened (over [`LONG_LINE`] bytes).
+    pub shortened: usize,
     /// Unified text (empty: no differences).
     pub patch: String,
     /// Lines added and removed.
@@ -85,12 +123,15 @@ impl Computed {
     /// Wraps a `FileDiff` (`old_name`/`new_name` as in `git diff`: `a/<rel>`, `b/<rel>`).
     pub fn from_diff(d: &ide_git::FileDiff, old_name: &str, new_name: &str) -> Computed {
         let patch = String::from_utf8_lossy(&d.to_unified(old_name, new_name)).into_owned();
+        let (shown, shortened) = shown_patch(&patch);
         let files = if d.is_binary() || patch.is_empty() {
             Vec::new()
         } else {
-            DiffFile::parse(&patch).unwrap_or_default()
+            DiffFile::parse(&shown).unwrap_or_default()
         };
+        drop(shown);
         Computed {
+            shortened,
             stats: d.stats(),
             binary: d.is_binary(),
             first_new_line: d.hunks().first().map(|h| h.new_start.max(1) as usize),
@@ -110,12 +151,15 @@ impl Computed {
 
     /// A commit's `git show` patch (several files).
     pub fn from_commit(d: &ide_git::CommitDetail, now: i64) -> Computed {
-        let files = DiffFile::parse(&d.patch).unwrap_or_default();
+        let (shown, shortened) = shown_patch(&d.patch);
+        let files = DiffFile::parse(&shown).unwrap_or_default();
+        drop(shown);
         let (a, r) = files.iter().fold((0u32, 0u32), |(a, r), f| {
             (a + f.additions() as u32, r + f.deletions() as u32)
         });
         let date = crate::git_ui::blame::date(d.time, "+0000");
         Computed {
+            shortened,
             patch: d.patch.clone(),
             stats: (a, r),
             binary: false,
@@ -434,6 +478,7 @@ impl DiffView {
             theme.tab_bar,
         );
         let stats = self.computed.as_ref().map(|c| c.stats);
+        let shortened = self.computed.as_ref().map_or(0, |c| c.shortened);
         let split = self.mode == DiffMode::Split;
         let path = self.path.clone();
         let has_patch = self.computed.as_ref().is_some_and(|c| !c.patch.is_empty());
@@ -477,6 +522,19 @@ impl DiffView {
                     .child(div().text_color(success).child(format!("+{a}")))
                     .child(div().text_color(danger).child(format!("−{d}")))
             }))
+            .when(shortened > 0, |d| {
+                d.child(
+                    div()
+                        .id("diff-shortened")
+                        .text_small()
+                        .text_color(muted)
+                        .child(if shortened == 1 {
+                            "1 line over 10,000 characters is shortened here".to_owned()
+                        } else {
+                            format!("{shortened} lines over 10,000 characters are shortened here")
+                        }),
+                )
+            })
             .child(div().flex_1())
             .when(selection, |d| {
                 let mut d = d;
@@ -769,7 +827,38 @@ impl Render for DiffView {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiffLineRange, DiffMode, DiffSide, FileDiff, message_body, selection_of};
+    use super::{
+        Computed, DiffLineRange, DiffMode, DiffSide, FileDiff, LONG_LINE, message_body,
+        selection_of, shown_patch,
+    };
+
+    /// VSC-07, JB-07, ZED-07 (ADR 1114): a diff of a long line shows it cut, the patch
+    /// copied and the line diff staged from keep it whole.
+    #[test]
+    fn long_lines_are_shortened_in_the_view_only() {
+        let long = format!("x = [{}]", "1, ".repeat(400_000));
+        let old = format!("a\n{long}\nb\n");
+        let new = format!("a\n{long}9\nb\n");
+        let c = Computed::from_diff(&d(&old, &new), "a/f.ex", "b/f.ex");
+        assert_eq!(c.shortened, 2, "the removed and the added line");
+        assert!(
+            c.patch.contains(&format!("+{long}9\n")),
+            "the patch is whole"
+        );
+        assert_eq!(c.files.len(), 1, "the shortened patch parses");
+        let (view, _) = shown_patch(&c.patch);
+        let shown = view.lines().map(str::len).max().unwrap();
+        assert!(shown <= LONG_LINE + 8, "shown {shown} bytes");
+        // Short patches are borrowed; a cut never splits a character.
+        assert!(matches!(
+            shown_patch("+a\n").0,
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let wide = format!("+{}\n", "é".repeat(LONG_LINE));
+        let (s, n) = shown_patch(&wide);
+        assert_eq!(n, 1);
+        assert!(s.ends_with(" …\n") && s.len() < wide.len());
+    }
 
     fn d(old: &str, new: &str) -> FileDiff {
         FileDiff::compute(

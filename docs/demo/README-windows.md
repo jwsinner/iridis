@@ -1864,6 +1864,34 @@ copy. Each check takes a minute; report any that fails, with the file's path.
 Not carried on Windows (known limitations): the file's own ACL, alternate data streams,
 and the hidden and system attributes are those of a new file after a save by rename.
 
+## Line endings, reloads and recovery (hardening K1)
+
+On Windows, git's `core.autocrlf=true` checks files out with CRLF line endings. Every edit
+now adds lines with the file's own ending, and a file another program rewrites reloads as
+one edit you can undo (ADRs 1110–1115). Each check takes a minute; report any that fails.
+
+1. **CRLF, typing and paste.** `git config --global core.autocrlf true`, clone or check
+   out a project again, and open `lib/<app>.ex`. Press Enter at the end of a line and
+   type; paste three lines copied from Notepad; save. In a terminal,
+   `git diff --stat` shows only the lines you changed, not the whole file, and
+   `git ls-files --eol lib/<app>.ex` still says `w/crlf`.
+2. **CRLF in Vim mode.** Toggle Vim Mode in the same file: `o` and type, `O` and type,
+   `A` and type, `J`, `yyp`, `$x`, then `:w`. `$x` deletes the last visible character,
+   not the line break; `J` joins with one space. `git diff` shows exactly those lines.
+3. **Reload keeps your place.** Open a file, put the cursor on line 40, then add three
+   lines at the top of the same file in Notepad and save there. The tab reloads with the
+   cursor still on the same code (now line 43).
+   Ctrl+Z brings the text from before the reload back (the tab shows unsaved changes);
+   Ctrl+Y puts the reloaded text back.
+4. **Restore over a changed file.** Type unsaved text in a file, end Iridis from Task
+   Manager, add a line to the same file in Notepad and save it, then start Iridis and
+   choose Restore. The tab shows "changed on disk" with Compare, Reload and Keep mine, the
+   status bar says the file changed since, and the file on disk still has Notepad's line
+   until you choose Keep mine and save.
+5. **A UTF-16 file.** In PowerShell 5.1, `"hello" | Out-File u16.txt` (UTF-16 with a BOM)
+   inside the project, then open it. It opens read-only and the status bar says it is
+   UTF-16, not UTF-8.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

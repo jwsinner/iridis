@@ -63,7 +63,8 @@
 //! `IRIDIS_PERF_EDIT_LONG=<bytes>` (hardening batch K1, ADR 1114) puts a line of about that
 //! many bytes (a list literal, as generated data or a minified asset has) where the typing
 //! happens: the open, the first paint and every keystroke then lay out, highlight and
-//! re-index that line. The JSON says `"long_line": <bytes>`.
+//! re-index that line. The JSON says `"long_line": <bytes>`, and each file's `compare` records
+//! Compare with Disk of the typed-in file (a diff holding the long line) as a bulk record.
 //!
 //! Results are written as JSON; then the app deletes the generated files, discards the
 //! edits (no recovery snapshots) and quits. Software-rendered on CI (llvmpipe under Xvfb).
@@ -75,7 +76,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
-use crate::editor::Editors;
+use crate::editor::{Editors, EditorsEvent};
 
 const ENV_OUT: &str = "IRIDIS_PERF_EDIT";
 const ENV_LINES: &str = "IRIDIS_PERF_EDIT_LINES";
@@ -416,6 +417,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
              \n     \"input_work_frames_p95\": {}, \"input_painted_frames_p95\": {}, \"lost\": {}, \"text_hash\": \"{:016x}\",\
              \n     \"inactive_group_renders\": {}, \"views\": {}, \"views_in_sync\": {}, \"view_resyncs\": {},\
              \n     \"blame_paints\": {}, \"blame_views\": {},\
+             \n     \"compare\": {},\
              \n     \"bulk\": {}}}",
             r.open_first,
             stats(&r.opens),
@@ -448,6 +450,7 @@ async fn run(editors: &Entity<Editors>, sizes: &[usize], cx: &mut AsyncWindowCon
             r.view_resyncs,
             r.blame_paints,
             r.blame_views,
+            r.compare.as_deref().unwrap_or("null"),
             bulk,
         );
     }
@@ -513,6 +516,9 @@ async fn pacer(cx: &mut AsyncWindowContext) -> Vec<f64> {
 
 #[derive(Default)]
 struct Run {
+    /// `IRIDIS_PERF_EDIT_LONG`: Compare with Disk of the typed-in file (its diff holds the
+    /// long line), as a bulk record.
+    compare: Option<String>,
     open_first: f64,
     opens: Vec<f64>,
     open_load: Vec<f64>,
@@ -802,6 +808,22 @@ async fn measure(
         r.lsp_flush = std::mem::take(&mut p.lsp_flush);
         r.lsp_diags = std::mem::take(&mut p.lsp_diags);
     });
+    // The long line in the diff view: Compare with Disk (the buffer differs from the file
+    // by the typed text, on the long line). The view shapes its widest lines.
+    if long_line_bytes() > 0 {
+        let p = path.to_path_buf();
+        let b = record_bulk(editors, path, cx, |_, cx| {
+            editors.update(cx, |_, cx| cx.emit(EditorsEvent::Compare(p.clone())));
+            0
+        })
+        .await;
+        r.compare = Some(b.json());
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(Keystroke::parse("escape").expect("key"), cx);
+        })
+        .ok();
+        sleep(cx, Duration::from_millis(200)).await;
+    }
     cx.update(|window, cx| {
         editors.update(cx, |e, cx| {
             e.perf_close(path, window, cx);

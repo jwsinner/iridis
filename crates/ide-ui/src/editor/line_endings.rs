@@ -15,9 +15,12 @@
 //! the edit keeps undo and redo themselves (which restore old text as it was) from being
 //! rewritten.
 //!
-//! Edits that arrive already converted cost nothing here: Vim mode's own edits
-//! ([`crate::vim`] converts its text), formatting (`reformat::with_line_ending`), Replace in
-//! Files (`ide-search` converts the replacement), dependency edits (`ide-hex`).
+//! Vim mode's edits (`o`, `O`, `p`, `J`, `cc`) go through the same check; its motions treat
+//! the `\r` of a pair as part of the line break (`crate::vim::text`). Edits that arrive
+//! already converted cost nothing here: formatting (`reformat::with_line_ending`), Replace in
+//! Files (`ide-search` converts the replacement), refactorings (`ide-refactor`), generators
+//! (`ide-mix`) and dependency edits (`ide-hex`). Text adopted from the file itself (a
+//! refactoring's or a reload's result) is marked and skipped (`file_text_edits`).
 
 use std::ops::Range;
 
