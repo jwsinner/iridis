@@ -26,7 +26,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | I: language server and Expert | EXP-01–07, EXP-09–11; ELS-01, ELS-02; JB-36; IEX-17 | Merged (ADRs 1080–1086) |
 | J: delete to trash, with Undo (founder's request) | JB-06, VSC-19 | Merged (ADRs 1090–1093) |
 | K1: the text model | ZED-01, JB-21 (reload keeps the cursor and undo); ZED-44, ZED-26; VSC-13, JB-14, VIM-05, ZED-10 (CRLF); VSC-25, JB-35, ZED-42 (encodings); VSC-07, JB-07, ZED-07, VIM-14 (long lines); ZED-14, VSC-17, VSC-26; ZED-41 | Merged (ADRs 1110–1115) |
-| K2: Vim mode | VIM-01–04, VIM-06–08; ZED-06 (HEEx comments) | Next |
+| K2: Vim mode, keyboard decoding and HEEx comments | VIM-01–04, VIM-06–13, VIM-15–22; VSC-09, JB-09, ZED-05 (Option and AltGr); ZED-06 (HEEx comments); batch L's gutter item (ADR 1120) | Done on Linux (ADRs 1130–1139); verdicts below; Mac and Windows steps in the demo READMEs |
 | L: Mix, toolchain, processes and git | IEX-01, IEX-06, IEX-09, IEX-10, IEX-18; ELS-03, ELS-05–11; JB-18, JB-22–28; VSC-18, VSC-23; ZED-09, ZED-19, ZED-30, ZED-33, ZED-36, ZED-38, ZED-43; EXP-08 | Merged (ADRs 1120–1129); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
@@ -61,6 +61,34 @@ Each batch records, per class, the test that failed on main and passes after the
 | ZED-36 | Exposed, fixed (ADR 1123) | `ide-term/tests/env.rs::terminal_children_start_without_shlvl_or_ide_settings` |
 | ZED-38 | Covered; Mac check | `launch_env` `finder_launch_gets_homebrew_paths_d_and_a_locale` |
 | EXP-08 | Exposed, fixed (ADR 1126) | `provision::tests::old_versions_are_cleaned_and_the_pin_kept` |
+
+### Batch K2, per class
+
+Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vim test cites its `:help` tag.
+
+| Class | Verdict | Test (how it failed on main) |
+|---|---|---|
+| VIM-01 | Exposed, fixed (ADR 1130) | `a_macro_run_is_one_undo_step` (main: one `u` after `4@a` undid one line); `a_long_macro_run_undoes_past_the_editor_undo_cap` (main: the text before `1400@a` was out of reach) |
+| VIM-02 | Exposed, fixed (ADR 1130) | `a_macro_stops_at_the_first_failure` (main: 5 of 6 cases wrong; `5@a` with `j` on the last line typed `!!!!`, the recursive macro ran to the 200,000-step guard); `a_failure_ends_a_repeat_cleanly` Covered |
+| VIM-03, VSC-09, JB-09, ZED-05 | Exposed, fixed on all platforms in the decoder (ADR 1132); Mac and Windows checks | `ide-term` `keys::tests::option_and_altgr_characters_are_sent_as_typed` (main: German Mac `{` sent `ESC {`); `vim::keys::tests::option_and_altgr_characters_are_characters` (main: `<M-8>`) |
+| VIM-04 | Exposed, fixed (ADR 1133); Mac and Windows checks | `text_committed_in_normal_mode_is_keys` (main: committed text could only reach the editor) |
+| VIM-06 | Exposed, fixed (ADR 1134) | `a_mapping_prefix_times_out_into_its_keys` (main: a normal or visual prefix never timed out) |
+| VIM-07, VIM-08 | Exposed for macros, fixed (ADR 1131); `.` Covered | `a_macro_puts_in_what_its_recording_put_in` (main: the replay gave `y(foo` without the auto-paired `)`); `keys_held_for_a_mapping_are_recorded_once` (main: `Ajxjx<Esc>j`); `dot_puts_in_what_the_insert_put_in` Covered |
+| VIM-09 | Partly fixed (ADR 1133): committed text is keys, macOS input methods do not take printable keys in normal mode; Windows and Linux input methods still compose (upstream) | `text_committed_in_normal_mode_is_keys`; manual steps |
+| VIM-10 | Missing feature (relative numbers); block cursor on an empty line and on ligatures is a manual check | Not done |
+| VIM-11 | Exposed, fixed (ADR 1135) | `graphemes_wide_characters_and_tabs` (main: 14 of 14 wrong, e.g. `x` on `e\u{301}` left the accent) |
+| VIM-12 | Exposed, fixed (ADR 1134) | `ctrl_keys_the_keymap_binds_stay_the_ides` (main: `ctrl-w CloseTab` was Vim's `Ctrl-w`) |
+| VIM-13 | Exposed, fixed (ADR 1136) | `arrow_keys_in_insert_mode_break_undo` (main: `u` after `iab<Left>c` removed everything) |
+| VIM-15 | Covered | `vim::tests::completion_menu_keys`; arrows stay the menu's (ADR 1134) |
+| VIM-16 | Covered | `visual_put_and_registers` |
+| VIM-17 | Covered, one case Exposed and fixed (ADR 1139) | `substitute_escapes` (main: 1 of 14, `\v(\a)(\d)` matched nothing) |
+| VIM-18 | Covered; a count with an auto-pair Exposed, fixed (ADR 1131) | `counted_edits`; `a_count_repeats_what_auto_pairs_put_in` (before the fix: `2A(` gave `a(())`) |
+| VIM-19 | Covered | `edges_of_the_buffer` |
+| VIM-20 | Exposed, fixed (ADR 1139) | `searches_and_star_on_elixir_names` (main: 5 of 8, `*` on `valid?` and `save!` found nothing) |
+| VIM-21 | Covered | `undo_after_substitute_join_and_block_insert` |
+| VIM-22 | Exposed (held key typed after an arrow), fixed (ADR 1136) | `mapping_counts_noremap_and_held_keys` (main: `aj¦xb`) |
+| ZED-06 | Exposed, fixed (ADR 1137) | `heex_lines_comment_with_heex_comments`; `ide-index` `editing::tests::heex_comment_toggle_wraps_and_unwraps`, `comment_style_follows_the_sigil` (main: `# <div>x</div>`) |
+| ADR 1120's gutter item | Exposed, fixed (ADR 1138) | `ide-git/tests/writes.rs::gutter_markers_agree_with_git_diff_under_every_eol_setting` (main: 16 of 52 cells marked every line) |
 
 ### Batch K1, per class
 

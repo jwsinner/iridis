@@ -1910,6 +1910,35 @@ one edit you can undo (ADRs 1110–1115). Each check takes a minute; report any 
    inside the project, then open it. It opens read-only and the status bar says it is
    UTF-16, not UTF-8.
 
+## Vim keys, keyboards and HEEx comments (hardening K2)
+
+Windows reports AltGr as Ctrl+Alt. Vim normal mode and the terminal now take the character
+the layout typed (ADRs 1132–1133). Add the layouts in Settings > Time & language >
+Language & region, and switch with Win+Space. Turn on Vim mode with **Toggle Vim Mode** in
+the palette (Ctrl+Shift+P). Report any step that fails, with the layout's name.
+
+1. **German (QWERTZ).** In Vim normal mode on `%{a: [1, 2]}`: `f{` (AltGr+7), `ci[`
+   (AltGr+8) then `x` and Esc, `r@` (AltGr+Q), and `/\` (AltGr+ß) then Enter all work
+   on the character. No Ctrl or Alt command runs instead.
+2. **French (AZERTY), Swiss German, Polish (programmer's).** French: `f#` (AltGr+3) and
+   `f{` (AltGr+4). Swiss: `f@` (AltGr+2) and `f[` (AltGr+ü). Polish: `fą` (AltGr+A) moves to `ą`.
+3. **US-International dead keys.** In normal mode, `"` then Space, then `a` and `yy`, yanks
+   the line into register `a` (`"ap` puts it). Nothing is typed into the file. In insert
+   mode, `'` then `e` types `é`.
+4. **Terminal.** In a terminal tab running `iex`, on the German layout, type `%{a: [1 | 2]}`, `~r/\d+/`
+   and `\`. They arrive as typed.
+5. **Microsoft Pinyin.** Switch to it and, in normal mode, press `j` and `k`. Known
+   (VIM-09): the candidate window may open. Text it commits is taken as keys, so it must
+   not be typed into the file. In insert mode, `nihao` then Space types `你好`.
+6. **Your Ctrl keys win.** Add `ctrl-w CloseTab Editor` to keymap.txt (**Open Keymap File**)
+   and save. In Vim normal mode, Ctrl+W closes the tab. Remove the line:
+   Ctrl+W is Vim's window prefix again.
+7. **HEEx comments.** In a `.heex` file, Ctrl+/ on `<div>x</div>` gives
+   `<%!-- <div>x</div> --%>`, and Ctrl+/ again restores it.
+8. **Gutter markers with `core.autocrlf=true`.** Check out a project with
+   `core.autocrlf=true` and open a file. Have `mix format` (or a tool) rewrite it with LF
+   endings; Iridis reloads it. The gutter marks only the lines `git diff` shows, not every line.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

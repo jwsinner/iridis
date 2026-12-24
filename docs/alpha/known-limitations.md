@@ -92,8 +92,14 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - No cursor movement inside the command line.
 - `<C-o>` in insert mode splits that insert into two undo steps.
 - `d%` backward from an `end` leaves part of the token.
-- The block cursor does not show on an empty line.
+- The block cursor does not show on an empty line, and covers only the first character of a ligature such as `|>` (VIM-10).
+- No relative line numbers (VIM-10): gpui-kit draws absolute numbers only.
 - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+- On macOS, Option types the layout's character, so `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta (ticket: "Vim: an Option-as-Meta setting on macOS, default off").
+- With a Windows or Linux input method on, normal-mode keys can still open its composition window; what it commits is taken as keys (VIM-09; GPUI has no way to turn the input method off per mode).
+- A `ctrl-alt-<key>` binding in keymap.txt is matched before Vim or the terminal sees an AltGr character on Windows.
+- A macro replay puts in the recorded insert text as it was; in another indentation it is not re-indented.
+- `:s` with `\<`/`\>` uses `regex`'s word edges, so `?` and `!` names don't match at a word end there (searches and `*` do).
 
 ### Bring your Neovim: import mappings, leader and options [V-02]
 
