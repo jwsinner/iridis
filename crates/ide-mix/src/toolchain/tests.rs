@@ -470,3 +470,230 @@ fn toolchain_changes_are_told_apart() {
     assert!(old.executables_gone());
     assert!(!new.executables_gone());
 }
+
+/// The script asdf-elixir ships as `bin/exec-env`, in its behaviour (written here, not
+/// copied): each Elixir version gets its own Mix home unless the user set one.
+#[cfg(unix)]
+const ASDF_ELIXIR_EXEC_ENV: &str = "#!/usr/bin/env bash\n\
+    echo 'plugin noise on stdout'\n\
+    if [ -z \"${MIX_HOME:-}\" ]; then export MIX_HOME=\"$ASDF_INSTALL_PATH/.mix\"; fi\n\
+    if [ -z \"${MIX_ARCHIVES:-}\" ]; then export MIX_ARCHIVES=\"${MIX_HOME:-}/archives\"; fi\n";
+
+/// IEX-01: Hex installed from a terminal under asdf lives in the version's own Mix home.
+/// A trusted resolution of an asdf-installed Elixir (through the shims or `asdf which`)
+/// gives children what asdf's shims get; the user's own `MIX_HOME` still wins. Untrusted
+/// projects run nothing, so the plugin's script is not run either.
+#[cfg(unix)]
+#[test]
+fn asdf_exec_env_gives_children_the_versions_mix_home() {
+    let t = TempDir::new("tc-asdf-exec-env");
+    let ver = "1.20.5-otp-29";
+    let root = t.path().join("asdf/installs/erlang/29.2");
+    let otp = t.fake_otp("asdf/installs/erlang/29.2", "29.2", "17.0.1");
+    let ex = t.fake_elixir(
+        &format!("asdf/installs/elixir/{ver}"),
+        "1.20.5",
+        Some(&probe_line("1.20.5", "29.2", "29", &root)),
+    );
+    t.write_exec("asdf/plugins/elixir/bin/exec-env", ASDF_ELIXIR_EXEC_ENV);
+    let install = t.path().join(format!("asdf/installs/elixir/{ver}"));
+    let sup = Supervisor::new();
+    let tc = resolve(&sup, &req(&t, None, Trust::NoProject, &[&ex, &otp]));
+    assert!(tc.is_usable(), "{:?}", tc.problems);
+    let spec = tc.apply_env(CommandSpec::new("mix"));
+    let mix_home = install.join(".mix");
+    assert_eq!(
+        spec.get_env("MIX_HOME"),
+        Some(Some(mix_home.as_os_str())),
+        "{:?}",
+        tc.env
+    );
+    assert_eq!(
+        spec.get_env("MIX_ARCHIVES"),
+        Some(Some(mix_home.join("archives").as_os_str()))
+    );
+    assert!(
+        !tc.env.iter().any(|(k, _)| k == "SHLVL" || k == "PWD"),
+        "{:?}",
+        tc.env
+    );
+
+    // The user's MIX_HOME is kept (asdf-elixir only fills it in when unset).
+    let mut r = req(&t, None, Trust::NoProject, &[&ex, &otp]);
+    let mut vars: Vec<(OsString, OsString)> = r
+        .env
+        .iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    vars.push(("MIX_HOME".into(), "/users/own/mix".into()));
+    r.env = HostEnv::from_vars(vars);
+    let tc = resolve(&sup, &r);
+    let spec = tc.apply_env(CommandSpec::new("mix"));
+    assert_eq!(spec.get_env("MIX_HOME"), None, "inherited: {:?}", tc.env);
+    assert_eq!(
+        spec.get_env("MIX_ARCHIVES"),
+        Some(Some(std::ffi::OsStr::new("/users/own/mix/archives")))
+    );
+
+    // Untrusted: nothing runs.
+    let proj = t.mkdir("proj");
+    let sup = Supervisor::new();
+    let tc = resolve(&sup, &req(&t, Some(&proj), Trust::Untrusted, &[&ex, &otp]));
+    assert_eq!(sup.spawn_attempts(), 0);
+    assert!(!tc.env.iter().any(|(k, _)| k == "MIX_HOME"));
+}
+
+/// JB-28, ELS-06: a GUI launch whose PATH lacks the toolchain finds it through the login
+/// shell, whatever the rc files print: iTerm's OSC 1337 sequences, a motd, a prompt that
+/// reads stdin (EOF), and text shaped like the old fixed marker, before and after. The PATH
+/// is taken exactly, and nothing else of the shell's environment.
+#[cfg(unix)]
+#[test]
+fn noisy_login_shell_gives_the_exact_path() {
+    let t = TempDir::new("tc-login-noise");
+    t.mkdir("home");
+    let root = t.path().join("otp");
+    let otp = t.fake_otp("otp", "29.2", "17.0.1");
+    let ex = t.fake_elixir(
+        "elixir",
+        "1.20.5",
+        Some(&probe_line("1.20.5", "29.2", "29", &root)),
+    );
+    let login = std::env::join_paths([
+        &ex,
+        &otp,
+        &PathBuf::from("/usr/bin"),
+        &PathBuf::from("/bin"),
+    ])
+    .unwrap()
+    .into_string()
+    .unwrap();
+    // A stand-in for zsh: noise, then the `-c` script under the login PATH, then more noise.
+    let shell = t.write_exec(
+        "shells/zsh",
+        &format!(
+            "#!/bin/sh\n\
+             printf '\\033]1337;ShellIntegrationVersion=13;shell=zsh\\007'\n\
+             echo 'Last login: Tue Dec 24 on ttys001'\n\
+             read -r answer || echo '[oh-my-zsh] Would you like to update? [Y/n] (no answer)'\n\
+             printf '%s' '__IRIDIS_PATH__/decoy/bin__IRIDIS_PATH__'\n\
+             [ \"$1 $2 $3\" = '-l -i -c' ] || exit 64\n\
+             PATH='{login}'; export PATH; SHLVL=7; export SHLVL\n\
+             eval \"$4\"\n\
+             printf '\\033]1337;RemoteHost=user@host\\007\\033]133;D;0\\007'\n\
+             echo '__IRIDIS_PATH__/after/bin__IRIDIS_PATH__'\n"
+        ),
+    );
+    let mut r = req(&t, None, Trust::NoProject, &[]);
+    let mut vars: Vec<(OsString, OsString)> = r
+        .env
+        .iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    vars.push(("SHELL".into(), shell.into_os_string()));
+    r.env = HostEnv::from_vars(vars);
+    r.login_shell = LoginShell::IfNotFound;
+    let tc = resolve(&Supervisor::new(), &r);
+    let e = tc
+        .elixir
+        .as_ref()
+        .unwrap_or_else(|| panic!("not found through the login shell: {:#?}", tc.problems));
+    assert_eq!(e.method, Method::LoginShell, "{:?}", tc.problems);
+    assert_eq!(e.path, ex.join("elixir"));
+    let path = tc
+        .env
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    assert_eq!(
+        dirs,
+        [ex.clone(), otp.clone(), "/usr/bin".into(), "/bin".into()],
+        "{path:?}"
+    );
+    assert!(tc.env.iter().all(|(k, _)| k != "SHLVL"));
+    assert!(tc.is_usable(), "{:?}", tc.problems);
+}
+
+/// IEX-10: layouts the detection meets, read statically (untrusted, nothing runs):
+/// - `make install` (Homebrew's Cellar, Nix's store, `/usr/local`): `bin/elixir` and
+///   `bin/erl` are symlinks into `lib/elixir/bin` and `lib/erlang/bin`, and there is no
+///   `VERSION` file, only `elixir.app`; Homebrew's `HEAD-<sha>` keg holds a `-dev` version.
+/// - a patched OTP (`OTP_VERSION` ends in ` **`) matches its declared version.
+/// - Windows-installer folders with spaces (`Erlang OTP`), and a kerl install directory.
+#[cfg(unix)]
+#[test]
+fn install_layouts_resolve_statically() {
+    use std::os::unix::fs::symlink;
+    let t = TempDir::new("tc-layouts");
+    // A Homebrew HEAD keg, make-install layout, linked into a profile's bin (as Nix does).
+    let keg = "Cellar/elixir/HEAD-abc1234";
+    t.write(
+        &format!("{keg}/lib/elixir/lib/elixir/ebin/elixir.app"),
+        "{application,elixir,\n    [{description,\"elixir\"},\n     {vsn,\"1.21.0-dev\"},\n",
+    );
+    for tool in ["elixir", "mix", "iex"] {
+        t.write_exec(
+            &format!("{keg}/lib/elixir/bin/{tool}"),
+            "#!/bin/sh\nexit 0\n",
+        );
+    }
+    let otp = "Cellar/erlang/26.2.5.6";
+    t.write(
+        &format!("{otp}/lib/erlang/releases/26/OTP_VERSION"),
+        "26.2.5.6 **\n",
+    );
+    t.write(
+        &format!("{otp}/lib/erlang/releases/start_erl.data"),
+        "14.2.5.4 26\n",
+    );
+    t.write_exec(&format!("{otp}/lib/erlang/bin/erl"), "#!/bin/sh\nexit 0\n");
+    let profile = t.mkdir("profile/bin");
+    for tool in ["elixir", "mix", "iex"] {
+        symlink(
+            t.path().join(format!("{keg}/lib/elixir/bin/{tool}")),
+            profile.join(tool),
+        )
+        .unwrap();
+    }
+    symlink(
+        t.path().join(format!("{otp}/lib/erlang/bin/erl")),
+        profile.join("erl"),
+    )
+    .unwrap();
+    let proj = t.mkdir("proj");
+    t.write("proj/.tool-versions", "erlang 26.2.5.6\n");
+    let mut r = req(&t, Some(&proj), Trust::Untrusted, &[&profile]);
+    r.method = MethodConfig::Inherited;
+    let tc = resolve(&Supervisor::new(), &r);
+    let v = tc
+        .versions
+        .elixir
+        .as_ref()
+        .expect("version from elixir.app");
+    assert_eq!(v.to_string(), "1.21.0-dev");
+    assert_eq!(
+        tc.elixir.as_ref().unwrap().path,
+        t.path().join(format!("{keg}/lib/elixir/bin/elixir"))
+    );
+    assert_eq!(tc.versions.otp.as_ref().unwrap().full, "26.2.5.6");
+    assert_eq!(tc.versions.erts.as_deref(), Some("14.2.5.4"));
+    assert!(
+        !kinds(&tc).contains(&ProblemKind::DeclaredMismatch(ToolName::Erlang)),
+        "{:?}",
+        tc.problems
+    );
+
+    // Installer folders with spaces, and kerl's install directory.
+    let ex = t.fake_elixir("Program Files/Elixir", "1.19.7", None);
+    let otp = t.fake_otp("kerl/installs/28.5 build", "28.5.0.10", "16.4.0.9");
+    let plain = t.mkdir("plain proj");
+    let tc = resolve(
+        &Supervisor::new(),
+        &req(&t, Some(&plain), Trust::Untrusted, &[&ex, &otp]),
+    );
+    assert_eq!(tc.elixir.as_ref().unwrap().path, ex.join("elixir"));
+    assert_eq!(tc.erl.as_ref().unwrap().path, otp.join("erl"));
+    assert_eq!(tc.versions.otp.as_ref().unwrap().full, "28.5.0.10");
+}

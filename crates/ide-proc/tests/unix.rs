@@ -962,3 +962,68 @@ fn priority_reaches_every_thread() {
     assert!(after.iter().all(|n| *n == 10), "per-thread nice {after:?}");
     p.stop(StopOptions::default()).unwrap();
 }
+
+/// ZED-19: a program that crashes in a terminal ends and says how: the exit is the signal.
+/// The bound is the core-dump handler's, not Iridis's: with a piped `core_pattern`
+/// (Ubuntu's apport, systemd-coredump) the kernel keeps the process until the handler has
+/// read the dump, about 1.1 s here for `sh`. It starts with nothing blocked and
+/// nothing ignored even when the IDE thread that spawned it blocks signals (some runtimes
+/// block them in worker threads; the mask is inherited across fork and exec).
+#[test]
+fn pty_program_crashing_ends_promptly_with_clean_signal_state() {
+    let sup = Supervisor::new();
+    for (script, sig) in [
+        ("kill -SEGV $$", libc::SIGSEGV),
+        ("kill -ABRT $$", libc::SIGABRT),
+        ("kill -BUS $$", libc::SIGBUS),
+    ] {
+        let mut pty = sup.spawn_pty(&sh(script), PtySize::default()).unwrap();
+        let _out = Collector::new(pty.take_reader().unwrap());
+        let t0 = std::time::Instant::now();
+        let exit = pty.process_mut().wait_timeout(LONG).unwrap();
+        assert_eq!(exit, Some(ExitInfo::Signal(sig)), "{script}");
+        eprintln!("{script}: ended after {:?}", t0.elapsed());
+        pty.stop(StopOptions::default()).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // Spawn from a thread that blocks SIGTERM, SIGINT and SIGCHLD.
+        let status = std::thread::spawn(move || {
+            // SAFETY: changes only this thread's mask.
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                for s in [libc::SIGTERM, libc::SIGINT, libc::SIGCHLD] {
+                    libc::sigaddset(&mut set, s);
+                }
+                libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            }
+            let sup = Supervisor::new();
+            let mut pty = sup
+                .spawn_pty(
+                    &CommandSpec::new("/bin/cat").arg("/proc/self/status"),
+                    PtySize::default(),
+                )
+                .unwrap();
+            let mut out = Collector::new(pty.take_reader().unwrap());
+            out.wait_for("CapInh", LONG);
+            let text = out.text();
+            pty.stop(StopOptions::default()).unwrap();
+            text
+        })
+        .join()
+        .unwrap();
+        for field in ["SigBlk:", "SigIgn:"] {
+            let line = status
+                .lines()
+                .find(|l| l.starts_with(field))
+                .unwrap_or_else(|| panic!("no {field} in {status}"));
+            let mask = line[field.len()..].trim();
+            assert!(
+                mask.bytes().all(|b| b == b'0'),
+                "a terminal program starts with {line}"
+            );
+        }
+    }
+}

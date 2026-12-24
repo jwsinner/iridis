@@ -99,10 +99,11 @@ pub struct OtpVersion {
 }
 
 impl OtpVersion {
-    /// Parses `28`, `28.5.0.10`, `OTP-28.5` or `29.0-rc1` (pre-release suffixes are kept in
-    /// `full`). Returns `None` if there is no leading major number.
+    /// Parses `28`, `28.5.0.10`, `OTP-28.5`, `26.2.5.6 **` (patched; the marker is dropped)
+    /// or `29.0-rc1` (pre-release suffixes are kept in `full`). Returns `None` if there is no leading major number.
     pub fn parse(s: &str) -> Option<Self> {
-        let s = s.trim();
+        // The first word: a patched release's `OTP_VERSION` ends in ` **` (IEX-10).
+        let s = s.split_whitespace().next()?;
         let s = s.strip_prefix("OTP-").unwrap_or(s);
         let digits = s.bytes().take_while(u8::is_ascii_digit).count();
         if digits == 0 {
@@ -187,6 +188,28 @@ mod tests {
         assert_eq!(OtpVersion::parse("29.0-rc1").unwrap().full, "29.0-rc1");
         assert_eq!(OtpVersion::parse("x28"), None);
         assert_eq!(OtpVersion::parse("28x"), None);
+    }
+
+    /// IEX-10: what installs write in `OTP_VERSION`. `otp_patch_apply` marks a patched
+    /// release with ` **`; Iridis reports the release number (a declared `26.2.5.6` matches).
+    #[test]
+    fn otp_versions_as_installs_write_them() {
+        let patched = OtpVersion::parse("26.2.5.6 **\n").unwrap();
+        assert_eq!((patched.major, patched.full.as_str()), (26, "26.2.5.6"));
+        assert_eq!(
+            OtpVersion::parse("27.3.4.21\r\n").unwrap().full,
+            "27.3.4.21"
+        );
+        assert_eq!(OtpVersion::parse("28.0-rc1 **").unwrap().full, "28.0-rc1");
+        // Source builds of Elixir: `VERSION` says `-dev`; `elixir --version` adds the commit.
+        let dev = ElixirVersion::parse("1.21.0-dev").unwrap();
+        assert_eq!(dev.pre.as_deref(), Some("dev"));
+        assert_eq!(
+            crate::toolchain::parse_version(
+                "Erlang/OTP 28 [erts-16.0] [source] [64-bit]\n\nElixir 1.21.0-dev (abc1234) (compiled with Erlang/OTP 28)\n"
+            ),
+            Some(("1.21.0-dev".to_owned(), Some("28".to_owned())))
+        );
     }
 
     #[test]
