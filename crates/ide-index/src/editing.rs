@@ -704,11 +704,14 @@ mod tests {
         let left = toggle_comments(line, CommentStyle::Heex, &mut out);
         assert_eq!((out.as_str(), left), (line, 1));
         // With a line to comment: that one is wrapped, the two-comment line stays.
-        let lines = format!("  {line}\r\n  <b/>");
-        let left = toggle_comments(&lines, CommentStyle::Heex, &mut out);
+        let lines = "  <%!-- a --%> <p>x</p> <%!-- b --%>\r\n  <b/>";
+        let left = toggle_comments(lines, CommentStyle::Heex, &mut out);
         assert_eq!(
             (out.as_str(), left),
-            (format!("  {line}\r\n  <%!-- <b/> --%>").as_str(), 1)
+            (
+                "  <%!-- a --%> <p>x</p> <%!-- b --%>\r\n  <%!-- <b/> --%>",
+                1
+            )
         );
         let mut back = String::new();
         toggle_comments(&out, CommentStyle::Heex, &mut back);
