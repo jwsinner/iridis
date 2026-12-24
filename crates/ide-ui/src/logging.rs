@@ -27,9 +27,11 @@ pub fn recent() -> Option<String> {
 }
 
 struct Logger {
-    file: Option<Mutex<File>>,
     level: log::LevelFilter,
 }
+
+/// The release builds' log file, once [`init`] opened it.
+static FILE: std::sync::OnceLock<Mutex<File>> = std::sync::OnceLock::new();
 
 static LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -59,7 +61,7 @@ impl log::Log for Logger {
             record.target(),
             record.args()
         );
-        match &self.file {
+        match FILE.get() {
             Some(f) => {
                 if let Ok(mut f) = f.lock() {
                     let _ = f.write_all(line.as_bytes());
@@ -78,7 +80,7 @@ impl log::Log for Logger {
     }
 
     fn flush(&self) {
-        if let Some(f) = &self.file
+        if let Some(f) = FILE.get()
             && let Ok(mut f) = f.lock()
         {
             let _ = f.flush();
@@ -104,10 +106,10 @@ pub fn init() {
     } else {
         open_log_file()
     };
-    let logger = Logger {
-        file: file.map(Mutex::new),
-        level,
-    };
+    if let Some(f) = file {
+        let _ = FILE.set(Mutex::new(f));
+    }
+    let logger = Logger { level };
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
         log::set_max_level(level);
     }
@@ -122,4 +124,40 @@ fn open_log_file() -> Option<File> {
     let f = File::create(&path).ok()?;
     let _ = LOG_PATH.set(path);
     Some(f)
+}
+
+/// Writes `msg` as a warning without waiting for any lock the logger takes (ADR 1366): the
+/// log file only if nobody holds it (`try_lock`), else nothing; with no log file, straight to
+/// file descriptor 2 on Unix, past `std::io::stderr`'s lock. For the last word before
+/// `_exit`, when a thread may be stuck in a log write (a debug build piped into a paused
+/// pager, a stuck log disk). The write itself can still block on what is behind the file:
+/// call it where that does not matter (`system_end` gives it a moment on a thread of its
+/// own).
+pub fn write_now(msg: &str) {
+    let elapsed = crate::perf::get_elapsed_ms();
+    let line = format!("[{elapsed:>9.1}ms WARN  iridis] {msg}\n");
+    if let Some(f) = FILE.get() {
+        if let Ok(mut f) = f.try_lock() {
+            let _ = f.write_all(line.as_bytes());
+            let _ = f.flush();
+        }
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let mut b = line.as_bytes();
+        while !b.is_empty() {
+            // SAFETY: `b` is a valid, initialised buffer of `b.len()` bytes; fd 2 is stderr
+            // (a bad descriptor only makes the write fail).
+            let n = unsafe { libc::write(2, b.as_ptr().cast(), b.len()) };
+            if n <= 0 {
+                break;
+            }
+            b = &b[n as usize..];
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::io::stderr().write_all(line.as_bytes());
+    }
 }
