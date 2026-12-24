@@ -16,15 +16,27 @@ use super::text::{Class, Text};
 pub(super) const APPLY_RECORD: Key = Key::special(Code::F(200));
 /// Internal: a `.` replay is over.
 pub(super) const DOT_END: Key = Key::special(Code::F(201));
+/// Internal: a macro replay puts in the next planned insert's record, as typed when it was
+/// recorded, and leaves insert mode (ADR 1131).
+pub(super) const MACRO_RECORD: Key = Key::special(Code::F(202));
 
 /// The `<C-…>` keys insert mode takes from the editor.
 const INSERT_CTRL: &str = "orwutdnph[";
 
 /// What changed between the session's start and now, around where typing began.
 pub(super) fn record(before: &Rope, after: &Rope, start: usize) -> InsertRecord {
+    record_span(before, after, start).0
+}
+
+/// [`record`], with where its text now is in `after`.
+fn record_span(
+    before: &Rope,
+    after: &Rope,
+    start: usize,
+) -> (InsertRecord, std::ops::Range<usize>) {
     let (s, ea, eb) = super::engine::diff(before, after);
     if s == ea && s == eb {
-        return InsertRecord::default();
+        return (InsertRecord::default(), start..start);
     }
     let start = start.min(before.len());
     let lo = s.min(start);
@@ -32,11 +44,12 @@ pub(super) fn record(before: &Rope, after: &Rope, start: usize) -> InsertRecord 
     let hi_b = (eb + (hi_a - ea)).min(after.len());
     let tb = Text::new(before);
     let ta = Text::new(after);
-    InsertRecord {
+    let rec = InsertRecord {
         back: tb.slice(lo..start).chars().count(),
         fwd: tb.slice(start..hi_a).chars().count(),
         text: ta.slice(lo..hi_b),
-    }
+    };
+    (rec, lo..hi_b)
 }
 
 /// The text of lines `first..=last` with `text` put in at a block insert's column: the
@@ -79,6 +92,19 @@ fn block_lines(
     Some((span, out))
 }
 
+/// An unmodified cursor key in insert mode: it starts a new undo step
+/// (`:help ins-special-special`; VIM-13, ADR 1136).
+pub(super) fn is_insert_arrow(k: Key) -> bool {
+    !k.ctrl
+        && !k.alt
+        && !k.cmd
+        && !k.shift
+        && matches!(
+            k.code,
+            Code::Left | Code::Right | Code::Up | Code::Down | Code::Home | Code::End
+        )
+}
+
 impl Vim {
     /// Takes the text insert mode began with, once the command's effects are applied.
     pub(super) fn snapshot(&mut self, text: &Rope) {
@@ -100,13 +126,13 @@ impl Vim {
         let Some(s) = &self.insert else {
             return false;
         };
-        if s.ctrl_r || key.is_escape() {
+        if s.ctrl_r || key.is_escape() || is_insert_arrow(key) {
             return false;
         }
         if key.ctrl
             && !key.alt
             && !key.cmd
-            && matches!(key.code, Code::Char(c) if INSERT_CTRL.contains(c))
+            && matches!(key.code, Code::Char(c) if INSERT_CTRL.contains(c) && !self.ide_ctrl.contains(&c))
         {
             return false;
         }
@@ -146,6 +172,11 @@ impl Vim {
             one_command: false,
             ctrl_r: false,
         });
+        // Recording: the keys typed from here on are this session's (ADR 1131).
+        self.rec_session = match &self.recording {
+            Some((_, keys)) if !self.replaying => Some(keys.len()),
+            _ => None,
+        };
         self.finish_command();
         if self.dot_insert.is_some() {
             // `.`: the recorded text goes in on the next step, against the text as it is
@@ -155,6 +186,7 @@ impl Vim {
                 remap: false,
                 replay: true,
                 mapped: true,
+                recorded: false,
             });
         }
     }
@@ -222,6 +254,7 @@ impl Vim {
                     remap: false,
                     replay: true,
                     mapped: true,
+                    recorded: false,
                 },
             );
         }
@@ -230,7 +263,13 @@ impl Vim {
     /// A key in insert or replace mode.
     pub(super) fn insert_key(&mut self, k: Key, ctx: &Ctx) {
         if k == APPLY_RECORD {
-            self.apply_record(ctx);
+            let rec = self.dot_insert.take().unwrap_or_default();
+            self.apply_record(ctx, rec, false);
+            return;
+        }
+        if k == MACRO_RECORD {
+            let rec = self.macro_records.pop_front().unwrap_or_default();
+            self.apply_record(ctx, rec, true);
             return;
         }
         let t = Text::new(ctx.text);
@@ -269,6 +308,8 @@ impl Vim {
                     if let Some(s) = &mut self.insert {
                         s.one_command = true;
                     }
+                    // The session is split: a replay types its keys (ADR 1131).
+                    self.rec_session = None;
                 }
                 'r' => {
                     if let Some(s) = &mut self.insert {
@@ -288,6 +329,10 @@ impl Vim {
                 }
                 _ => self.emit(Effect::Native(k)),
             }
+            return;
+        }
+        if is_insert_arrow(k) {
+            self.insert_arrow(k, ctx, &t);
             return;
         }
         if !engine {
@@ -341,6 +386,39 @@ impl Vim {
                     self.edit(ctx, r, String::new());
                 }
             }
+            _ => self.emit(Effect::Native(k)),
+        }
+    }
+
+    /// `<Left>`, `<Right>`, `<Up>`, `<Down>`, `<Home>`, `<End>` in insert mode: what was
+    /// typed so far becomes its own undo step and the typing after it a new one, and `.`
+    /// repeats only what is typed after the move, as Vim starts the insert again there
+    /// (`:help ins-special-special`; VIM-13, ADR 1136). The engine moves the caret, so it
+    /// knows where the new insert starts.
+    fn insert_arrow(&mut self, k: Key, ctx: &Ctx, t: &Text) {
+        let replace = self.mode == Mode::Replace;
+        // What was typed so far is the change `.` repeats, until more is typed.
+        if let Some(s) = &self.insert
+            && !self.replaying_dot
+        {
+            let at_start = s.at_start.clone().unwrap_or_else(|| ctx.text.clone());
+            let rec = record(&at_start, ctx.text, s.start);
+            if !rec.text.is_empty() || rec.back > 0 || rec.fwd > 0 {
+                if let Some((keys, count)) = self.pending_dot.clone()
+                    && !keys.is_empty()
+                {
+                    self.dot = Some(Dot {
+                        keys,
+                        count,
+                        insert: Some(rec.clone()),
+                        visual: None,
+                    });
+                }
+                self.registers.last_insert = rec.text;
+            }
+        }
+        self.seal_change();
+        match k.code {
             Code::Left => {
                 let l = t.line_of(self.cursor);
                 if self.cursor > t.line_start(l) {
@@ -375,8 +453,20 @@ impl Vim {
                     self.set_cursor(c, t.len());
                 }
             }
-            _ => self.emit(Effect::Native(k)),
+            _ => {}
         }
+        let at = self.cursor;
+        if let Some(s) = &mut self.insert {
+            s.start = at;
+            s.at_start = None;
+            s.count = 1;
+            s.repeat_prefix.clear();
+            s.block = None;
+        }
+        // Recording: a replay types this session's keys (ADR 1131).
+        self.rec_session = None;
+        self.pending_dot = Some((vec![Key::ch(if replace { 'R' } else { 'i' })], None));
+        self.begin_change(ctx);
     }
 
     /// Types `text` at the cursor (an engine edit).
@@ -506,14 +596,20 @@ impl Vim {
         };
         let t = Text::new(ctx.text);
         let at_start = s.at_start.clone().unwrap_or_else(|| ctx.text.clone());
-        let rec = record(&at_start, ctx.text, s.start);
+        let (rec, span) = record_span(&at_start, ctx.text, s.start);
         let mut cursor = self.cursor.min(t.len());
         let mut last_typed: Option<char> = None;
         if s.count > 1 && !rec.text.is_empty() && !replace {
             let piece = format!("{}{}", s.repeat_prefix, rec.text);
             let copies = piece.repeat(s.count - 1);
             let at = if s.repeat_prefix.is_empty() {
-                cursor
+                // After all the session put in: an auto-paired `)` after the cursor is
+                // part of the text that repeats (VIM-18, ADR 1131).
+                if span.contains(&cursor) {
+                    span.end
+                } else {
+                    cursor
+                }
             } else {
                 t.line_end(t.line_of(cursor))
             };
@@ -550,6 +646,16 @@ impl Vim {
         }
         self.pending_dot = None;
         self.dot_visual = None;
+        // Recording: what the session put in, for the replay (ADR 1131).
+        if let Some(begin) = self.rec_session.take()
+            && !self.replaying
+            && let Some((_, keys)) = &self.recording
+        {
+            self.rec_plan.push(super::engine::PlannedInsert {
+                keys: begin..keys.len(),
+                record: rec.clone(),
+            });
+        }
         self.registers.last_insert = rec.text;
         self.end_change();
     }
@@ -582,9 +688,9 @@ impl Vim {
         self.emit(Effect::Cursor(c));
     }
 
-    /// A `.` replay's insert: the recorded text in one edit, then Esc.
-    fn apply_record(&mut self, ctx: &Ctx) {
-        let rec = self.dot_insert.take().unwrap_or_default();
+    /// A `.` replay's insert, or a macro's planned one (`for_macro`): the recorded text in
+    /// one edit, then Esc. A macro's insert is a change of its own, so `.` repeats it.
+    fn apply_record(&mut self, ctx: &Ctx, rec: InsertRecord, for_macro: bool) {
         let Some(s) = self.insert.take() else {
             return;
         };
@@ -631,6 +737,21 @@ impl Vim {
             .last()
             .or_else(|| (lo > 0).then(|| t.char_at(t.prev(lo))).flatten());
         self.end_insert(ctx, &t, end, prev, simple_block);
+        if for_macro {
+            if !self.replaying_dot
+                && let Some((keys, count)) = self.pending_dot.take()
+                && !keys.is_empty()
+            {
+                self.dot = Some(Dot {
+                    keys,
+                    count,
+                    insert: Some(rec.clone()),
+                    visual: self.dot_visual.take(),
+                });
+            }
+            self.dot_visual = None;
+            self.registers.last_insert = rec.text;
+        }
         self.pending_dot = None;
         self.end_change();
     }

@@ -21,8 +21,8 @@ use ide_git::blame::blame;
 use ide_git::commit::commit;
 use ide_git::write::{self, LineSelection};
 use ide_git::{
-    BaseSide, Cancel, CommitRequest, Discovery, ErrorKind, Git, GitCli, NewSide, OpenOptions,
-    Refresh, Repo, RunOptions, StatusEngine, StatusOptions, diff_file,
+    BaseRead, BaseSide, Cancel, CommitRequest, Discovery, ErrorKind, Git, GitCli, LineMarkers,
+    NewSide, OpenOptions, Refresh, Repo, RunOptions, StatusEngine, StatusOptions, diff_file,
 };
 
 /// A sandbox: a scratch folder with the isolated global config, an empty GNUPGHOME and the
@@ -991,6 +991,104 @@ fn one_hunk_stages_one_line_under_every_eol_setting() {
             failures.push(format!(
                 "{cell}: discard wrote {:?}",
                 std::fs::read_to_string(&abs).unwrap()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Batch L's open item (ADR 1120), K2 (ADR 1138): the gutter's change markers count the
+/// lines `git diff` counts, under every end-of-line setting, for a file whose endings
+/// match the checkout form and for one a tool rewrote with the other endings (`mix format`
+/// writing LF into a Windows CRLF checkout).
+#[test]
+fn gutter_markers_agree_with_git_diff_under_every_eol_setting() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("hk2-eol-marks");
+    let body = |eol: &str, edit: bool| -> String {
+        (1..=30)
+            .map(|i| {
+                let t = match (edit, i) {
+                    (true, 3) => "line three".to_owned(),
+                    (true, 25) => "line twenty-five".to_owned(),
+                    _ => format!("line {i}"),
+                };
+                format!("{t}{eol}")
+            })
+            .collect()
+    };
+    let flip = |eol: &str| if eol == "\n" { "\r\n" } else { "\n" };
+    let mut cells = Vec::new();
+    for autocrlf in ["false", "true", "input"] {
+        for attrs in ["", "* text=auto\n", "*.ex eol=crlf\n", "*.ex -text\n"] {
+            for eol in ["\n", "\r\n"] {
+                for flipped in [false, true] {
+                    cells.push((autocrlf, attrs, eol, flipped, false));
+                }
+            }
+        }
+    }
+    for late in ["true", "text=auto"] {
+        for flipped in [false, true] {
+            cells.push((late, "", "\r\n", flipped, true));
+        }
+    }
+    let mut failures = Vec::new();
+    for (n, (autocrlf, attrs, eol, flipped, late)) in cells.into_iter().enumerate() {
+        let p = sb.repo(&format!("r{n}"), &[]);
+        if late {
+            write_file(&p, "lib/a.ex", &body(eol, false));
+            sb.git(&p, &["add", "-A"]);
+            sb.git(&p, &["commit", "-q", "-m", "init"]);
+            if autocrlf == "text=auto" {
+                write_file(&p, ".gitattributes", "* text=auto\n");
+                sb.git(&p, &["add", ".gitattributes"]);
+                sb.git(&p, &["commit", "-q", "-m", "attrs"]);
+            } else {
+                sb.git(&p, &["config", "core.autocrlf", autocrlf]);
+            }
+        } else {
+            sb.git(&p, &["config", "core.autocrlf", autocrlf]);
+            if !attrs.is_empty() {
+                write_file(&p, ".gitattributes", attrs);
+            }
+            write_file(&p, "lib/a.ex", &body(eol, false));
+            sb.git(&p, &["add", "-A"]);
+            sb.git(&p, &["commit", "-q", "-m", "init"]);
+        }
+        let on_disk = body(if flipped { flip(eol) } else { eol }, true);
+        write_file(&p, "lib/a.ex", &on_disk);
+        let cell = format!(
+            "autocrlf={autocrlf} attrs={:?} eol={eol:?} flipped={flipped} late={late}",
+            attrs.trim()
+        );
+        // git's count of changed lines, worktree against the index.
+        let stat = sb.git(&p, &["diff", "--numstat", "--", "lib/a.ex"]);
+        let mut nums = stat.split_whitespace();
+        let mut num = || nums.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+        let want = (num(), num());
+        let repo = open(&p);
+        let base = match repo
+            .read_base(&p.join("lib/a.ex"), BaseSide::Index)
+            .unwrap()
+        {
+            BaseRead::Text(b) => b,
+            other => panic!("{cell}: {other:?}"),
+        };
+        let m = LineMarkers::new(base.lines.clone(), &ide_doc::Rope::from_str(&on_disk));
+        let got = m.hunks().iter().fold((0, 0), |(a, d), h| {
+            (a + h.row_end - h.row_start, d + h.base_end - h.base_start)
+        });
+        if got != want {
+            failures.push(format!(
+                "{cell}: markers +{} -{} in {} hunks, git diff +{} -{}",
+                got.0,
+                got.1,
+                m.hunks().len(),
+                want.0,
+                want.1
             ));
         }
     }

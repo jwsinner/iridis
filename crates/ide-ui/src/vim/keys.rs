@@ -141,6 +141,12 @@ impl Key {
         ) {
             return None;
         }
+        // A character the layout made with Option (macOS) or AltGr (Windows reports it as
+        // Ctrl+Alt) is that character: `{` on a German Mac is Option+8, `@` on a German PC
+        // AltGr+Q (VIM-03, ADR 1132).
+        if let Some(c) = composed(key, key_char, m) {
+            return Some(Key::ch(c));
+        }
         let c = if m.ctrl || m.alt || m.cmd {
             // `ctrl-a` comes with key "a"; Shift with Ctrl gives the upper case letter.
             let mut it = key.chars();
@@ -161,6 +167,25 @@ impl Key {
         k.code = Code::Char(c);
         Some(k)
     }
+}
+
+/// The character a keyboard layout composed with Option (macOS) or AltGr (Windows, where
+/// GPUI reports it as Ctrl+Alt), if the keystroke is one ([`ide_term::keys::composed_char`],
+/// shared with the terminal). That is Vim's behaviour with `'macmeta'` off, its default
+/// (`:help 'macmeta'`): Option keys are interpreted by the keyboard layout and arrive as
+/// the characters they type. Alt used as Meta (Alt+j on Linux and Windows: key "j",
+/// `key_char` "j") stays `<M-j>` (ADR 1132).
+pub fn composed(key: &str, key_char: Option<&str>, m: Mods) -> Option<char> {
+    ide_term::keys::composed_char(
+        key,
+        key_char,
+        ide_term::keys::Mods {
+            ctrl: m.ctrl,
+            alt: m.alt,
+            shift: m.shift,
+            platform: m.cmd,
+        },
+    )
 }
 
 /// Modifier flags (a plain copy of GPUI's, so this module stays free of GPUI).
@@ -392,5 +417,74 @@ mod tests {
             Some(Key::special(Code::F(5)))
         );
         assert!(Key::from_gpui("[", None, ctrl).unwrap().is_escape());
+    }
+
+    /// VIM-03, VSC-09, JB-09 (ADR 1132): a character typed with Option (macOS) or AltGr
+    /// (Windows: Ctrl+Alt) is that character, not Alt plus the base key, so `f{`, `di[`,
+    /// `@a`, `"|`-style commands and `~` work on non-US layouts. The keystrokes are built as
+    /// GPUI's platform code builds them (see the terminal's matching test in `ide-term`).
+    /// Alt used as Meta, and real Ctrl+Alt chords with no character, keep their modifiers.
+    #[test]
+    fn option_and_altgr_characters_are_characters() {
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        let alt_shift = Mods { shift: true, ..alt };
+        let altgr = Mods {
+            ctrl: true,
+            alt: true,
+            ..Mods::default()
+        };
+        let none = Mods::default();
+        let cases: &[(&str, &str, Option<&str>, Mods, char)] = &[
+            ("mac German {", "8", Some("{"), alt, '{'),
+            ("mac German [", "5", Some("["), alt, '['),
+            ("mac German @", "l", Some("@"), alt, '@'),
+            ("mac German |", "7", Some("|"), alt, '|'),
+            ("mac German \\", "/", Some("\\"), alt, '\\'),
+            ("mac German ~", "n", Some("~"), alt, '~'),
+            ("mac French [", "(", Some("["), alt_shift, '['),
+            ("mac ABC Extended", "e", Some("ē"), alt, 'ē'),
+            ("win German @", "q", Some("@"), altgr, '@'),
+            ("win German {", "7", Some("{"), altgr, '{'),
+            ("win German ]", "9", Some("]"), altgr, ']'),
+            ("win German \\", "ß", Some("\\"), altgr, '\\'),
+            ("win French @", "à", Some("@"), altgr, '@'),
+            ("win French ~", "é", Some("~"), altgr, '~'),
+            ("win Swiss [", "ü", Some("["), altgr, '['),
+            ("win Polish ł", "l", Some("ł"), altgr, 'ł'),
+            (
+                "linux German @ (AltGr is no modifier)",
+                "@",
+                Some("@"),
+                none,
+                '@',
+            ),
+            (
+                "US-International after a dead key and space",
+                "^",
+                Some("^"),
+                none,
+                '^',
+            ),
+        ];
+        for (name, key, key_char, m, want) in cases {
+            assert_eq!(
+                Key::from_gpui(key, *key_char, *m),
+                Some(Key::ch(*want)),
+                "{name}"
+            );
+        }
+        // Meta stays Meta.
+        let mj = Key::from_gpui("j", Some("j"), alt).unwrap();
+        assert!(mj.alt && mj.code == Code::Char('j'), "{mj}");
+        assert_eq!(to_notation(&[mj]), "<M-j>");
+        // A Ctrl+Alt chord with no character keeps both.
+        let ca = Key::from_gpui("q", None, altgr).unwrap();
+        assert!(ca.ctrl && ca.alt);
+        // Cmd chords are never characters.
+        let cmd_alt = Mods { cmd: true, ..alt };
+        assert!(Key::from_gpui("8", Some("{"), cmd_alt).unwrap().cmd);
     }
 }

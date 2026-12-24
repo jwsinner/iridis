@@ -19,6 +19,7 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -31,6 +32,7 @@ use gpui_kit::*;
 use ide_doc::Rope;
 
 use super::groups::Dir;
+use super::vim_input::{TextRoute, VimInput};
 use super::{Editors, EditorsEvent};
 use crate::vim::keys::{Code, Mods};
 use crate::vim::text::Text;
@@ -89,7 +91,51 @@ pub(super) struct VimKeys {
     /// visible line): the caret observer repaints only when it changed.
     painted: Option<(EntityId, usize, Mode, usize, usize)>,
     status: Option<Status>,
+    /// Where platform text goes ([`VimInput`]; ADR 1133), set after every key.
+    route: Rc<Cell<TextRoute>>,
 }
+
+/// Where platform text input goes in `mode`.
+fn route_for(mode: Mode) -> TextRoute {
+    match mode {
+        Mode::Insert | Mode::Replace => TextRoute::Editor,
+        Mode::Cmdline(_) => TextRoute::Cmdline,
+        Mode::Normal | Mode::Visual(_) => TextRoute::Keys,
+    }
+}
+
+/// The Ctrl keys keymap.txt binds to IDE actions with one keystroke (`ctrl-w CloseTab`;
+/// `secondary-` is Ctrl off macOS): Vim leaves them to the IDE (VIM-12, ADR 1134).
+pub fn user_ctrl_keys(entries: &[crate::keymap::Entry]) -> Vec<char> {
+    let mut out = Vec::new();
+    for e in entries {
+        if e.action.is_none() || e.keys.contains(' ') {
+            continue;
+        }
+        let k = e.keys.as_str();
+        let rest = k.strip_prefix("ctrl-").or_else(|| {
+            (!cfg!(target_os = "macos"))
+                .then(|| k.strip_prefix("secondary-"))
+                .flatten()
+        });
+        let Some(rest) = rest else {
+            continue;
+        };
+        let mut it = rest.chars();
+        if let (Some(c), None) = (it.next(), it.next())
+            && !out.contains(&c)
+        {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// keymap.txt's Ctrl keys for IDE actions, kept by `keymap::apply` (ADR 1134).
+#[derive(Clone, Debug, Default)]
+pub struct UserCtrlKeys(pub Vec<char>);
+
+impl Global for UserCtrlKeys {}
 
 impl Editors {
     /// Applies keymap.txt's Vim lines again (the Neovim import saved them): the mappings,
@@ -112,6 +158,11 @@ impl Editors {
         for e in apply_keymap(vim, &lines, &actions) {
             log::warn!("{}: {e}", crate::keymap::FILE);
         }
+        let ctrl = cx
+            .try_global::<UserCtrlKeys>()
+            .map(|k| k.0.clone())
+            .unwrap_or_default();
+        vim.set_ide_ctrl(ctrl);
         cx.notify();
     }
 
@@ -122,6 +173,7 @@ impl Editors {
         }
         if !on {
             self.clear_vim_decorations(cx);
+            self.vim.route.set(TextRoute::Editor);
             self.vim = VimKeys::default();
             cx.emit(EditorsEvent::VimStatus(None));
             cx.notify();
@@ -140,6 +192,12 @@ impl Editors {
         for e in apply_keymap(&mut vim, &lines, &actions) {
             log::warn!("{}: {e}", crate::keymap::FILE);
         }
+        let ctrl = cx
+            .try_global::<UserCtrlKeys>()
+            .map(|k| k.0.clone())
+            .unwrap_or_default();
+        vim.set_ide_ctrl(ctrl);
+        self.vim.route.set(route_for(vim.mode()));
         self.vim.vim = Some(vim);
         let weak = cx.entity().downgrade();
         self.vim.intercept = Some(cx.intercept_keystrokes(move |ev, window, cx| {
@@ -156,6 +214,73 @@ impl Editors {
     /// Whether Vim mode is on.
     pub fn vim_on(&self) -> bool {
         self.vim.vim.is_some()
+    }
+
+    /// Text the platform typed into the editor outside insert mode (a dead key's or an
+    /// input method's commit): keys for the engine, not text (ADR 1133).
+    pub(super) fn vim_text_input(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.active else {
+            return;
+        };
+        let id = self.tabs[ix].state.entity_id();
+        if self.vim.buffer != Some(id) {
+            self.vim_switch(id);
+        }
+        let Some(vim) = self.vim.vim.as_mut() else {
+            return;
+        };
+        if matches!(vim.mode(), Mode::Insert | Mode::Replace) {
+            // The mode changed since the frame: the editor types it after all.
+            let state = self.tabs[ix].state.clone();
+            state.update(cx, |s, cx| {
+                gpui_kit::EntityInputHandler::replace_text_in_range(s, None, text, window, cx)
+            });
+            return;
+        }
+        if vim.feed_text(text) {
+            self.vim_run(window, cx);
+        }
+    }
+
+    /// Registered after the editor's own input handler while Vim is outside insert mode
+    /// (the last one registered is the platform's): text there becomes keys (ADR 1133).
+    pub(super) fn vim_input_overlay(
+        &self,
+        state: &Entity<EditorState>,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let vim = self.vim.vim.as_ref()?;
+        if route_for(vim.mode()) == TextRoute::Editor {
+            return None;
+        }
+        let state = state.clone();
+        let editors = cx.entity().downgrade();
+        let route = self.vim.route.clone();
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let fh = state.read(cx).focus_handle(cx);
+                    window.handle_input(
+                        &fh,
+                        VimInput {
+                            inner: ElementInputHandler::new(bounds, state.clone()),
+                            editors: editors.clone(),
+                            route: route.clone(),
+                        },
+                        cx,
+                    );
+                },
+            )
+            .absolute()
+            .size_full()
+            .into_any_element(),
+        )
     }
 
     fn vim_keystroke(&mut self, ev: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -184,8 +309,12 @@ impl Editors {
         let Some(vim) = self.vim.vim.as_mut() else {
             return;
         };
-        // The completion menu has the keys while it is open in normal mode (Ctrl+Space).
-        if menu_open && !matches!(vim.mode(), Mode::Insert | Mode::Replace) {
+        // The completion menu has the keys while it is open in normal mode (Ctrl+Space),
+        // and the cursor keys while it is open in insert mode.
+        if menu_open
+            && (!matches!(vim.mode(), Mode::Insert | Mode::Replace)
+                || matches!(key.code, Code::Up | Code::Down | Code::Left | Code::Right))
+        {
             return;
         }
         if vim.mode() == Mode::Insert && vim.passthrough(key, state.read(cx).text()) {
@@ -252,6 +381,7 @@ impl Editors {
                     buffer,
                     dirty: tab.dirty,
                     elixir: tab.lang.is_elixir(),
+                    heex: tab.lang.is_heex(),
                     paths: &paths,
                 };
                 let Some(vim) = self.vim.vim.as_mut() else {
@@ -564,6 +694,7 @@ impl Editors {
             buffer: state.entity_id().as_u64(),
             dirty: false,
             elixir: false,
+            heex: false,
             paths: &paths,
         };
         if !sel.is_empty() && vim.mode() == Mode::Normal && !vim.expects(cursor) {
@@ -633,6 +764,9 @@ impl Editors {
 
     /// The status bar's view, when it changed.
     fn vim_publish(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.vim.vim.as_ref() {
+            self.vim.route.set(route_for(v.mode()));
+        }
         let status = self.vim.vim.as_ref().map(|v| v.status());
         if status != self.vim.status {
             self.vim.status = status.clone();
@@ -695,13 +829,10 @@ impl Editors {
                 };
                 if span.start < span.end {
                     let hay = text.slice(span.clone()).to_string();
-                    h.pattern
-                        .regex
-                        .find_iter(&hay)
-                        .filter(|m| !m.range().is_empty())
-                        .take(HIGHLIGHT_CAP)
+                    crate::vim::search::matches_in(&hay, &h.pattern, 0..hay.len(), HIGHLIGHT_CAP)
+                        .into_iter()
                         .map(|m| {
-                            RangeDecoration::new(span.start + m.start()..span.start + m.end())
+                            RangeDecoration::new(span.start + m.start..span.start + m.end)
                                 .with_style(RangeDecorationStyle::Fill)
                                 .with_color(p.warning.opacity(MATCH_ALPHA))
                         })

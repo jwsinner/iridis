@@ -34,7 +34,10 @@ mod workspace;
 
 pub use depcache::{CachedIndex, DepCache, DepCacheStats, FACTS_REVISION, index_workspace_cached};
 pub use dump::dump;
-pub use editing::{DoBlock, Enclosing, Fold, TextContext, toggle_line_comments};
+pub use editing::{
+    CommentStyle, DoBlock, Enclosing, Fold, TextContext, comment_style_at, toggle_comments,
+    toggle_line_comments,
+};
 pub use extract::{
     AttrKind, AttributeDecl, Clause, DefKind, DepElement, DepsDecl, Extractor, FileSymbols,
     FunctionDef, HeexRegion, ModuleDef, ModuleKind, NONE, Origin, TestBlock, TestKind, Visibility,

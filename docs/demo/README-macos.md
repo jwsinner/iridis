@@ -1446,6 +1446,38 @@ Report any that fails.
    The tab shows "changed on disk" with Compare, Reload and Keep mine; the file keeps
    TextEdit's line until you choose Keep mine and save.
 
+## Vim keys, keyboards and HEEx comments (hardening K2)
+
+Linux tests these on synthetic key events (ADRs 1130–1139). The Mac's keyboard layouts and
+input methods can only be checked on the Mac. Add the layouts in System Settings >
+Keyboard > Text Input > Input Sources, and switch with the menu bar's input menu. Turn on
+Vim mode with **Toggle Vim Mode** in the Command Palette (⇧⌘P). Report any step that fails,
+with the layout's name.
+
+1. **German layout, Vim normal mode.** On `%{a: [1, 2]}`, `f{` (Option+8) moves to `{`,
+   `ci[` (Option+5) then `x<Esc>` gives `%{a: [x]}`, and `r@` (Option+L) replaces a
+   character with `@`. Nothing is inserted, and no `<M-…>` appears in the status bar.
+2. **French and ABC Extended.** French: `f|`, `f\` and `f[`, each typed the way the layout
+   types the character, move to it. ABC Extended: Option+E then `e` in insert mode types
+   `é`; in normal mode the same two keys type nothing into the file.
+3. **Dead keys in normal mode.** On the German layout, `^` then Space moves to the first
+   non-blank (the `^` motion). Nothing is typed into the file.
+4. **Terminal.** In a terminal tab running `iex`, on the German layout, type
+   `%{a: [1 | 2]}` and `~r/\d+/`. They arrive as typed; nothing becomes `ESC {`.
+5. **Pinyin.** Add Pinyin – Simplified, switch to it, and in normal mode press `j` and
+   `k`. The cursor moves and no candidate window opens. In insert mode, `nihao` then
+   Space types `你好`. Press Esc: one `u` removes it.
+6. **Macros and undo.** In a `.ex` file with five short lines, `qaA;<Esc>jq` then `10@a`:
+   the run stops at the last line, and one `u` takes away the four `;` the run added.
+   `qbA(foo<Esc>jq@b` puts in `(foo)` on the next line, with the auto-paired `)`.
+7. **HEEx comments.** In a `.heex` file, Cmd+/ on `<div>x</div>` gives
+   `<%!-- <div>x</div> --%>`, and Cmd+/ again restores it. In a `.ex` file, inside a
+   `~H"""` sigil, `gcc` in Vim mode gives the same; on the `def` line it gives `# `.
+8. **Block cursor (VIM-10, known limits).** On an empty line in normal mode there is no
+   block cursor, only the mode badge. On `|>` with a ligature font, the block covers the
+   first character of the ligature. Report anything else, such as a block one cell off
+   on a line with emoji or CJK text.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

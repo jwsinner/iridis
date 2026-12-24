@@ -46,6 +46,7 @@ mod syntactic;
 pub mod syntax;
 mod test_menu;
 mod toggles;
+mod vim_input;
 mod vim_keys;
 
 #[cfg(test)]
@@ -54,7 +55,7 @@ pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
 pub use toggles::EditorToggle;
 #[cfg(test)]
 pub(crate) use vim_keys::apply_keymap;
-pub use vim_keys::{VimKeymap, VimSetting, register_keys_provider};
+pub use vim_keys::{UserCtrlKeys, VimKeymap, VimSetting, register_keys_provider, user_ctrl_keys};
 
 use crate::design::TypeScale as _;
 use std::path::{Path, PathBuf};
@@ -1678,13 +1679,15 @@ impl Editors {
         }
     }
 
-    /// Toggle `#` comments on the lines of the active Elixir editor's selection (one undoable
-    /// edit).
+    /// Toggle comments on the lines of the active Elixir or HEEx editor's selection (one
+    /// undoable edit): `#` in Elixir, `<%!-- --%>` in a `.heex` file and inside `~H`
+    /// (ZED-06, ADR 1137).
     pub fn toggle_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active() else { return };
-        if !tab.lang.is_elixir() {
+        let template = tab.lang.is_heex();
+        if !tab.lang.is_elixir() && !template {
             cx.emit(EditorsEvent::Notice(
-                "Toggle Comment works in Elixir files".into(),
+                "Toggle Comment works in Elixir and HEEx files".into(),
             ));
             return;
         }
@@ -1712,7 +1715,16 @@ impl Editors {
             for c in rope.slice(start..end).chunks() {
                 old.push_str(c);
             }
-            ide_index::toggle_line_comments(&old, &mut self.scratch);
+            let lead = old.len() - old.trim_start_matches([' ', '\t']).len();
+            let style = if template {
+                ide_index::CommentStyle::Heex
+            } else if rope.len() > 0 {
+                let src = crate::vim::search::flat(rope);
+                ide_index::comment_style_at(&src, start + lead, false)
+            } else {
+                ide_index::CommentStyle::Hash
+            };
+            ide_index::toggle_comments(&old, style, &mut self.scratch);
             if self.scratch == old {
                 return;
             }

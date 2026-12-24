@@ -3212,3 +3212,80 @@ Running log of ticket work, decisions and deviations, newest first.
 - check-macos and Windows clippy are the two batches' own runs. The code they touched does not overlap.
 - The first K1 commit, `1ddd11b`, keeps its "WIP hardening K1" title, and it builds. It holds the reload, ide-doc, Vim and editor line-ending work.
 - **Lead: long-line budgets applied** (ADR 1114's proposal): `edit.input` on `long-line-1mb` at 1.5 frames and `diff.open_stall` on `long-line-1mb` at 100 ms. Budgets are now 48. The fixture entry is kind `harness` because the benchmark builds it in memory. xtask tests: 81 passed.
+
+## 2026-12-24 — Hardening batch K2: Vim mode, keyboard decoding and HEEx comments (ADRs 1130–1139)
+
+- **Macros** (VIM-01, VIM-02; ADR 1130). A macro run is one undo step. Long runs collapse every 400 changes, so the editor's 1,000-step undo never loses the text from before the run (a 2,800-change run is one `u`). A failing command (a search with no match, `j` on the last line, `f` that finds nothing, a missing text object, a motion that beeps) drops the rest of the macro, `.` or mapping, as `:help map-error` says. `100@q` on five lines does five; the recursive-macro idiom ends at the last line.
+- **What replays put in** (VIM-07, VIM-08, VIM-18; ADR 1131). The register keeps the typed keys. While recording, each insert session's result is stored with the register, and a replay of the unchanged register puts that in. Auto-paired `)` and accepted completions come back as recorded. `.` already repeated the inserted text (Covered). A key held for an insert mapping is recorded once, and a count after an auto-pair repeats `()` whole.
+- **Option and AltGr** (VIM-03, VSC-09, JB-09, ZED-05; ADR 1132). A character the layout composes (macOS Option, Windows AltGr reported as Ctrl+Alt) is that character in Vim normal and visual mode and in the terminal: `f{`, `r@`, `ci[`, and `%{}` in IEx, with no ESC prefix. Alt as Meta (key and `key_char` the same) stays Meta. This is Vim's `'macmeta'` off.
+- **Dead keys and input methods outside insert mode** (VIM-04, part of VIM-09; ADR 1133). A routing input handler registered after the editor's, only outside insert mode, feeds committed text to Vim as keys, drops preedit, and tells macOS not to prefer the input method for printable keys in normal mode.
+- **Mappings and keys** (VIM-06, VIM-12, VIM-22, VIM-15; ADR 1134). Every mapping prefix times out into its keys (`vmap jk <Esc>` no longer blocks `j`), except the leader and `g z [ ] Z`. Ctrl keys bound to an action in keymap.txt stay the IDE's in Vim mode, unless a Vim mapping takes them. The completion menu keeps the arrow keys (VIM-15 Covered by `completion_menu_keys`).
+- **Graphemes and columns** (VIM-11; ADR 1135). The cursor, `x`, `r` and `dl` step over grapheme clusters (combining accents, emoji with skin tones, ZWJ sequences, flags). `j`/`k` keep the screen column across CJK text and tabs. `~` maps one character to one. unicode-segmentation and unicode-width were already in Cargo.lock.
+- **Insert-mode undo** (VIM-13; ADR 1136). Arrow keys, Home and End in insert mode start a new undo step and a new `.` record (`:help ins-special-special`). A key held for a mapping is typed before the arrow moves (VIM-22).
+- **Search** (VIM-20, VIM-17; ADR 1139). `\<`/`\>` know Elixir's `?` and `!`, so `*` on `valid?` and `save!` works and `*` on `valid` skips `valid?`. `*` searches from the keyword's start, so on `@doc` or `:ok` it goes to the next `doc`/`ok`. Very magic `\a \l \u \x` work in `:s`. `/` after a failed `/` was already right.
+- **Covered, now tested:** VIM-16 (visual `p`/`P`, `"ap`), VIM-19 (text objects and motions at the buffer's edges), VIM-21 (one `u` after `:%s`, `3J` and a block insert), VIM-18 (counts).
+- **HEEx comments** (ZED-06; ADR 1137). Toggle Comment and `gc` use `<%!-- … --%>` in `.heex` files and inside `~H` sigils, and `#` in Elixir code. Toggle Comment now works in `.heex` tabs.
+- **Gutter markers under line-ending conversion** (batch L's open item, ADR 1120; ADR 1138). Where git's pipeline converts a path's endings, the markers treat `\r\n` and `\n` alike. They agree with `git diff --numstat` in all 52 cells of a matrix of `core.autocrlf` × attributes × committed endings × endings on disk. On main, 16 cells marked every line.
+- **Tests that failed on main and pass now** (`crates/ide-ui/src/vim/tests/k2.rs` unless named):
+  - `a_macro_run_is_one_undo_step`. Main: one `u` after `4@a` undid one line.
+  - `a_long_macro_run_undoes_past_the_editor_undo_cap`. Main: the text before `1400@a` was out of reach.
+  - `a_macro_stops_at_the_first_failure`. Main: 5 of 6 cases wrong; the recursive macro ran to the 200,000-step guard.
+  - `a_macro_puts_in_what_its_recording_put_in`. Main: `y(foo`.
+  - `keys_held_for_a_mapping_are_recorded_once`. Main: `Ajxjx<Esc>j`.
+  - `a_count_repeats_what_auto_pairs_put_in`. Before the fix: `a(())`.
+  - `a_mapping_prefix_times_out_into_its_keys`, `ctrl_keys_the_keymap_binds_stay_the_ides`, `mapping_counts_noremap_and_held_keys`. Main: no timeout; Ctrl keys always Vim's; `aj¦xb`.
+  - `text_committed_in_normal_mode_is_keys`. Main: no path for committed text to reach Vim.
+  - `graphemes_wide_characters_and_tabs`. Main: 14 of 14 wrong.
+  - `arrow_keys_in_insert_mode_break_undo`. Main: one `u` removed the whole session.
+  - `searches_and_star_on_elixir_names` (main: 5 of 8) and `substitute_escapes` (main: 1 of 14).
+  - `ide-term` `keys::tests::option_and_altgr_characters_are_sent_as_typed`. Main: `ESC {` for a German Mac `{`.
+  - `ide-git` `writes.rs::gutter_markers_agree_with_git_diff_under_every_eol_setting`. Main: 16 of 52 cells.
+  - `ide-index` HEEx comment tests and `heex_lines_comment_with_heex_comments`. Main: `# <div>x</div>` only.
+  - Per-class verdicts: `docs/testing/issue-mining/README.md`.
+- **Perf:** `edit.input` (10k lines, 200 keys), release builds of main c14d264 and the branch, llvmpipe under Xvfb in `iridis-linux-run:spike`. Three rounds, alternating order, Vim off and on. Load average 16–28 (other batches building beside it), so the work numbers are noisy.
+
+  | `input_handled_ms` p95, runs 1 / 2 / 3 | Vim off | Vim on |
+  |---|---|---|
+  | main | 1.97 / 1.60 / 1.15 | 1.25 / 1.73 / 1.54 |
+  | branch | 1.55 / 1.71 / 2.03 | 1.41 / 1.65 / 2.07 |
+
+  The medians are 1.60 against 1.71 with Vim off and 1.54 against 1.65 with Vim on, inside the run-to-run spread of ±0.4 ms. `input_work_ms` p95 medians are 7.85 / 7.72 (off) and 7.67 / 6.95 (on). No keystroke was lost. Vim key handling adds nothing measurable.
+- **Checks** (Linux):
+  - fmt; `perf check-budgets` (48); xtask tests (81); `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`.
+  - Workspace tests without ide-ui: 1,256 passed, 0 failed, 136 ignored (main 1,251).
+  - Gated: `ide-term --test g4`.
+  - ide-ui clippy, with and without the driver feature, and ide-ui tests in Docker: 344 passed, 2 ignored (main 319).
+  - Journeys 17/17 and crash cases 11/11, redaction passing in both.
+  - `check-macos`, and Windows xwin clippy with `--all-targets` for ide-git, ide-index, ide-term and ide-ui.
+- **ADRs:** 1130 (macro undo and failures), 1131 (what replays put in), 1132 (Option and AltGr), 1133 (text input outside insert mode), 1134 (timeouts and Ctrl keys), 1135 (graphemes and columns), 1136 (insert-mode arrows), 1137 (HEEx comments), 1138 (gutter markers and line endings), 1139 (word edges and `*`). No protected files changed. Outside Vim: `ide-git` (markers), `ide-index` (comments), `ide-term` (key encoding); nothing in batch M's area.
+- **V-01 open items after hardening K2** (Vim mode):
+  - **Not done:**
+    - The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
+    - No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
+    - No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
+    - No cursor movement inside the command line.
+    - `<C-o>` in insert mode splits that insert into two undo steps.
+    - `d%` backward from an `end` leaves part of the token.
+    - The block cursor does not show on an empty line, and covers only the first character of a ligature such as `|>` (VIM-10).
+    - No relative line numbers (VIM-10): gpui-kit draws absolute numbers only.
+    - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+    - On macOS, Option types the layout's character, so `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta (ticket: "Vim: an Option-as-Meta setting on macOS, default off").
+    - With a Windows or Linux input method on, normal-mode keys can still open its composition window; what it commits is taken as keys (VIM-09; GPUI has no way to turn the input method off per mode).
+    - A `ctrl-alt-<key>` binding in keymap.txt is matched before Vim or the terminal sees an AltGr character on Windows.
+    - A macro replay puts in the recorded insert text as it was; in another indentation it is not re-indented.
+    - `:s` with `\<`/`\>` uses `regex`'s word edges, so `?` and `!` names don't match at a word end there (searches and `*` do).
+- **Mac and Windows checks for the founder:** "Vim keys, keyboards and HEEx comments" in `docs/demo/README-macos.md` (German, French and ABC Extended layouts, dead keys, the terminal, Pinyin, macros, HEEx comments, the block cursor) and `README-windows.md` (German, French AZERTY, Swiss, Polish and US-International layouts, the terminal, Microsoft Pinyin, keymap Ctrl keys, HEEx comments, gutter markers under `core.autocrlf=true`).
+
+## 2026-12-24 — Lead: hardening batch K2 merged
+
+- **Merged `ticket/hardening-k2`** (ADRs 1130–1139) onto main c14d264. The branch was based on that commit and the merged tree equals the branch, so the batch's checks stand:
+  - workspace tests: 1,256 passed, 0 failed, 136 ignored;
+  - ide-ui tests: 344 passed, 2 ignored;
+  - journeys 17/17 and crash cases 11/11;
+  - check-macos and Windows clippy clean.
+- **Lead review:**
+  - The new ide-ui dependencies, `unicode-segmentation` and `unicode-width`, were already in Cargo.lock at the same versions. `cargo deny` passes.
+  - The Vim tests cite `:help` tags for the behaviour they expect. No Vim, Neovim, IdeaVim, Zed or VSCodeVim code was used.
+- **Decision for the founder to confirm:** on macOS, Option now types the layout's character, as Vim does by default (`'macmeta'` off). Imported `<A-…>`/`<M-…>` mappings (LazyVim's line moves, for example) no longer fire there.
+  - An Option-as-Meta setting is recorded as a ticket under V-01's open items.
+  - This matters for the alpha tester who uses Neovim, if they use a Mac.

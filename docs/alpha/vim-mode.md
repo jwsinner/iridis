@@ -42,7 +42,12 @@ mode the cursor is a block.
     LazyVim);
   - `:reg` lists the registers.
 - **Macros and marks:** `q{a-z}` … `q`, `@a`, `@@`; `m{a-z}`, `'a`, `` `a ``, `''`, and
-  `Ctrl-o`/`Ctrl-i` for jumps.
+  `Ctrl-o`/`Ctrl-i` for jumps. A macro run is one undo step and stops at the first
+  command that fails (a search with no match, `j` on the last line). A replay puts in
+  what the recorded insert put in, auto-pairs and accepted completions included.
+- **Keyboards:** characters typed with Option (macOS) or AltGr (Windows) are characters:
+  `f{` and `r@` work on German, French, Swiss and Polish layouts. Dead keys and input
+  methods don't type into the file outside insert mode.
 - **Ex commands:**
   - files and tabs: `:w :q :q! :wq :x :wa :qa :e <file> :e! :bn :bp :bd`;
   - `:<line>`, `:noh`, `:set`;
@@ -101,7 +106,14 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
 - **Insert mode:** `Ctrl-o` splits that insert into two undo steps.
 - **Block cursor:** it does not show on an empty line. The mode badge still says NORMAL.
 - **Ctrl keys:** these stay the IDE's: `Ctrl-q`, `Ctrl-p`, `Ctrl-n`, `Ctrl-s`, `Ctrl-c`,
-  `Ctrl-z`, and the other Ctrl chords Vim mode does not take.
+  `Ctrl-z`, the other Ctrl chords Vim mode does not take, and any Ctrl key you bind to an
+  action in keymap.txt (`ctrl-w CloseTab`), unless a Vim mapping takes it.
+- **Option on macOS** types the layout's character, as Vim's `macmeta` off does, so
+  `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta yet.
+- **Input methods on Windows and Linux:** in normal mode the composition window can still
+  open. What it commits is taken as keys, not typed into the file.
+- **Line numbers:** no relative numbers. An imported `relativenumber` is shown but not
+  applied.
 - **Configs:** no vimrc, no Lua, no plugins, no `:terminal`. To bring your Neovim
   mappings, leader and options, run **Import from Neovim…** (see
   [neovim.md](neovim.md#importing-your-neovim-config)). Lua callbacks, `<expr>` maps and

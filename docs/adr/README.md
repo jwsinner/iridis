@@ -643,3 +643,13 @@ decision and the Gate A record. Other decisions start at 0005.
 | [1127](1127-run-configuration-values-as-typed.md) | Run configuration variable values are literal (no `$NAME` expansion, nothing trimmed); Mix prompts get end-of-file and the job shows Mix's question | accepted |
 | [1128](1128-dialyzer-plt-failures-give-dialyzers-reason.md) | A failed Dialyzer run reports Dialyzer's own `:dialyzer.run error:` reason, with the way out for an unwritable PLT folder | accepted |
 | [1129](1129-odd-paths-huge-untracked-files-and-case-only-renames.md) | Files over 32 MB are not read for a worktree diff; case-only renames recognised by device and inode on Unix; odd paths tested end to end | accepted |
+| [1130](1130-a-macro-run-is-one-undo-step-and-stops-at-a-failure.md) | A macro run is one undo step, collapsed every 400 changes under the editor's 1,000-step cap; a failing command drops the rest of a macro, `.` or mapping | accepted |
+| [1131](1131-replays-put-in-what-the-recorded-insert-put-in.md) | Macros and `.` put in what the editor's insert put in (auto-pairs, completion); the register keeps the typed keys; a count repeats the whole inserted text | accepted |
+| [1132](1132-option-and-altgr-characters-are-characters.md) | Characters a layout composes with Option or AltGr are characters in Vim normal and visual mode and in the terminal (`'macmeta'` off); Alt as Meta stays Meta | accepted |
+| [1133](1133-text-input-outside-insert-mode-is-keys.md) | Outside insert mode, dead-key and input-method commits are fed to Vim as keys, preedit is dropped and the input method is not preferred for printable keys | accepted |
+| [1134](1134-mapping-timeouts-and-ctrl-keys-the-keymap-binds.md) | Every mapping prefix times out except the leader and `g z [ ] Z`; one-keystroke Ctrl bindings in keymap.txt stay the IDE's in Vim mode | accepted |
+| [1135](1135-graphemes-screen-columns-and-simple-case-mapping.md) | Vim steps over grapheme clusters, `j`/`k` keep the screen column (wide characters, tabs), `~` maps one character to one | accepted |
+| [1136](1136-arrow-keys-in-insert-mode-break-undo-and-dot.md) | Arrow keys, Home and End in insert mode start a new undo step and a new `.` record | accepted |
+| [1137](1137-heex-comments.md) | Toggle Comment and `gc` use `<%!-- --%>` in `.heex` files and inside `~H`, `#` elsewhere | accepted |
+| [1138](1138-gutter-markers-ignore-endings-git-converts.md) | Gutter markers treat `\r\n` and `\n` alike exactly when git's pipeline converts the path's endings (safer-autocrlf included) | accepted |
+| [1139](1139-word-edges-with-elixir-names-and-star.md) | `\<`/`\>` know Elixir's `?` and `!`; `*` searches from the keyword's start; very magic has `\a \l \u \x` | accepted |

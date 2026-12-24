@@ -330,6 +330,45 @@ fn keyword_block(n: Node<'_>, open: &str) -> Option<Range<usize>> {
 /// the non-blank lines (so a commented block keeps its shape). Blank lines are unchanged.
 /// Line terminators (`\n`, `\r\n`) are preserved exactly.
 pub fn toggle_line_comments(lines: &str, out: &mut String) {
+    toggle_comments(lines, CommentStyle::Hash, out);
+}
+
+/// How a line is commented out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommentStyle {
+    /// Elixir's `# `.
+    Hash,
+    /// HEEx's `<%!-- … --%>` around the line (a `#` would show in the rendered page;
+    /// ZED-06, ADR 1137).
+    Heex,
+}
+
+const HEEX_OPEN: &str = "<%!--";
+const HEEX_CLOSE: &str = "--%>";
+
+/// The comment style for lines starting at byte `at` of `src`: HEEx inside a `.heex`
+/// template (`template`) or inside a `~H` sigil, else `#`.
+pub fn comment_style_at(src: &str, at: usize, template: bool) -> CommentStyle {
+    if template {
+        return CommentStyle::Heex;
+    }
+    let inside = crate::framework::heex::regions(src.as_bytes(), false)
+        .iter()
+        .any(|&(s, e)| s <= at && at < e);
+    if inside {
+        CommentStyle::Heex
+    } else {
+        CommentStyle::Hash
+    }
+}
+
+/// [`toggle_line_comments`] in a given style. HEEx: every non-blank line is wrapped as
+/// `<%!-- line --%>` after its indentation, or unwrapped when every one already is.
+pub fn toggle_comments(lines: &str, style: CommentStyle, out: &mut String) {
+    if style == CommentStyle::Heex {
+        toggle_heex_comments(lines, out);
+        return;
+    }
     out.clear();
     out.reserve(lines.len() + 16);
     let mut min_indent = usize::MAX;
@@ -373,6 +412,64 @@ pub fn toggle_line_comments(lines: &str, out: &mut String) {
             out.push_str(&body[..min_indent]);
             out.push_str("# ");
             out.push_str(&body[min_indent..]);
+        }
+        out.push_str(cr);
+    }
+}
+
+fn heex_commented(trimmed: &str) -> bool {
+    let t = trimmed.trim_end();
+    t.len() >= HEEX_OPEN.len() + HEEX_CLOSE.len()
+        && t.starts_with(HEEX_OPEN)
+        && t.ends_with(HEEX_CLOSE)
+}
+
+fn toggle_heex_comments(lines: &str, out: &mut String) {
+    out.clear();
+    out.reserve(lines.len() + 32);
+    let mut all_commented = true;
+    let mut any = false;
+    for line in lines.split('\n') {
+        let body = line.strip_suffix('\r').unwrap_or(line);
+        let trimmed = body.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        any = true;
+        all_commented &= heex_commented(trimmed);
+    }
+    if !any {
+        out.push_str(lines);
+        return;
+    }
+    let mut first = true;
+    for line in lines.split('\n') {
+        if !first {
+            out.push('\n');
+        }
+        first = false;
+        let (body, cr) = match line.strip_suffix('\r') {
+            Some(b) => (b, "\r"),
+            None => (line, ""),
+        };
+        let trimmed = body.trim_start_matches([' ', '\t']);
+        let indent = &body[..body.len() - trimmed.len()];
+        if trimmed.is_empty() {
+            out.push_str(body);
+        } else if all_commented {
+            let t = trimmed.trim_end();
+            let inner = &t[HEEX_OPEN.len()..t.len() - HEEX_CLOSE.len()];
+            let inner = inner.strip_prefix(' ').unwrap_or(inner);
+            let inner = inner.strip_suffix(' ').unwrap_or(inner);
+            out.push_str(indent);
+            out.push_str(inner);
+        } else {
+            out.push_str(indent);
+            out.push_str(HEEX_OPEN);
+            out.push(' ');
+            out.push_str(trimmed);
+            out.push(' ');
+            out.push_str(HEEX_CLOSE);
         }
         out.push_str(cr);
     }
@@ -532,5 +629,52 @@ mod tests {
         assert_eq!(out, "a\r\n  b\r\n");
         toggle_line_comments("   \n", &mut out);
         assert_eq!(out, "   \n");
+    }
+
+    /// ZED-06: markup is commented with `<%!-- --%>`, each line after its indentation,
+    /// and a second toggle gives the lines back.
+    #[test]
+    fn heex_comment_toggle_wraps_and_unwraps() {
+        let mut out = String::new();
+        toggle_comments("<div>x</div>", CommentStyle::Heex, &mut out);
+        assert_eq!(out, "<%!-- <div>x</div> --%>");
+        let mut back = String::new();
+        toggle_comments(&out, CommentStyle::Heex, &mut back);
+        assert_eq!(back, "<div>x</div>");
+        let lines = "  <p>\r\n\r\n    <%= @x %>\r\n  </p>";
+        toggle_comments(lines, CommentStyle::Heex, &mut out);
+        assert_eq!(
+            out,
+            "  <%!-- <p> --%>\r\n\r\n    <%!-- <%= @x %> --%>\r\n  <%!-- </p> --%>"
+        );
+        toggle_comments(&out, CommentStyle::Heex, &mut back);
+        assert_eq!(back, lines);
+        // One line not commented: all are commented.
+        toggle_comments("<%!-- a --%>\nb", CommentStyle::Heex, &mut out);
+        assert_eq!(out, "<%!-- <%!-- a --%> --%>\n<%!-- b --%>");
+        // No spaces inside: still unwrapped. Overlapping markers are not a comment.
+        toggle_comments("<%!--a--%>", CommentStyle::Heex, &mut out);
+        assert_eq!(out, "a");
+        toggle_comments("<%!--%>", CommentStyle::Heex, &mut out);
+        assert_eq!(out, "<%!-- <%!--%> --%>");
+    }
+
+    /// ZED-06: inside a `~H` sigil the style is HEEx; the Elixir around it keeps `#`.
+    #[test]
+    fn comment_style_follows_the_sigil() {
+        let src = "def render(a) do\n  ~H\"\"\"\n  <div>x</div>\n  \"\"\"\nend\n~H\"<p/>\"\n";
+        let at = |s: &str| src.find(s).unwrap();
+        assert_eq!(comment_style_at(src, at("def"), false), CommentStyle::Hash);
+        assert_eq!(comment_style_at(src, at("~H"), false), CommentStyle::Hash);
+        assert_eq!(
+            comment_style_at(src, at("<div>"), false),
+            CommentStyle::Heex
+        );
+        assert_eq!(
+            comment_style_at(src, at("\"\"\"\nend"), false),
+            CommentStyle::Hash
+        );
+        assert_eq!(comment_style_at(src, at("end"), false), CommentStyle::Hash);
+        assert_eq!(comment_style_at(src, at("def"), true), CommentStyle::Heex);
     }
 }

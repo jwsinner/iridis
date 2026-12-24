@@ -50,3 +50,6 @@ own endings. Failed on main in 10 cells (8 "1 hunk in the diff", 2 "30 30").
 The editor's gutter markers compare the buffer with the base without the checkout form, so
 under an eol mismatch every line is marked until the file is saved in checkout form. That
 lives next to the text model (batch K1's area) and is left for it.
+
+Done in batch K2: ADR 1138 makes the markers treat `\r\n` and `\n` alike exactly where git's
+pipeline converts the path's endings.

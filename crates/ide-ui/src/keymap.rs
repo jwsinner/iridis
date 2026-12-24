@@ -128,6 +128,9 @@ pub fn apply(cx: &mut App) {
     };
     cx.set_global(crate::editor::VimKeymap(vim_lines(&text)));
     let (entries, errors) = parse(&text);
+    cx.set_global(crate::editor::UserCtrlKeys(crate::editor::user_ctrl_keys(
+        &entries,
+    )));
     for (line, why) in errors {
         log::warn!("{FILE}:{line}: {why}");
     }

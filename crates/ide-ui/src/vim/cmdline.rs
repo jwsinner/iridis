@@ -242,7 +242,7 @@ impl Vim {
                 let origin = self.cmdline.origin.min(t.len());
                 let pat = search_pattern(&text);
                 let found = (!pat.is_empty())
-                    .then(|| search::compile(pat, self.case_rules()))
+                    .then(|| search::compile_in(pat, self.case_rules(), self.word_extra))
                     .flatten()
                     .and_then(|p| {
                         let hay = search::flat(ctx.text);
