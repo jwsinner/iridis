@@ -7,7 +7,8 @@
 //!   ([`ignore`], matching by `gix-ignore`); `deps/` and `_build/` are listed, flagged and
 //!   walked on request.
 //!   [`ProjectTree::refresh`] re-reads only dirty directories.
-//! - [`ops`]: create, rename, and delete behind an explicit confirmation.
+//! - [`ops`]: create, rename, move; [`delete`]: delete to the system trash, restore, and
+//!   permanent delete after the user said so (the only module that removes anything).
 //! - [`watch`]: OS file watchers with debounce and bounded storm handling.
 //! - [`docs`]: what to do with open documents when their files change on disk.
 //! - [`snapshot`]: trees saved on close and validated on the next open (P-03).
@@ -18,6 +19,7 @@
 //!
 //! Decisions: ADR 0140–0145. Speed of light: `docs/perf/b-03-walk.md`.
 
+pub mod delete;
 pub mod docs;
 pub mod ignore;
 pub mod ops;

@@ -320,7 +320,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let r = cx
                 .background_executor()
-                .spawn(async move { req.confirm() })
+                .spawn(async move { req.delete_permanently() })
                 .await;
             this.update(cx, |this, cx| {
                 match r {

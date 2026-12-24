@@ -4,15 +4,17 @@
 //! - Nothing is ever overwritten: create fails if the name exists, rename fails if the
 //!   target exists (except a case-only rename of the same file on a case-insensitive file
 //!   system). On Linux the rename is atomic about it (`renameat2(RENAME_NOREPLACE)`).
-//! - Delete is two steps: [`request_delete`] describes what would be deleted (for the
-//!   "are you sure" dialog) and only [`DeleteRequest::confirm`] deletes. There is no other
-//!   delete function in this crate.
+//! - Delete lives in [`crate::delete`], the one module that removes anything: a request
+//!   describes what would go; it then moves to the system trash, or, only after the user
+//!   said so, is deleted permanently. Re-exported here.
 //! - Names are validated: not empty, no path separators, not `.` or `..`, and on Windows
 //!   none of the reserved characters and device names.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+pub use crate::delete::{DeleteRequest, request_delete};
 
 /// Why a name is not acceptable.
 fn invalid(msg: &'static str) -> io::Error {
@@ -116,8 +118,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Renames `from` to `to`, failing with `AlreadyExists` if `to` exists (also for links).
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
         Ok(()) => Ok(()),
@@ -135,8 +138,9 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Renames `from` to `to`, failing with `AlreadyExists` if `to` exists (also for links).
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     // Windows' MoveFileExW without MOVEFILE_REPLACE_EXISTING would refuse too, but std's
     // rename passes it; check first (a narrow race with another process remains).
     if fs::symlink_metadata(to).is_ok() {
@@ -146,76 +150,6 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
         ));
     }
     fs::rename(from, to)
-}
-
-/// What a delete would remove, for the confirmation dialog. Counting stops at
-/// [`DeleteRequest::COUNT_LIMIT`] entries.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[must_use = "nothing is deleted until confirm() is called"]
-pub struct DeleteRequest {
-    /// The path to delete.
-    pub path: PathBuf,
-    /// Whether it is a directory (symlinks are deleted as links, never followed).
-    pub is_dir: bool,
-    /// Whether it is a symbolic link (or junction): only the link is removed.
-    pub is_symlink: bool,
-    /// Files inside (for a directory), up to the limit.
-    pub files: u64,
-    /// Directories inside (for a directory), up to the limit.
-    pub dirs: u64,
-    /// Counting stopped at the limit; the dialog says "more than ...".
-    pub more: bool,
-}
-
-impl DeleteRequest {
-    /// Entries counted at most.
-    pub const COUNT_LIMIT: u64 = 100_000;
-
-    /// Deletes. The only way this crate deletes anything.
-    pub fn confirm(self) -> io::Result<()> {
-        if self.is_dir {
-            fs::remove_dir_all(&self.path)
-        } else {
-            match fs::remove_file(&self.path) {
-                // A Windows directory symlink or junction is removed as a directory.
-                Err(_) if self.is_symlink && cfg!(windows) => fs::remove_dir(&self.path),
-                r => r,
-            }
-        }
-    }
-}
-
-/// Describes deleting `path`; deletes nothing.
-pub fn request_delete(path: &Path) -> io::Result<DeleteRequest> {
-    let meta = fs::symlink_metadata(path)?;
-    let mut req = DeleteRequest {
-        path: path.to_path_buf(),
-        is_dir: meta.is_dir(),
-        is_symlink: meta.file_type().is_symlink(),
-        files: 0,
-        dirs: 0,
-        more: false,
-    };
-    if req.is_dir {
-        let mut stack = vec![path.to_path_buf()];
-        'outer: while let Some(dir) = stack.pop() {
-            let Ok(rd) = fs::read_dir(&dir) else { continue };
-            for e in rd.flatten() {
-                if req.files + req.dirs >= DeleteRequest::COUNT_LIMIT {
-                    req.more = true;
-                    break 'outer;
-                }
-                match e.file_type() {
-                    Ok(t) if t.is_dir() => {
-                        req.dirs += 1;
-                        stack.push(e.path());
-                    }
-                    _ => req.files += 1,
-                }
-            }
-        }
-    }
-    Ok(req)
 }
 
 #[cfg(test)]
@@ -249,16 +183,19 @@ mod tests {
         let cased = rename(&renamed, "Renamed.ex").unwrap();
         assert!(cased.exists());
         assert!(move_to(&sub, &sub.join("deep/lib")).is_err());
-        // Delete: describe, then confirm.
+        // Delete: describe, then delete permanently (trash: `delete` tests).
         let req = request_delete(&sub).unwrap();
         assert_eq!(
             (req.is_dir, req.files, req.dirs, req.more),
             (true, 1, 1, false)
         );
         assert!(sub.exists(), "a request deletes nothing");
-        req.confirm().unwrap();
+        req.delete_permanently().unwrap();
         assert!(!sub.exists());
-        request_delete(&other).unwrap().confirm().unwrap();
+        request_delete(&other)
+            .unwrap()
+            .delete_permanently()
+            .unwrap();
         assert!(!other.exists());
         assert!(request_delete(&other).is_err());
     }
