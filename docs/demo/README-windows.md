@@ -1,11 +1,13 @@
-# Iridis demo for Windows (spike build)
+# Iridis for Windows (alpha test build)
 
-This is the first runnable Iridis: the A-04 GUI spike (GPUI + gpui-component) grown into a
-small demo. **It is a spike, not the alpha.** It shows the shell, the editor and the first
-Elixir-aware view. In a trusted folder it starts the language server (Expert) and shows
-diagnostics, hover, completion, go to definition and find references, runs your ExUnit
-tests with live results and a failure panel, and runs Mix tasks. It doesn't have IEx or a
-terminal yet. It makes no stability promises. Please break it and tell us how.
+Iridis is an IDE for Elixir. This is a test build: please break it and tell us how.
+
+It has the editor (with Vim mode, editor groups and a Neovim import), project search, git
+(stage, commit, blame, branches), Hex packages and the toolchain doctor, and, in a trusted
+folder, the language server (Expert), ExUnit runs with a failure panel, Mix tasks, a
+terminal, Run and Run in IEx, the runtime view and supervision graph, readable output with
+Go to Suspect, Credo and Dialyzer, and the debugger. Each has a section below. It makes no
+stability promises yet.
 
 ## Run it
 

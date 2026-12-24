@@ -1,12 +1,11 @@
-# Iridis demo for macOS (test build)
+# Iridis for macOS (alpha test build)
 
-This is the Iridis demo built on your own Mac. **It is a spike, not the alpha.** It has the
-same features as the Windows demo: the shell, the editor, the Application view, project
-search, git status and diffs, Hex packages, and, in a trusted folder, Expert (diagnostics,
-hover, completion, definition, references), ExUnit runs with a failure panel, Mix tasks,
-Run / Run in IEx and the runtime view. The full tour is in
+This is the Iridis test build made on your own Mac. It has the same features as the Windows
+build: the editor (with Vim mode), project search, git, Hex packages, and, in a trusted
+folder, Expert, ExUnit runs with a failure panel, Mix tasks, a terminal, Run in IEx, the
+runtime view and the debugger. The full tour is in
 [README-windows.md](README-windows.md). Everything there applies here, with the macOS
-shortcuts below. It makes no stability promises. Please break it and tell us how.
+shortcuts below. It makes no stability promises yet. Please break it and tell us how.
 
 This is the first time Iridis runs on macOS. The macOS code was type-checked on Linux, but
 nothing has run on a Mac yet. Your first build and first launch are the test.
