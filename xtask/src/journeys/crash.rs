@@ -39,6 +39,10 @@ pub const NAMES: &[&str] = &[
     "sigterm-mid-edit",
     "sighup-mid-edit",
     "display-gone-mid-edit",
+    "sighup-twice-mid-edit",
+    "sigterm-then-sighup-mid-edit",
+    "terminal-closed-mid-edit",
+    "sigterm-many-dirty",
 ];
 
 /// `cargo xtask crash`.
@@ -65,6 +69,14 @@ pub fn run(opts: &Opts) -> Res<()> {
             "sigterm-mid-edit" => super::ending::sigterm_mid_edit(&mut env, steps, notes),
             "sighup-mid-edit" => super::ending::sighup_mid_edit(&mut env, steps, notes),
             "display-gone-mid-edit" => super::ending::display_gone_mid_edit(&mut env, steps, notes),
+            "sighup-twice-mid-edit" => super::ending::sighup_twice_mid_edit(&mut env, steps, notes),
+            "sigterm-then-sighup-mid-edit" => {
+                super::ending::sigterm_then_sighup_mid_edit(&mut env, steps, notes)
+            }
+            "terminal-closed-mid-edit" => {
+                super::ending::terminal_closed_mid_edit(&mut env, steps, notes)
+            }
+            "sigterm-many-dirty" => super::ending::sigterm_many_dirty(&mut env, steps, notes),
             _ => unreachable!(),
         }));
     }

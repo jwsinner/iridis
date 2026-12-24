@@ -14,6 +14,18 @@
 //! - `display-gone-mid-edit`: the X server goes away under Iridis (a logout ends the
 //!   display before logind's `SIGTERM`), so GPUI quits by itself, as Windows' end of a session
 //!   does: the newest keystrokes are offered at the next start.
+//!
+//! Hardening batch AF (ADRs 1330–1334):
+//!
+//! - `sighup-twice-mid-edit`: two `SIGHUP`s 2 ms apart, as a closed terminal sends them
+//!   (bash's hangup of its jobs, then the kernel's when bash exits): the end under way goes
+//!   on, the exit is clean and the newest keystrokes are offered.
+//! - `sigterm-then-sighup-mid-edit`: a logout's `SIGTERM`, then `SIGHUP` (logind's
+//!   `SendSIGHUP=yes`): the same.
+//! - `terminal-closed-mid-edit` (Linux): Iridis is the foreground job of `bash -i` in a
+//!   pseudo-terminal, and the terminal closes: the same.
+//! - `sigterm-many-dirty`: a project-wide replace leaves 40 open files unsaved, then
+//!   `SIGTERM`: all 40 are kept, more than the snapshot writer's queue holds.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -283,33 +295,149 @@ pub(super) fn sigterm_mid_edit(
     }
 }
 
+/// How the end comes in the hangup cases.
+#[derive(Clone, Copy)]
+enum End {
+    /// These signals, about the gap apart.
+    Signals(&'static [&'static str], Duration),
+    /// The terminal Iridis was started from closes (Linux).
+    Terminal,
+}
+
 /// `SIGHUP` (the terminal that started Iridis closed) with text typed just before.
 pub(super) fn sighup_mid_edit(
     env: &mut Env,
     steps: &mut Vec<String>,
     notes: &mut Vec<String>,
 ) -> Res<()> {
-    let project = copy_fixture(env, "sighup-mid-edit", "library")?;
+    hangup_mid_edit(
+        env,
+        "sighup-mid-edit",
+        "# hac typed just before the SIGHUP",
+        End::Signals(&["HUP"], Duration::ZERO),
+        steps,
+        notes,
+    )
+}
+
+/// Two `SIGHUP`s 2 ms apart (a closed terminal: bash's, then the kernel's).
+pub(super) fn sighup_twice_mid_edit(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    hangup_mid_edit(
+        env,
+        "sighup-twice-mid-edit",
+        "# haf typed just before two SIGHUPs",
+        End::Signals(&["HUP", "HUP"], Duration::from_millis(2)),
+        steps,
+        notes,
+    )
+}
+
+/// `SIGTERM`, then `SIGHUP` 2 ms later (a logout with logind's `SendSIGHUP=yes`).
+pub(super) fn sigterm_then_sighup_mid_edit(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    hangup_mid_edit(
+        env,
+        "sigterm-then-sighup-mid-edit",
+        "# haf typed just before SIGTERM and SIGHUP",
+        End::Signals(&["TERM", "HUP"], Duration::from_millis(2)),
+        steps,
+        notes,
+    )
+}
+
+/// Iridis is the foreground job of `bash -i` in a terminal, and the terminal closes.
+pub(super) fn terminal_closed_mid_edit(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    hangup_mid_edit(
+        env,
+        "terminal-closed-mid-edit",
+        "# haf typed just before the terminal closed",
+        End::Terminal,
+        steps,
+        notes,
+    )
+}
+
+/// Text typed just before `end`, on an idle folder: the exit is clean and the next start
+/// offers the text.
+fn hangup_mid_edit(
+    env: &mut Env,
+    name: &str,
+    newest: &str,
+    end: End,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    let project = copy_fixture(env, name, "library")?;
     let file = project.join("lib/sample_bank/money.ex");
-    let mut spec = env.spec("sighup-mid-edit", vec![s(&project), s(&file)], &project);
+    let mut spec = env.spec(name, vec![s(&project), s(&file)], &project);
     spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
     let data = spec.data_dir();
-    let newest = "# hac typed just before the SIGHUP";
     let mut found: Vec<String> = Vec::new();
-    let mut a = App::start(&spec, 0)?;
+    let mut a = match end {
+        End::Signals(..) => App::start(&spec, 0)?,
+        #[cfg(target_os = "linux")]
+        End::Terminal => App::start_in_terminal(&spec, 0)?,
+        #[cfg(not(target_os = "linux"))]
+        End::Terminal => return Err(format!("{name} needs Linux (bash in a pty)")),
+    };
     let r = (|| -> Res<()> {
         super::flows::wait_open(&mut a, &project)?;
         super::crash::go_to_line(&mut a, "defmodule SampleBank.Money do")?;
         type_newest(&mut a, newest)?;
         let t0 = Instant::now();
-        a.signal("HUP")?;
+        let what = match end {
+            End::Signals(sigs, gap) => {
+                let gaps = a.signals(sigs, gap)?;
+                if !gaps.is_empty() {
+                    let ms: Vec<String> = gaps
+                        .iter()
+                        .map(|g| format!("{:.1}", g.as_secs_f64() * 1000.))
+                        .collect();
+                    notes.push(format!("signals sent {} ms apart", ms.join(", ")));
+                }
+                sigs.iter()
+                    .map(|s| format!("SIG{s}"))
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            }
+            End::Terminal => {
+                #[cfg(target_os = "linux")]
+                a.close_terminal()?;
+                "the terminal closing".to_owned()
+            }
+        };
         let st = a.wait_exit(MIN)?;
+        let took = t0.elapsed();
         notes.push(format!(
-            "SIGHUP to exit: {:.2} s ({st})",
-            t0.elapsed().as_secs_f64()
+            "{what} to exit: {:.2} s ({st})",
+            took.as_secs_f64()
         ));
+        if took > EXIT_WITHIN {
+            found.push(format!(
+                "the exit took {:.1} s after {what}",
+                took.as_secs_f64()
+            ));
+        }
         if !st.success() {
             found.push(format!("the app ended by the signal itself ({st})"));
+        }
+        let log = a.log_text();
+        for l in log
+            .lines()
+            .filter(|l| l.contains("kept for the next start") || l.contains("already ending"))
+        {
+            notes.push(l.trim().to_owned());
         }
         super::check_reaped(&a.seen, Duration::from_secs(15))
     })();
@@ -318,6 +446,131 @@ pub(super) fn sighup_mid_edit(
     let mut b = App::start(&spec, 1)?;
     let r = offered_back(&mut b, &data, "money.ex", &[newest], &mut found, notes);
     let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(env, &mut b, steps, "restart");
+    r?;
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(found.join("; "))
+    }
+}
+
+/// The open files a project-wide replace changes in `sigterm-many-dirty`: more than the
+/// snapshot writer's queue (16).
+const MANY: usize = 40;
+
+/// Recovery snapshots under `data`'s instance folders holding `text`.
+fn snapshots_with(data: &Path, text: &str) -> usize {
+    let Ok(rd) = std::fs::read_dir(data.join("recovery")) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("run-"))
+        .filter_map(|e| std::fs::read_dir(e.path()).ok())
+        .flat_map(|d| d.flatten())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".snap"))
+        .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains(text)))
+        .count()
+}
+
+/// A project-wide replace changes 40 open files, then `SIGTERM` at once: every one is kept.
+pub(super) fn sigterm_many_dirty(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    let project = copy_fixture(env, "sigterm-many-dirty", "library")?;
+    let dir = project.join("lib/haf_many");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut args = vec![s(&project)];
+    for n in 0..MANY {
+        let f = dir.join(format!("f{n:02}.ex"));
+        std::fs::write(
+            &f,
+            format!("defmodule HafMany.F{n:02} do\n  def token, do: :haf_token\nend\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        args.push(s(&f));
+    }
+    let mut spec = env.spec("sigterm-many-dirty", args, &project);
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let data = spec.data_dir();
+    let before = snapshot(&project);
+    let mut found: Vec<String> = Vec::new();
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        super::flows::wait_open(&mut a, &project)?;
+        a.wait_state("every file open", 2 * MIN, |st| {
+            st["tabs"].as_array().map_or(0, Vec::len) >= MANY
+        })?;
+        a.palette("Find in Project")?;
+        super::flows::fill_input(
+            &mut a,
+            "the project search",
+            |l, _| l == "Search",
+            "haf_token",
+        )?;
+        a.key("enter")?;
+        a.wait_state("search results", MIN, |st| {
+            st["search"]["lines"].as_u64().unwrap_or(0) >= MANY as u64
+        })?;
+        super::flows::fill_input(
+            &mut a,
+            "the replacement",
+            |l, _| l == "Replace",
+            "haf_replaced",
+        )?;
+        a.click_when_enabled("search-preview", MIN)?;
+        a.click_when_enabled("search-apply", MIN)?;
+        // The open files changed in their buffers just now: ide-doc's ticks have written
+        // none of them yet (ADR 0123).
+        let t0 = Instant::now();
+        a.signal("TERM")?;
+        let st = a.wait_exit(MIN)?;
+        notes.push(format!(
+            "SIGTERM to exit: {:.2} s ({st})",
+            t0.elapsed().as_secs_f64()
+        ));
+        if !st.success() {
+            found.push(format!("the app ended by the signal itself ({st})"));
+        }
+        let log = a.log_text();
+        if let Some(l) = log.lines().find(|l| l.contains("kept for the next start")) {
+            notes.push(l.trim().to_owned());
+        }
+        let kept = snapshots_with(&data, ":haf_replaced");
+        notes.push(format!(
+            "{kept} of {MANY} replaced files' text in snapshots"
+        ));
+        if kept != MANY {
+            found.push(format!(
+                "{kept} of {MANY} unsaved files kept for the next start"
+            ));
+        }
+        let d = diff(&before, &snapshot(&project));
+        if !d.is_empty() {
+            found.push(format!("the project changed: {d:?}"));
+        }
+        super::check_reaped(&a.seen, Duration::from_secs(15))
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    let mut b = App::start(&spec, 1)?;
+    let r = (|| -> Res<()> {
+        if b.wait_find("id:recovery-restore", MIN).is_err() {
+            found.push("the next start offered no unsaved text".into());
+            return Ok(());
+        }
+        let held = std::fs::read_dir(data.join("recovery/held"))
+            .map(|d| d.count())
+            .unwrap_or(0);
+        notes.push(format!("the next start offered {held} file(s)"));
+        if held != MANY {
+            found.push(format!("the next start offered {held} of {MANY} files"));
+        }
+        b.click_id("recovery-discard")?;
+        quit_clean(&mut b, notes)
+    })();
     keep(env, &mut b, steps, "restart");
     r?;
     if found.is_empty() {

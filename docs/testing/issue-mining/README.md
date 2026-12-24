@@ -48,6 +48,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | AC: the system ends Iridis (logout, shutdown, `SIGTERM`, `SIGHUP`, the display gone, Windows' end of a session), and two review findings of batch AA (a Dock quit's question unseen, an OS quit left unanswered) | No catalogued class: ADR 1280's "not done" and two review findings | Done on the branch (ADRs 1300–1301); verdicts below; Mac and Windows checks in the demo READMEs |
 | AD: review of the debugger and the test runner (a module left instrumented after detach, a crashed VM's test keeping its pass, a tick that stopped, `assert_receive`'s 5 minutes) | No catalogued class: four review findings, AD-1 to AD-4 | Merged (ADRs 1310–1313); verdicts below; no platform-only part |
 | AE: review of batch AB (Backspace in Replace mode after the caret moved, Replace mode's `<C-w>`/`<C-u>`, `.` after an insert with `<C-o>`, the focusing click on macOS) | VIM-02, VIM-11 reopened by the review (4 findings), and two more its tests found | Merged (ADRs 1320–1324); verdicts below; Mac and Windows checks in the demo READMEs |
+| AF: review of batch AC (a closed terminal's two `SIGHUP`s, more than 16 unsaved files, the recovery folder released per window, the snapshots' budget, the quit guard) | No catalogued class: five review findings | Merged (ADRs 1330–1334); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -328,6 +329,18 @@ the test needs this branch's hooks: the `open-folder` driver command) and passes
 | Open Recent | Immune: Iridis has no recent-folders command | the command list (`actions.rs`) and the macOS menu (`macos.rs`) have no recent-folders command; the only "recent" is Git Log's alias |
 | A background job, `exec cmd` or a shell without job control reads as idle (review finding 1) | Exposed, fixed (ADR 1251) | `ide-proc/tests/unix.rs::pty_counts_background_exec_and_no_job_control_commands` (main: "not counted as running a command: [\"background job\", \"exec\", \"no job control\"]") |
 | A rename reported while a tab's read is in flight is dropped; the tab says deleted and a save recreates the old name (review finding 2) | Exposed, fixed (ADR 1252) | journey `rename-during-read` (main: "the tab follows the rename: not reached within 60 s", the tab on `account.ex`, deleted on disk) |
+
+### Batch AF verdicts (review of batch AC)
+Each finding was verified first. "Main" is main's code (d0ffff7): its driver build run by
+this branch's new crash cases, and its `ide-doc` with only this branch's new tests.
+
+| Finding | Verdict after batch AF | Test (how it failed on main) |
+|---|---|---|
+| 1. Closing the terminal Iridis was started from loses the newest text: bash's `SIGHUP` and the kernel's arrive ms apart, and "a second signal exits at once" took the second | Exposed, fixed (ADR 1330): once ending, `SIGHUP` and `SIGTERM` are ignored; only `SIGINT` 1 s or more after the first exits at once | crash cases `sighup-twice-mid-edit` and `sigterm-then-sighup-mid-edit` (main: "the app ended by the signal itself (exit status: 129); the next start offered no unsaved text"); `terminal-closed-mid-edit`, `bash -i` in a pty (main: the same in 2 runs of 3); `system_end::unix::tests::only_ctrl_c_pressed_again_exits_at_once` |
+| 2. More than 16 dirty files: 16 kept, and the log said all | Exposed, fixed (ADR 1331) | `ide-doc` `snapshot_all_writes_every_dirty_document_past_the_queue` (main: "snapshot_all said true; 16 of 40 on disk"); crash case `sigterm-many-dirty`, a project-wide replace in 40 open files (main: "17 of 40 unsaved files kept for the next start") |
+| 3. Two windows: the first one releases the shared recovery folder before the second writes; failed writes counted as kept | Latent (one workspace window per process), fixed (ADR 1332): released once after every window. A failed write counted as kept: exposed, fixed | `ide-doc` `snapshot_all_reports_a_write_that_failed` (main: "snapshot_all said the text was written; on disk: false") |
+| 4. The snapshots' 1.5 s is per window and can be waited twice; a hung save in flight blocks them | Confirmed for the double wait, plausible by reading for the save; fixed (ADR 1333): one deadline, snapshots before the settle | `ide-doc` `snapshot_all_waits_at_most_its_timeout` (main: "snapshot_all(500ms) took 1.000299887s") |
+| 5. The quit guard sees only `cx.quit()`; the UI driver's own quit counts as a system end | Guard: exposed (main's matcher finds 1 of 6 spellings), fixed (ADR 1334). Driver quit: kept as a system end, documented (no hook tells it apart; the safe side) | `system_end::tests::the_quit_guard_sees_every_spelling` |
 
 ### Batch AC verdicts (the system ends Iridis; review of batch AA)
 "Main" is main's code (709f94b) with only this branch's new crash cases.

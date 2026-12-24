@@ -1847,8 +1847,8 @@ screenshot and Iridis's log (Help → Open Log Folder).
    included.
 4. **Ctrl+C in the Terminal that started it.** Start Iridis from Terminal
    (`/Applications/Iridis.app/Contents/MacOS/<binary>`), type without saving, press Ctrl+C
-   in that Terminal: Iridis closes; the text is offered at the next start. Ctrl+C twice in a
-   row closes it at once.
+   in that Terminal: Iridis closes; the text is offered at the next start. Ctrl+C pressed
+   again a second or more later closes it at once (batch AF, ADR 1330).
 5. **An ordinary quit is unchanged.** ⌘Q with nothing running quits at once; with
    `sleep 600` it asks, as before.
 
@@ -1870,6 +1870,23 @@ macOS's own mouse and input code. Report any step that fails, with a screenshot.
    editor to bring it back: the run stops ("Macro interrupted"). Again with Cmd+Tab back
    instead of a click: the run goes on to its end or until you click. `u` takes the `!`
    back.
+
+## Review of the system end (hardening AF)
+
+Batch AF (ADRs 1330–1333) fixes the review findings of batch AC. Linux runs them in `cargo
+xtask crash` (`sighup-twice-mid-edit`, `sigterm-then-sighup-mid-edit`,
+`terminal-closed-mid-edit`, `sigterm-many-dirty`); the Mac runs the same code unseen
+(`check-macos`). Report any step that fails, with a screenshot and Iridis's log.
+
+1. **Close the Terminal window Iridis was started from.** In Terminal.app (zsh), start
+   Iridis (`/Applications/Iridis.app/Contents/MacOS/<binary>`), type a line in a file without
+   saving and, within a second, close that Terminal window (⌘W, then Terminate). Iridis
+   closes without asking. Start it again: the line is offered. Its log has "SIGHUP … already
+   ending" if the shell and the system both sent the hangup.
+2. **The same in iTerm2 or another terminal**, if you use one: the line is offered.
+3. **Many unsaved files.** Open 20 or more files of a project, Find in Project (⌘⇧F) a word
+   they all have, Preview Replace, Replace, then `kill $(pgrep -x <binary>)` from another
+   Terminal at once. The next start offers every one of them.
 
 ## Known limitations on macOS
 

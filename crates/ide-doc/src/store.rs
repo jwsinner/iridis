@@ -336,6 +336,7 @@ impl DocStore {
                 if r.on_disk && w.try_send(Job::Delete { key: r.key }) {
                     r.on_disk = false;
                     r.queued = None;
+                    r.written = None;
                 }
                 s.dirty_ticks = 0;
                 s.idle_ticks = 0;
@@ -354,23 +355,8 @@ impl DocStore {
             if s.idle_ticks < self.policy.idle_ticks && s.dirty_ticks < self.policy.max_ticks {
                 continue;
             }
-            let snap = doc.snapshot();
-            let job = Job::Write(SnapshotJob {
-                key: doc.recovery.key,
-                doc: snap.doc,
-                version: snap.version,
-                rope: snap.rope,
-                encoding: snap.encoding,
-                path: snap.path,
-                disk: snap.disk,
-            });
-            if w.try_send(job) {
-                let r = &mut doc.recovery;
-                r.in_flight = true;
-                r.queued = Some(v);
-                r.on_disk = true;
-                s.dirty_ticks = 0;
-                s.idle_ticks = 0;
+            if w.try_send(write_job(doc)) {
+                queued(s, v);
             }
         }
     }
@@ -384,7 +370,9 @@ impl DocStore {
         }
         if let Some(doc) = &mut s.doc {
             doc.recovery.in_flight = false;
-            if !ack.ok && doc.recovery.queued == Some(ack.version) {
+            if ack.ok {
+                doc.recovery.written = Some(ack.version);
+            } else if doc.recovery.queued == Some(ack.version) {
                 // Retry at a later tick.
                 doc.recovery.queued = None;
             }
@@ -418,16 +406,111 @@ impl DocStore {
     }
 
     /// Snapshot of every dirty document right now, bypassing the idle schedule (e.g. when
-    /// the OS announces shutdown), then waits up to `timeout` for the writes.
+    /// the OS announces shutdown), then waits up to `timeout` for the writes. `true` when
+    /// every dirty document's current text is on disk (always, without recovery: there is
+    /// nothing to wait for). See [`snapshot_all_by`](Self::snapshot_all_by).
     pub fn snapshot_all(&mut self, timeout: Duration) -> bool {
-        let policy = self.policy;
-        self.policy = RecoveryPolicy {
-            idle_ticks: 0,
-            max_ticks: 0,
-        };
-        self.flush_recovery(timeout);
-        self.tick();
-        self.policy = policy;
-        self.flush_recovery(timeout)
+        self.recovery.is_none() || self.snapshot_all_by(Instant::now() + timeout).all()
     }
+
+    /// Writes every dirty document's current text to its snapshot, bypassing the idle
+    /// schedule, and waits for the writes until `deadline` (one deadline for all of them:
+    /// a system end shares one budget, ADR 1333). As many as the writer's queue holds are
+    /// queued at once; the rest follow as it drains (ADR 1331). A write that fails is not
+    /// tried again here, and is not counted. Without recovery nothing is written.
+    pub fn snapshot_all_by(&mut self, deadline: Instant) -> Snapshots {
+        let mut failed: Vec<DocId> = Vec::new();
+        if let Some(w) = &self.recovery {
+            loop {
+                while let Some(ack) = w.try_ack() {
+                    if !ack.ok {
+                        failed.push(ack.doc);
+                    }
+                    Self::on_ack(&mut self.slots, ack);
+                }
+                let mut waiting = false;
+                let mut full = false;
+                for s in &mut self.slots {
+                    let Some(doc) = &mut s.doc else { continue };
+                    let v = doc.version();
+                    let r = &doc.recovery;
+                    if !doc.is_dirty() || r.written == Some(v) || failed.contains(&doc.id()) {
+                        continue;
+                    }
+                    waiting = true;
+                    if r.in_flight || full {
+                        continue;
+                    }
+                    if w.try_send(write_job(doc)) {
+                        queued(s, v);
+                    } else {
+                        full = true;
+                    }
+                }
+                let now = Instant::now();
+                if !waiting || now >= deadline {
+                    break;
+                }
+                match w.ack_timeout(deadline - now) {
+                    Some(ack) => {
+                        if !ack.ok {
+                            failed.push(ack.doc);
+                        }
+                        Self::on_ack(&mut self.slots, ack);
+                    }
+                    None => break,
+                }
+            }
+        }
+        let mut out = Snapshots::default();
+        for doc in self.iter().filter(|d| d.is_dirty()) {
+            out.dirty += 1;
+            if self.recovery.is_some() && doc.recovery.written == Some(doc.version()) {
+                out.written += 1;
+            }
+        }
+        out
+    }
+}
+
+/// What [`DocStore::snapshot_all_by`] wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Snapshots {
+    /// Dirty documents.
+    pub dirty: usize,
+    /// Of them, those whose current text the writer acknowledged as on disk.
+    pub written: usize,
+}
+
+impl Snapshots {
+    /// Every dirty document's text is on disk.
+    pub fn all(&self) -> bool {
+        self.written == self.dirty
+    }
+}
+
+/// The write of `doc`'s current text to its snapshot.
+fn write_job(doc: &Document) -> Job {
+    let snap = doc.snapshot();
+    Job::Write(SnapshotJob {
+        key: doc.recovery.key,
+        doc: snap.doc,
+        version: snap.version,
+        rope: snap.rope,
+        encoding: snap.encoding,
+        path: snap.path,
+        disk: snap.disk,
+    })
+}
+
+/// `s`'s document has a write of version `v` queued.
+fn queued(s: &mut Slot, v: Version) {
+    if let Some(doc) = &mut s.doc {
+        let r = &mut doc.recovery;
+        r.in_flight = true;
+        r.queued = Some(v);
+        r.on_disk = true;
+    }
+    s.dirty_ticks = 0;
+    s.idle_ticks = 0;
 }
