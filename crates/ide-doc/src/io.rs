@@ -1,8 +1,9 @@
 //! Reading documents from disk, saving them, and disk stamps for external-change detection.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read as _, Seek as _, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use ropey::Rope;
@@ -33,10 +34,12 @@ pub struct DiskStamp {
 }
 
 impl DiskStamp {
-    fn of(meta: &fs::Metadata, bytes: &[u8]) -> DiskStamp {
+    /// The stamp of `bytes` read from a file whose modification time was `modified`. The
+    /// length is the bytes' own, never a separate `stat`'s (ADR 1072).
+    fn of_bytes(modified: Option<SystemTime>, bytes: &[u8]) -> DiskStamp {
         DiskStamp {
-            len: meta.len(),
-            modified: meta.modified().ok(),
+            len: bytes.len() as u64,
+            modified,
             hash: xxh3_64(bytes),
         }
     }
@@ -75,18 +78,43 @@ pub fn disk_state(path: &Path, stamp: &DiskStamp) -> io::Result<DiskState> {
     if meta.len() == stamp.len && meta.modified().ok() == stamp.modified {
         return Ok(DiskState::Unchanged);
     }
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
+    let (bytes, now) = match read_stamped(path) {
+        Ok(r) => r,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DiskState::Deleted),
         Err(e) => return Err(e),
     };
-    let meta = fs::metadata(path)?;
-    let now = DiskStamp::of(&meta, &bytes);
+    drop(bytes);
     if now.len == stamp.len && now.hash == stamp.hash {
         Ok(DiskState::Touched(now))
     } else {
         Ok(DiskState::Modified(now))
     }
+}
+
+/// Reads `path` through one handle and stamps exactly the bytes read (VSC-06, ADR 1072):
+/// the length and hash are the bytes' own, and the modification time is the handle's,
+/// taken before and after the read. If the file changed during the read (another program
+/// rewriting it in place), it is read again; if it keeps changing, the stamp carries no
+/// time, so the next comparison hashes the file instead of trusting length and time.
+pub(crate) fn read_stamped(path: &Path) -> io::Result<(Vec<u8>, DiskStamp)> {
+    let mut f = fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    for _ in 0..4 {
+        let before = f.metadata()?;
+        bytes.clear();
+        bytes.reserve(before.len() as usize);
+        f.read_to_end(&mut bytes)?;
+        let after = f.metadata()?;
+        let t0 = before.modified().ok();
+        let t1 = after.modified().ok();
+        if t0 == t1 && before.len() == after.len() && after.len() == bytes.len() as u64 {
+            let stamp = DiskStamp::of_bytes(t1, &bytes);
+            return Ok((bytes, stamp));
+        }
+        f.seek(io::SeekFrom::Start(0))?;
+    }
+    let stamp = DiskStamp::of_bytes(None, &bytes);
+    Ok((bytes, stamp))
 }
 
 /// A file read and decoded, ready to become a [`Document`](crate::Document).
@@ -106,12 +134,11 @@ pub struct LoadedFile {
 }
 
 impl LoadedFile {
-    /// Reads `path` with one read call, then decodes and stamps it.
+    /// Reads `path` through one handle, then decodes it, stamped from the bytes read
+    /// ([`read_stamped`]).
     pub fn read(path: impl Into<PathBuf>) -> io::Result<LoadedFile> {
         let path = path.into();
-        let bytes = fs::read(&path)?;
-        let meta = fs::metadata(&path)?;
-        let stamp = DiskStamp::of(&meta, &bytes);
+        let (bytes, stamp) = read_stamped(&path)?;
         Ok(LoadedFile::decode(Some(path), bytes, Some(stamp)))
     }
 
@@ -226,6 +253,11 @@ impl From<io::Error> for SaveError {
 /// A save captured from a document: an O(1) snapshot of the text plus where and how to
 /// write it. `Send`, so it can run on a background thread while typing continues; hand the
 /// result to [`Document::finish_save`](crate::Document::finish_save).
+///
+/// Saves of one document are serialised (VSC-01, ADR 1073): a job waits for any other save
+/// of the same document to finish, an older version never overwrites a newer one already
+/// written (it reports the newer save instead), and the document's own last write is never
+/// taken for an external change.
 #[derive(Debug, Clone)]
 pub struct SaveJob {
     pub(crate) path: PathBuf,
@@ -234,7 +266,18 @@ pub struct SaveJob {
     pub(crate) encoding: Encoding,
     pub(crate) expected: Option<DiskStamp>,
     pub(crate) force: bool,
+    pub(crate) gate: Arc<SaveGate>,
 }
+
+/// One document's save lock and the last save it wrote (shared by its [`SaveJob`]s).
+#[derive(Debug, Default)]
+pub(crate) struct SaveGate(
+    #[allow(clippy::disallowed_types)] // HOT-OK: taken once per save, never while typing
+    std::sync::Mutex<Option<SaveDone>>,
+);
+
+/// How editor saves name their temporary files.
+const SAVE: ide_write::Options = ide_write::Options::new("iridis-save");
 
 /// A completed save.
 #[derive(Debug, Clone)]
@@ -279,30 +322,61 @@ impl SaveJob {
         &self.path
     }
 
-    /// Writes the file: conflict check (unless forced), then BOM + text to a temporary file
-    /// in the same directory, `fsync`, rename over the target (in-place write if the
-    /// rename is refused, as on Windows when another process holds the file open).
+    /// Writes the file: waits for any other save of this document, conflict check (unless
+    /// forced), then BOM + text through [`ide_write`]: a temporary file in the target's
+    /// folder (symbolic links followed), `fsync`, rename, folder `fsync`. A save that cannot
+    /// finish (disk full, quota, read-only file) leaves the file as it was.
+    ///
+    /// If a newer version of this document was already written, nothing is written and the
+    /// newer save is returned (finishing it again is harmless).
     pub fn run(self) -> Result<SaveDone, SaveError> {
-        if !self.force {
-            check_unchanged(&self.path, self.expected)?;
+        let mut last = self
+            .gate
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ours = last.as_ref().filter(|w| w.path == self.path);
+        if let Some(w) = ours
+            && w.version > self.version
+        {
+            return Ok(w.clone());
         }
-        let (len, hash) = write_atomic(&self.path, self.encoding.bom(), &self.rope)?;
-        let meta = fs::metadata(&self.path)?;
-        let stamp = DiskStamp {
-            len,
-            modified: meta.modified().ok(),
-            hash,
-        };
-        Ok(SaveDone {
+        if !self.force {
+            check_unchanged(&self.path, self.expected, ours.map(|w| w.stamp))?;
+        }
+        let w = ide_write::write_with(&self.path, &SAVE, |mut out| {
+            write_rope(&mut out, self.encoding.bom(), &self.rope)
+        })?;
+        let (len, hash) = w.value;
+        let done = SaveDone {
             path: self.path,
             rope: self.rope,
             version: self.version,
-            stamp,
-        })
+            stamp: DiskStamp {
+                len,
+                modified: w.modified,
+                hash,
+            },
+        };
+        *last = Some(done.clone());
+        Ok(done)
     }
 }
 
-fn check_unchanged(path: &Path, expected: Option<DiskStamp>) -> Result<(), SaveError> {
+/// `Ok` if the file is as `expected` (or as this document last wrote it, `own`).
+fn check_unchanged(
+    path: &Path,
+    expected: Option<DiskStamp>,
+    own: Option<DiskStamp>,
+) -> Result<(), SaveError> {
+    if let Some(own) = own
+        && matches!(
+            disk_state(path, &own)?,
+            DiskState::Unchanged | DiskState::Touched(_)
+        )
+    {
+        return Ok(());
+    }
     let current = match fs::metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(SaveError::Io(e)),
@@ -314,8 +388,7 @@ fn check_unchanged(path: &Path, expected: Option<DiskStamp>) -> Result<(), SaveE
             },
             None => {
                 // A new file must not exist yet.
-                let bytes = fs::read(path)?;
-                Some(DiskStamp::of(&fs::metadata(path)?, &bytes))
+                Some(read_stamped(path)?.1)
             }
         },
     };
@@ -338,54 +411,6 @@ pub(crate) fn write_rope(w: &mut impl Write, prefix: &[u8], rope: &Rope) -> io::
     }
     buf.flush()?;
     Ok((prefix.len() as u64 + rope.len() as u64, h.digest()))
-}
-
-/// Temporary file name next to `path`: `.<name>.<tag>-<pid>`.
-pub(crate) fn temp_path(path: &Path, tag: &str) -> PathBuf {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut name = std::ffi::OsString::from(".");
-    name.push(path.file_name().unwrap_or(std::ffi::OsStr::new("file")));
-    name.push(".");
-    name.push(tag);
-    name.push("-");
-    name.push(std::process::id().to_string());
-    dir.join(name)
-}
-
-fn write_atomic(path: &Path, prefix: &[u8], rope: &Rope) -> io::Result<(u64, u64)> {
-    let tmp = temp_path(path, "iridis-save");
-    let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
-        let r = write_rope(&mut f, prefix, rope)?;
-        f.sync_all()?;
-        drop(f);
-        if let Ok(meta) = fs::metadata(path) {
-            // Keep the original permissions (e.g. executable scripts).
-            let _ = fs::set_permissions(&tmp, meta.permissions());
-        }
-        fs::rename(&tmp, path)?;
-        Ok(r)
-    })();
-    match result {
-        Ok(r) => Ok(r),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            if path.exists() {
-                let mut f = fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .open(path)?;
-                let r = write_rope(&mut f, prefix, rope)?;
-                f.sync_all()?;
-                Ok(r)
-            } else {
-                Err(e)
-            }
-        }
-    }
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //! one document never leave the older text on disk; a read caught mid-write is never
 //! stamped "unchanged".
 
-#![allow(clippy::disallowed_macros)] // HOT-OK: tests only
+#![allow(clippy::disallowed_macros, clippy::disallowed_types)] // HOT-OK: tests only
 
 mod common;
 
@@ -99,16 +99,29 @@ fn a_save_through_a_symlink_writes_the_target() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let (mut s, id) = open_and_edit(&link, "new\n");
     s.get_mut(id).unwrap().save().unwrap();
-    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(fs::read_to_string(&real).unwrap(), "new\n");
-    assert_eq!(s.get(id).unwrap().check_disk().unwrap(), Some(DiskState::Unchanged));
+    assert_eq!(
+        s.get(id).unwrap().check_disk().unwrap(),
+        Some(DiskState::Unchanged)
+    );
     // A relative link, two hops.
     let hop = dir.path().join("hop.exs");
     std::os::unix::fs::symlink("link.exs", &hop).unwrap();
     let (mut s, id) = open_and_edit(&hop, "newer\n");
     s.get_mut(id).unwrap().save().unwrap();
     assert!(fs::symlink_metadata(&hop).unwrap().file_type().is_symlink());
-    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(fs::read_to_string(&real).unwrap(), "newer\n");
 }
 
@@ -126,7 +139,12 @@ fn a_save_as_through_a_dangling_symlink_creates_the_target() {
     let d = s.get_mut(id).unwrap();
     let done = d.save_as_job(&link).unwrap().force().run().unwrap();
     d.finish_save(done);
-    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(fs::read_to_string(&real).unwrap(), "made\n");
 }
 
@@ -148,7 +166,10 @@ fn a_hard_linked_file_keeps_every_name() {
     assert_eq!(fs::read_to_string(&b).unwrap(), "short\n");
     assert_eq!(fs::metadata(&a).unwrap().ino(), ino, "same inode");
     assert_eq!(fs::metadata(&a).unwrap().nlink(), 2);
-    assert_eq!(s.get(id).unwrap().check_disk().unwrap(), Some(DiskState::Unchanged));
+    assert_eq!(
+        s.get(id).unwrap().check_disk().unwrap(),
+        Some(DiskState::Unchanged)
+    );
     let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(left.len(), 2, "no temporary file left behind");
 }
@@ -337,7 +358,12 @@ fn concurrent_saves_of_one_document_stress() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(left.len(), 1, "temporary files left: {left:?}");
-    assert!(bad.is_empty(), "{} bad rounds: {:?}", bad.len(), &bad[..bad.len().min(5)]);
+    assert!(
+        bad.is_empty(),
+        "{} bad rounds: {:?}",
+        bad.len(),
+        &bad[..bad.len().min(5)]
+    );
 }
 
 /// VSC-06: a file rewritten in place while it is read. Every read's stamp describes the
@@ -385,4 +411,68 @@ fn a_read_caught_mid_write_is_never_stamped_unchanged() {
     }
     eprintln!("{} reads, {partial} partial", reads.len());
     assert_eq!(bad, 0, "partial reads stamped unchanged");
+}
+
+/// VSC-01, driven by a hook rather than timing: save A is held just before its rename
+/// while save B (newer) starts on another thread. B must wait for A (one save in flight per
+/// document), then write; the disk ends with B and neither reports a conflict.
+#[test]
+fn a_save_waits_for_the_one_in_flight() {
+    use ide_write::fault::{self, Fault};
+    use std::sync::mpsc;
+    let dir = common::TempDir::new();
+    let p = dir.path().join("held.ex");
+    fs::write(&p, "x\n").unwrap();
+    let mut s = DocStore::new();
+    let id = s.open(&p).unwrap();
+    let d = s.get_mut(id).unwrap();
+    d.replace(0..1, "A").unwrap();
+    let a = d.save_job().unwrap();
+    d.replace(0..d.len(), "B\n").unwrap();
+    let b = d.save_job().unwrap();
+
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let entered_tx = std::sync::Mutex::new(entered_tx);
+    let held = std::sync::atomic::AtomicBool::new(false);
+    fault::inject(
+        &p,
+        Fault::BeforeRename(std::sync::Arc::new(move || {
+            // Hold only the first write to reach the rename (A's).
+            if !held.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                entered_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+        })),
+    );
+    let ta = std::thread::spawn(move || a.run());
+    entered.recv().unwrap(); // A is inside its write
+    let (b_done_tx, b_done) = mpsc::channel();
+    let tb = std::thread::spawn(move || {
+        let r = b.run();
+        b_done_tx.send(()).unwrap();
+        r
+    });
+    // B cannot finish while A holds the document's save: it waits however long A takes.
+    assert!(
+        b_done
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err(),
+        "B finished while A was still writing"
+    );
+    assert_eq!(
+        fs::read_to_string(&p).unwrap(),
+        "x\n",
+        "nothing renamed yet"
+    );
+    release.send(()).unwrap();
+    let ra = ta.join().unwrap().unwrap();
+    let rb = tb.join().unwrap().unwrap();
+    fault::clear(&p);
+    assert_eq!(fs::read_to_string(&p).unwrap(), "B\n");
+    d.finish_save(rb);
+    d.finish_save(ra);
+    assert!(!d.is_dirty());
+    assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
 }
