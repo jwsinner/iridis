@@ -260,11 +260,25 @@ fn large_heex_templates_highlight_in_linear_time() {
             h.highlight(&file, len.saturating_sub(4096)..len, &mut out);
         }
         let per_key = t.elapsed() / 20;
+        // Under the cap the markup has attributes; over it, the sigil's string colouring.
+        let attrs = out
+            .iter()
+            .any(|s| s.kind == ide_index::HighlightKind::Attribute);
+        assert_eq!(attrs, len < ide_index::HEEX_MAX_BYTES, "{n} lines");
         eprintln!("~H {n} lines: first {first:?}, per keystroke {per_key:?}");
         times.push((n, first, per_key));
     }
+    // ≈ 40 bytes a line: 1,000 lines are under `HEEX_MAX_BYTES` and highlighted; the
+    // larger ones keep the sigil's colouring and cost no template parse.
+    let (_, f1, k1) = times[0];
+    assert!(40_000 < ide_index::HEEX_MAX_BYTES);
+    assert!(
+        k1 < budget(8),
+        "a 1,000-line template costs {k1:?} per keystroke (first highlight {f1:?})"
+    );
     let (_, f10, k10) = times[1];
     let (_, f50, k50) = times[2];
+    // What is left over the cap is the Elixir layer re-lexing the sigil (one token): linear.
     let slack = Duration::from_millis(5);
     assert!(
         f50 < f10 * 10 + slack,
