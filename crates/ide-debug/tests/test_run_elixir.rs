@@ -551,3 +551,142 @@ fn cancel_while_paused_without_detach_leaves_no_vm() {
         load()
     );
 }
+
+/// Hardening AG: the step-call test file, copied into the fixture.
+const STEP_CALL_FILE: &str = "test/shop_web/iridis_step_call_test.exs";
+const STEP_CALL_SRC: &str = include_str!("support/step_call_test.exs");
+const STEPPING_SRC: &str = include_str!("support/stepping.ex");
+const STEPPING: &str = "lib/shop/stepping.ex";
+
+/// The 1-based line of the first line of `text` containing `needle`.
+fn line_in(text: &str, needle: &str) -> u32 {
+    text.lines()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line with {needle:?}")) as u32
+        + 1
+}
+
+/// `Shop.Stepping.Counter.handle_call/3`'s first line (`total = total + n`).
+fn counter_line() -> u32 {
+    let at = line_in(STEPPING_SRC, "def handle_call({:add, n}, _from, total)");
+    at + 1
+}
+
+/// Runs the step-call test at `marker`'s test, stops the test at the call line, steps
+/// (`into`: step into, else step over with a breakpoint in the server), keeps the server
+/// paused 2.5 s (the call's timeout is 1 s), resumes it, and returns the run's outcome and
+/// whether the test stopped at its next line after the call.
+fn step_call(marker: &str, into: bool) -> (Outcome, Vec<Event>, bool, String) {
+    std::fs::write(source(STEP_CALL_FILE), STEP_CALL_SRC).unwrap();
+    let call = line_in(STEP_CALL_SRC, marker);
+    let test_at = call - 1;
+    let server = counter_line();
+    let mut bps = vec![(STEP_CALL_FILE, call)];
+    if !into {
+        bps.push((STEPPING, server));
+    }
+    let mut d = debug_run_of(request_for(STEP_CALL_FILE, test_at), &bps);
+    let p = paused_at(&mut d, call, T);
+    if into {
+        d.session.step_into(p.handle).unwrap();
+    } else {
+        d.session.step_over(p.handle).unwrap();
+    }
+    let s = paused_at(&mut d, server, W);
+    std::thread::sleep(Duration::from_millis(2500));
+    d.session.resume(s.handle).unwrap();
+    // The test's step goes on once the reply came: it stops at the line after the call.
+    let end = Instant::now() + W;
+    let mut next = false;
+    while Instant::now() < end && d.finished.is_none() {
+        let snap = d.session.snapshot();
+        if let Some(q) = snap
+            .paused
+            .iter()
+            .find(|q| !q.resuming && q.stop.paused.line == Some(call + 1))
+        {
+            next = true;
+            d.session.resume(q.handle).unwrap();
+            break;
+        }
+        d.pump(Duration::from_millis(20));
+    }
+    let (o, tests) = d.finish(T);
+    drop(lock(&d.rt).take());
+    let _ = std::fs::remove_file(source(STEP_CALL_FILE));
+    (o, tests, next, std::mem::take(&mut d.output))
+}
+
+/// Hardening AG, finding 1 (ADR 1340): the test, stopped at a `GenServer.call(…, 1000)`,
+/// steps into it; the step follows into the server, which stops there. While the server is
+/// paused (2.5 s), the stepping test is held too, so its call does not time out: once the
+/// server is resumed, the test stops at its next line and passes. Before, a stepping
+/// process was never held, and the call exited with a timeout after 1 s.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_test_stepping_into_a_genserver_call_waits_while_the_server_is_paused() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let (o, tests, next, output) = step_call("# step-into", true);
+    assert!(next, "the test stopped after the call: {output}");
+    assert_eq!(o, Outcome::Passed, "debug run: {output}");
+    assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+        if r.id.name.contains("stepped into waits") && r.state == TestState::Passed)));
+    eprintln!(
+        "hag: step into a GenServer.call (1 s timeout), server paused 2.5 s: passed; load {}",
+        load()
+    );
+}
+
+/// The same with step over: the server stops at its own breakpoint while the test's step
+/// over the call is in flight.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_test_stepping_over_a_genserver_call_waits_while_the_server_is_paused() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let (o, tests, next, output) = step_call("# step-over", false);
+    assert!(next, "the test stopped after the call: {output}");
+    assert_eq!(o, Outcome::Passed, "debug run: {output}");
+    assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+        if r.id.name.contains("stepped over waits") && r.state == TestState::Passed)));
+    eprintln!(
+        "hag: step over a GenServer.call (1 s timeout), server paused 2.5 s: passed; load {}",
+        load()
+    );
+}
+
+/// Hardening AG, finding 1's second case (ADR 1340): the sender is paused while the test
+/// waits in `assert_receive` (100 ms), and the user steps the sender over a line that takes
+/// 300 ms. The test stays held while that step runs (for up to 2 s), so it passes. Before,
+/// a step in flight released every test, and the test failed at 100 ms.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_step_in_the_sender_keeps_the_test_held() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    std::fs::write(source(STEP_CALL_FILE), STEP_CALL_SRC).unwrap();
+    let slow = line_in(STEP_CALL_SRC, "# slow line");
+    let test_at = line_in(STEP_CALL_SRC, "a step in the sender holds the test");
+    let mut d = debug_run_of(
+        request_for(STEP_CALL_FILE, test_at),
+        &[(STEP_CALL_FILE, slow)],
+    );
+    let p = paused_at(&mut d, slow, T);
+    d.session.step_over(p.handle).unwrap();
+    let q = paused_at(&mut d, slow + 1, W);
+    d.session.resume(q.handle).unwrap();
+    let (o, tests) = d.finish(T);
+    drop(lock(&d.rt).take());
+    let _ = std::fs::remove_file(source(STEP_CALL_FILE));
+    assert_eq!(o, Outcome::Passed, "debug run: {}", d.output);
+    assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+        if r.id.name.contains("a step in the sender") && r.state == TestState::Passed)));
+    eprintln!(
+        "hag: the sender stepped over a 300 ms line while the test waited (100 ms): passed; load {}",
+        load()
+    );
+}

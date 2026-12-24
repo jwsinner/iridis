@@ -18,6 +18,23 @@
 #   work_result  the last recorded result of work
 #   fault_tick / fault_none  makes the debug agent's tick raise, or not (ADR 1312's hook)
 #   kill_agent  kills the debug agent (its guard resumes everyone and frees the slot)
+#
+# Hardening AG (ADRs 1340-1344):
+#   fake_test   makes the lab look like a debug test run: ExUnit's table of test processes
+#               (`ExUnit.Server`, created if missing) gets a new process, the fake test
+#   fake_status that process's status (`suspended` while the agent holds it)
+#   fake_probe  asks the fake test to note, as soon as it runs, whether the node's debugger
+#               slot is still taken (a message, so it waits while the process is suspended)
+#   fake_probed what it noted: `taken`, `free`, or `none` yet
+#   fault_after_hold  makes the tick raise after its test-hold work (ADR 1341's hook)
+#   suspend_restorer / resume_restorer  stops or resumes `iridis_dbg_restorer` (a slow one)
+#   fake_restorer  registers a restorer that exits at its first message (one that was just
+#               leaving)
+#   restorer    whether a restorer is registered
+#   purges N    how many times the agent called `code:soft_purge/1` in the next N ms
+#   loopy_all / loopy_all_stop / loopy_all_disk  the same for Rules.Loopy, LoopyB, LoopyC
+#   idle N      starts N idle processes (they wait forever)
+#   runtime N   the VM's CPU time (ms) in the next N ms
 
 Code.put_compiler_option(:ignore_module_conflict, true)
 Code.compile_string("defmodule Rules.Mocked do\n  def who, do: :mock\nend\n")
@@ -99,6 +116,129 @@ run = fn line ->
       |> Enum.find(fn _ -> :erl_debugger.whereis() == :undefined end)
 
       %{killed: true}
+
+    ["fake_test"] ->
+      tab = :"Elixir.ExUnit.Server"
+
+      if :ets.whereis(tab) == :undefined do
+        :ets.new(tab, [:public, :named_table, read_concurrency: true])
+      end
+
+      probe = fn probe ->
+        receive do
+          :probe ->
+            slot = if :erl_debugger.whereis() == :undefined, do: :free, else: :taken
+            :persistent_term.put(:fake_probed, slot)
+            probe.(probe)
+        end
+      end
+
+      t = spawn(fn -> probe.(probe) end)
+      :ets.insert(tab, {t, self(), []})
+      :persistent_term.put(:fake_test, t)
+      %{fake_test: true}
+
+    ["fake_status"] ->
+      {:status, s} = Process.info(:persistent_term.get(:fake_test), :status)
+      %{fake_status: s}
+
+    ["fake_probe"] ->
+      :persistent_term.put(:fake_probed, :none)
+      send(:persistent_term.get(:fake_test), :probe)
+      %{probe_sent: true}
+
+    ["fake_probed"] ->
+      %{fake_probed: :persistent_term.get(:fake_probed, :none)}
+
+    ["fault_after_hold"] ->
+      :persistent_term.put({:iridis_dbg, :fault}, [:tick_after_hold])
+      %{fault: true}
+
+    ["suspend_restorer"] ->
+      %{suspended: :erlang.suspend_process(:erlang.whereis(:iridis_dbg_restorer))}
+
+    ["resume_restorer"] ->
+      %{resumed: :erlang.resume_process(:erlang.whereis(:iridis_dbg_restorer))}
+
+    ["fake_restorer"] ->
+      me = self()
+
+      spawn(fn ->
+        :erlang.register(:iridis_dbg_restorer, self())
+        send(me, :fake_restorer_up)
+
+        receive do
+          _ -> :ok
+        end
+      end)
+
+      receive do
+        :fake_restorer_up -> :ok
+      end
+
+      %{fake_restorer: true}
+
+    ["restorer"] ->
+      %{restorer: is_pid(:erlang.whereis(:iridis_dbg_restorer))}
+
+    ["purges", ms] ->
+      agent = :erlang.whereis(:iridis_dbg)
+      session = :trace.session_create(:hag_purges, self(), [])
+      :trace.function(session, {:code, :soft_purge, 1}, true, [:global])
+      :trace.process(session, agent, true, [:call])
+      Process.sleep(String.to_integer(ms))
+      :trace.session_destroy(session)
+
+      n =
+        Stream.repeatedly(fn ->
+          receive do
+            {:trace, _, :call, _} -> 1
+          after
+            0 -> nil
+          end
+        end)
+        |> Enum.take_while(& &1)
+        |> length()
+
+      %{purges: n}
+
+    ["loopy_all"] ->
+      :persistent_term.put(:loopy_all, [Rules.Loopy.start(), Rules.LoopyB.start(), Rules.LoopyC.start()])
+      %{loopy_all: true}
+
+    ["loopy_all_stop"] ->
+      for pid <- :persistent_term.get(:loopy_all) do
+        ref = Process.monitor(pid)
+        send(pid, :stop)
+
+        receive do
+          {:DOWN, ^ref, _, _, _} -> :ok
+        after
+          5000 -> raise "the loop did not stop"
+        end
+      end
+
+      %{loopy_all: false}
+
+    ["loopy_all_disk"] ->
+      disk =
+        Enum.all?([Rules.Loopy, Rules.LoopyB, Rules.LoopyC], fn m ->
+          {:ok, {_, md5}} = :beam_lib.md5(:code.which(m))
+          m.module_info(:md5) == md5
+        end)
+
+      %{loopy_all_disk: disk}
+
+    ["idle", n] ->
+      pids = for _ <- 1..String.to_integer(n), do: spawn(fn -> receive do: (:never -> :ok) end)
+      :persistent_term.put(:idle, pids)
+      %{idle: length(pids)}
+
+    ["runtime", ms] ->
+      {t0, _} = :erlang.statistics(:runtime)
+      Process.sleep(String.to_integer(ms))
+      {t1, _} = :erlang.statistics(:runtime)
+      %{runtime: t1 - t0}
 
     ["sources"] ->
       # The line of the first expression of a function's first clause, from the module's
