@@ -41,10 +41,15 @@ fn record_span(
     if s == ea && s == eb {
         return (InsertRecord::default(), start..start);
     }
-    let start = start.min(before.len());
+    // `start` is where the session began, which an edit the engine did not make (a format,
+    // a reload) can have moved in the current text while `before` is still the text the
+    // session began with: keep every offset on a character boundary of the text it indexes,
+    // so a slice never panics (the record may then be off, never the buffer).
+    let start = before.floor_char_boundary(start.min(before.len()));
     let lo = s.min(start);
     let hi_a = ea.max(start);
-    let hi_b = (eb + (hi_a - ea)).min(after.len());
+    let hi_b = after.floor_char_boundary((eb + (hi_a - ea)).min(after.len()));
+    let lo = lo.min(hi_b);
     let tb = Text::new(before);
     let ta = Text::new(after);
     // Counted in clusters, as `apply_record` steps (ADR 1191).
@@ -759,5 +764,24 @@ impl Vim {
         }
         self.pending_dot = None;
         self.end_change();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::record;
+    use ide_doc::Rope;
+
+    /// An insert session's start moved by an edit the engine did not make (a format that
+    /// grew the line above by two bytes) while its starting text stayed as it was: the start
+    /// then lies inside 漢 in that text. Recording the insert (Esc, an arrow) panicked in a
+    /// byte slice; it must not.
+    #[test]
+    fn a_start_moved_by_an_outside_edit_never_splits_a_character() {
+        let before = Rope::from_str("a=1\nx漢字\n");
+        let after = Rope::from_str("a = 1\nx漢字\n");
+        let _ = record(&before, &after, 7);
+        let after = Rope::from_str("a = 1\nxy漢字\n");
+        let _ = record(&before, &after, 7);
     }
 }
