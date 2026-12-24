@@ -2153,6 +2153,28 @@ Report any step that fails, with a screenshot.
    "Expert: waiting for another window" until the first's engine has started, then
    "Expert: ready"; Go to Definition works in both.
 
+## Leaving a folder while work runs (hardening X)
+
+Batch X made Open Folder, Quit and the window's close button ask before they end running
+work, in one question with unsaved files (ADRs 1250–1252). Linux runs these in the
+`leave-asks-first` and `rename-during-read` journeys; the close button needs Windows.
+Report any step that fails, with a screenshot.
+
+1. **The close button.** In a terminal tab run `ping -n 600 127.0.0.1`, then click the
+   window's ×. A dialog "Close Iridis?" says "Closing Iridis ends 1 terminal." Cancel:
+   Iridis stays and the ping goes on. Close: Iridis quits, and Task Manager shows no
+   `PING.EXE`.
+2. **Quit with unsaved text.** Type in a file without saving, start the ping again, then
+   Ctrl+Q. One dialog "Quit Iridis?" names "You have 1 unsaved file." and "Quitting ends 1
+   terminal."; no system dialog follows it. Save All saves the file and quits. With only
+   unsaved text, Ctrl+Q shows the system dialog as before.
+3. **Open Folder.** With the ping running, Ctrl+O and pick another folder: "Open Another
+   Folder?" says "Opening another folder ends 1 terminal." Cancel keeps the folder; Open
+   opens the other one and ends the ping.
+4. **A background job.** In PowerShell run `Start-Process -NoNewWindow ping -ArgumentList
+   '-n','600','127.0.0.1'` (the prompt comes back), then Ctrl+Q: the question still names
+   the terminal.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

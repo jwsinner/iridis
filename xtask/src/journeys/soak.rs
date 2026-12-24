@@ -607,13 +607,21 @@ fn soak(
         }
     }
     for ide in &mut ides {
-        let quit = ide.app.quit(MIN).map_err(|e| e.to_string()).and_then(|st| {
-            if st.success() {
-                Ok(())
-            } else {
-                Err(format!("exit {st}"))
-            }
-        });
+        // Work still running at the end is ended by the quit (ADR 1250 asks first).
+        let quit = ide
+            .app
+            .quit_answering(MIN)
+            .map_err(|e| e.to_string())
+            .and_then(|(st, q)| {
+                if let Some(q) = q {
+                    println!("  {}: quit asked {q:?}; answered Quit", ide.name);
+                }
+                if st.success() {
+                    Ok(())
+                } else {
+                    Err(format!("exit {st}"))
+                }
+            });
         if let Err(e) = quit {
             errors.push(format!("{} quit: {e}", ide.name));
         }

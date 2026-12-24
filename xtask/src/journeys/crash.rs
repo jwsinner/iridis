@@ -1372,8 +1372,8 @@ fn free_port() -> u16 {
 /// Phoenix with its watchers, then the IDE killed with SIGKILL, then (second start) quit:
 /// - after the kill, no process the IDE started outlives it (`mix phx.server`'s BEAM, the
 ///   watchers that ignore SIGTERM and EOF, the ports), and the HTTP port is free again;
-/// - the quit finishes in bounded time with the same stubborn watchers running, and leaves
-///   nothing behind either.
+/// - the quit (asked first while the app runs, ADR 1250, and answered Quit) finishes in
+///   bounded time with the same stubborn watchers running, and leaves nothing behind either.
 fn phoenix_orphans(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
     let project = copy_fixture(env, "phoenix-orphans", "phoenix")?;
     super::alpha::mix_offline(&project, &["deps.get"])?;
@@ -1485,8 +1485,20 @@ fn phoenix_orphans(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<Strin
     let r = (|| -> Res<()> {
         serve(&mut b)?;
         let n = b.seen.iter().filter(|p| !procs::is_epmd(&p.args)).count();
+        // The app runs: Quit asks first (ADR 1250), and Quit is the answer.
+        b.step("quit (Ctrl/Cmd+Q) while the app runs");
+        b.key("secondary-q")?;
+        let st = b.wait_state("the quit question", MIN, |st| {
+            st["shown"]["quit_answer"] == "" && st["dialog"] == Value::Bool(true)
+        })?;
+        let q = st["shown"]["quit_question"].as_str().unwrap_or_default();
+        if !q.starts_with("Quitting ") || !q.contains("stops the running app") {
+            return Err(format!("the quit question: {q:?}"));
+        }
+        b.wait_find("id:quit-confirm", MIN)?;
         let t0 = std::time::Instant::now();
-        let st = b.quit(MIN)?;
+        b.click_to_exit("quit-confirm");
+        let st = b.wait_exit(MIN)?;
         let took = t0.elapsed();
         notes.push(format!(
             "quit with {n} owned process(es) took {:.1} s ({st})",

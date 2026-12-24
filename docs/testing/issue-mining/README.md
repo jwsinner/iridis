@@ -36,6 +36,9 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | P: the soak runs the whole IDE | ZED-15 (the gaps ADR 1158 listed) | Merged (ADRs 1170–1173); verdicts below; Mac and Windows checks in the demo READMEs |
 | LX-01: the Linux package (packaging, not issue-mined) | No catalogued class: none of the three catalogues has an install or packaging class. The checks it adds are the binary checks and container install tests of ADRs 1211 and 1213 | Done on Linux (ADRs 1210–1213); the macOS build's new privacy warning is a founder check in README-macos.md |
 | U: review of batch R (the Vim insert record, CRLF repeats, HEEx comments, macros) | VIM-07, VIM-08, VIM-05, ZED-10, VIM-22, VIM-04, VIM-02, ZED-06 reopened by the review after the hotfix 49924b6 (7 findings), and 4 more found by the honest simulator | Merged (ADRs 1220–1229); verdicts below; Mac and Windows checks in the demo READMEs |
+| W: review of batches P and S (disk rereads, crash dumps, settings writes, hidden git) | No catalogued class: five review findings, W-1 to W-5 | Merged (ADRs 1240–1243); verdicts below |
+| V: findings of batch P's soak and the lead's checks (Refresh Project, focus, Expert cache) | ELS-10 (shared cache) and two unclassed findings | Merged (ADRs 1230–1232); verdicts below; Mac and Windows checks in the demo READMEs |
+| X: the other ways of leaving a folder, and two findings of the review of W and V | No catalogued class (data loss on leaving a folder) | Merged (ADRs 1250–1252); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -245,6 +248,20 @@ order (ADR 1220), found 4 more. Each was confirmed by a test that failed on main
 | VIM-02 (macros) | Exposed (a long macro froze the window; Esc could not reach it), fixed (ADR 1228) | journey `vim-mode` long-macro step (main: no reply to `type b` within 90 s during `20000@b`) |
 | ZED-06 (HEEx comments) | Exposed (two comments around markup unwrapped as one), fixed (ADR 1224) | `ide-index` `editing::tests::two_comments_around_markup_are_not_one_comment` (main: `a --%> <p>x</p> <%!-- b`) |
 | Standing defence | The fuzz test also types Backspace before the start then `.`, `o` then `.`, `3o`, Replace-mode Enter and Backspace, and IDE edits between keys (ADR 1220) | `hr::random_keys_over_hard_texts_never_panic_or_split_a_cluster` |
+
+### Batch X verdicts
+The other ways of leaving a folder (ADR 1230's "Not done") and two findings of the review
+of batches V and W. Each was Exposed; each test failed on main's code (swapped back where
+the test needs this branch's hooks: the `open-folder` driver command) and passes now.
+
+| Finding | Verdict after batch X | Test (how it failed on main) |
+|---|---|---|
+| The window's × ends a running terminal command, the app, tests, the debugger or a fetch without asking (data loss) | Exposed, fixed (ADR 1250) | journey `leave-asks-first` run 1 (main: "the quit question: the app exited (exit status: 0) while waiting"; the `sleep 600` ended) |
+| Open Folder (and the outline's project links, New Project's folder) ends the same work without asking | Exposed, fixed (ADR 1250) | journey `leave-asks-first` run 1, Open Folder alone (main: "Open Folder asks first: not reached within 60 s", the other folder open at once) |
+| Quit with work running asks only about unsaved files; two questions would be needed | Exposed, fixed: one question names both (ADR 1250) | journey `leave-asks-first` runs 2 and 3 (main: "the quit question: not reached within 60 s", only GPUI's unsaved-files prompt); `workspace_leave::tests`, `workspace_refresh::tests::every_way_of_leaving_names_itself` |
+| Open Recent | Immune: Iridis has no recent-folders command | the command list (`actions.rs`) and the macOS menu (`macos.rs`) have no recent-folders command; the only "recent" is Git Log's alias |
+| A background job, `exec cmd` or a shell without job control reads as idle (review finding 1) | Exposed, fixed (ADR 1251) | `ide-proc/tests/unix.rs::pty_counts_background_exec_and_no_job_control_commands` (main: "not counted as running a command: [\"background job\", \"exec\", \"no job control\"]") |
+| A rename reported while a tab's read is in flight is dropped; the tab says deleted and a save recreates the old name (review finding 2) | Exposed, fixed (ADR 1252) | journey `rename-during-read` (main: "the tab follows the rename: not reached within 60 s", the tab on `account.ex`, deleted on disk) |
 
 ### Batch M verdicts
 | Class | Verdict after batch M | Test |

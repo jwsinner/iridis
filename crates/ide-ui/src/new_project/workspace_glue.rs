@@ -2,7 +2,8 @@
 //! "New Project…" and the welcome screen open the wizard in the editor area (in place of
 //! the welcome screen when no folder is open). The workspace owns the view, so closing it
 //! or opening another view over it never stops a run. After Create it trusts the new
-//! folder (the user's explicit action created it), opens it, and runs `mix deps.get`
+//! folder (the user's explicit action created it), opens it (asking first while the open
+//! folder's work runs, ADR 1250), and runs `mix deps.get`
 //! through the job queue once the project's toolchain is resolved.
 
 use std::path::PathBuf;
@@ -91,14 +92,27 @@ impl Workspace {
                                 log::warn!("new_project: trusting {} failed: {e}", root.display())
                             }
                         }
-                        if fetch {
-                            this.new_project_ui.fetch_for = Some(root.clone());
-                        }
-                        this.open_folder(root, window, cx);
-                        // The Learn project's README and first exercise (N-01).
-                        for f in open {
-                            this.open_file(f, None, window, cx);
-                        }
+                        // Opening it ends the open folder's work: asked first while some
+                        // of it runs (ADR 1250). Cancel leaves the new project on disk.
+                        let at = root.clone();
+                        let then: super::refresh_flow::Then =
+                            std::rc::Rc::new(move |this, window, cx| {
+                                if fetch {
+                                    this.new_project_ui.fetch_for = Some(at.clone());
+                                }
+                                // The Learn project's README and first exercise (N-01).
+                                for f in &open {
+                                    this.open_file(f.clone(), None, window, cx);
+                                }
+                            });
+                        let name = root
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let cancelled = SharedString::from(format!(
+                            "{name} was created and not opened: open it with Open Folder"
+                        ));
+                        this.open_folder_asking(root, Some(then), Some(cancelled), window, cx);
                     })
                     .ok();
                 })

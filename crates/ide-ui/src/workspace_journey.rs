@@ -112,6 +112,13 @@ impl Workspace {
                 self.close_aux(window, cx);
                 Ok(())
             }
+            // Open Folder's answer from the system's folder picker, which the driver cannot
+            // reach: what the picker's choice does (ADR 1250).
+            (Some("open-folder"), Some(path)) => {
+                let path = crate::paths::canonical(std::path::Path::new(path));
+                self.open_folder_asking(path, None, None, window, cx);
+                Ok(())
+            }
             _ => Err("unknown driver command".into()),
         }
     }

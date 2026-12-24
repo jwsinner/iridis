@@ -547,6 +547,45 @@ fn pty_says_when_its_shell_runs_a_command() {
     bare.stop(StopOptions::default()).unwrap();
 }
 
+/// The ways a shell runs a command with its prompt in the foreground (ADR 1251): a
+/// background job, a command `exec`ed in place of the shell, and a command of a shell with
+/// job control off. Each counts as running one; before, all three read as idle and leaving
+/// the folder ended them without asking.
+#[test]
+fn pty_counts_background_exec_and_no_job_control_commands() {
+    let sup = Supervisor::new();
+    let mut missed = Vec::new();
+    for (case, line) in [
+        ("background job", "sleep 100 &\n"),
+        ("exec", "exec sleep 100\n"),
+        ("no job control", "set +m; sleep 100\n"),
+    ] {
+        let spec = CommandSpec::new("/bin/sh").arg("-i").env("PS1", "$ ");
+        let mut pty = sup.spawn_pty(&spec, PtySize::default()).unwrap();
+        let mut out = Collector::new(pty.take_reader().unwrap());
+        let mut w = pty.writer().unwrap();
+        w.write_all(b"echo shell-up\n").unwrap();
+        out.wait_for("shell-up", LONG);
+        assert!(
+            eventually(LONG, || !pty.runs_a_command().unwrap()),
+            "{case}: the idle shell"
+        );
+        w.write_all(line.as_bytes()).unwrap();
+        if !eventually(Duration::from_secs(3), || pty.runs_a_command().unwrap()) {
+            missed.push(case);
+        }
+        let t0 = std::time::Instant::now();
+        let busy = pty.runs_a_command().unwrap();
+        println!("{case}: busy {busy} in {:?}", t0.elapsed());
+        pty.stop(StopOptions::with_grace(Duration::from_secs(2)))
+            .unwrap();
+    }
+    assert!(
+        missed.is_empty(),
+        "not counted as running a command: {missed:?}"
+    );
+}
+
 /// Child half of `pty_ctrl_c_works_when_ide_ignores_sigint`: runs with SIGINT ignored, as
 /// an IDE started by `nohup` or `cmd &` from a script does, and checks that Ctrl+C still
 /// ends `sleep` in a PTY shell and a bare PTY `sleep`. Does nothing unless started by that

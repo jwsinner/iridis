@@ -5,6 +5,7 @@ mod pty;
 mod reaper;
 
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use std::time::Duration;
@@ -647,9 +648,31 @@ pub(crate) fn pty_resize(master: &PtyMaster, _tree: &Tree, size: PtySize) -> io:
 pub(crate) fn pty_close(_master: &mut PtyMaster, _tree: &mut Tree) {}
 
 /// See [`crate::PtyProcess::runs_a_command`].
-pub(crate) fn pty_runs_a_command(master: &PtyMaster, _tree: &Tree, root: u32) -> io::Result<bool> {
+pub(crate) fn pty_runs_a_command(
+    master: &PtyMaster,
+    tree: &Tree,
+    root: u32,
+    program: &std::ffi::OsStr,
+) -> io::Result<bool> {
     let group = master.foreground_group()?;
-    Ok(group != 0 && group != root)
+    if group != 0 && group != root {
+        return Ok(true);
+    }
+    // A background job, a command of a shell without job control (both in the tree, the
+    // prompt in the foreground) or an `exec`ed program (ADR 1251).
+    Ok(tree.members()?.iter().any(|m| {
+        if m.pid == root {
+            !same_program(m.name.as_bytes(), program.as_bytes())
+        } else {
+            !m.never_owned
+        }
+    }))
+}
+
+/// Whether a process named `name` (Linux `comm`, cut at 15 bytes; macOS `pbi_name`, cut
+/// at 32) runs the program whose file name is `program`.
+fn same_program(name: &[u8], program: &[u8]) -> bool {
+    name == program || (name.len() >= 15 && program.starts_with(name))
 }
 
 /// `RLIMIT_NOFILE`'s soft limit up to `want` (or the hard limit). See
@@ -681,4 +704,17 @@ pub(crate) fn raise_open_file_limit(want: u64) -> Option<(u64, u64)> {
         before
     };
     Some((before, after))
+}
+
+#[cfg(test)]
+mod program_name_tests {
+    use super::same_program;
+
+    #[test]
+    fn a_cut_process_name_still_names_its_program() {
+        assert!(same_program(b"bash", b"bash"));
+        assert!(!same_program(b"sleep", b"bash"));
+        assert!(same_program(b"a-very-long-she", b"a-very-long-shell-name"));
+        assert!(!same_program(b"short", b"shorter"));
+    }
 }

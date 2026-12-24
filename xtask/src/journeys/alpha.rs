@@ -67,6 +67,8 @@ pub const NAMES: &[&str] = &[
     "save-then-quit",
     "reload-keeps-undo",
     "crlf-line-endings",
+    "leave-asks-first",
+    "rename-during-read",
 ];
 
 /// Runs journey `name` (one of [`NAMES`]).
@@ -90,6 +92,8 @@ pub fn run_one(
         "save-then-quit" => save_then_quit(env, steps, notes),
         "reload-keeps-undo" => super::text_model::reload_keeps_undo(env, steps, notes),
         "crlf-line-endings" => super::text_model::crlf_line_endings(env, steps, notes),
+        "leave-asks-first" => super::leaving::leave_asks_first(env, steps, notes),
+        "rename-during-read" => super::leaving::rename_during_read(env, steps, notes),
         _ => Err(format!("no journey {name}")),
     }
 }

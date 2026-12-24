@@ -26,6 +26,7 @@ pub mod app;
 pub mod crash;
 pub mod flows;
 pub mod hexrepo;
+pub mod leaving;
 pub mod procs;
 pub mod redact;
 pub mod resources;
@@ -34,6 +35,8 @@ pub mod soak;
 pub mod soak_areas;
 pub mod text_model;
 pub mod trash;
+#[cfg(unix)]
+pub mod x11;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

@@ -76,9 +76,12 @@ anything else goes to the trash. Find in Files says how many files it skipped (b
 UTF-16, too large, unreadable). Removed dependencies leave Go to Symbol and completion, even
 before `mix deps.clean --unused`.
 
-Refresh Project asks first when it would cut something short: a terminal running a
-command, the app or IEx, a test run, the debugger or a dependency fetch. The question names
-what ends, and Cancel keeps it all; with nothing running it refreshes at once. When two
+Refresh Project, opening another folder, quitting and closing the window ask first when
+they would cut something short: a terminal running a command (in the foreground, in the
+background, or `exec`ed in place of the shell), the app or IEx, a test run, the debugger or
+a dependency fetch. The question names what ends, and Cancel keeps it all; when you quit
+with unsaved files too, it is one question for both. With nothing running nothing is asked.
+A file renamed while Iridis is rereading it is followed to its new name. When two
 windows start Expert together, the second waits for the first's engine build ("Expert:
 waiting for another window") instead of breaking it. If Expert's engine does fail to start,
 the status bar says "Expert: engine failed. Restart?" rather than "ready", and a click

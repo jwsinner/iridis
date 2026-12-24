@@ -1710,6 +1710,28 @@ Report any step that fails, with a screenshot.
    "Expert: ready"; Go to Definition works in both. `~/Library/Caches/expert` holds an
    `iridis-engine.lock` file.
 
+## Leaving a folder while work runs (hardening X)
+
+Batch X made Open Folder, Quit and the window's close button ask before they end running
+work, in one question with unsaved files (ADRs 1250–1252). Linux runs these in the
+`leave-asks-first` and `rename-during-read` journeys; the close button and the menu need a
+Mac. Report any step that fails, with a screenshot.
+
+1. **The close button.** In a terminal tab run `sleep 600`, then click the window's red
+   close button. A dialog "Close Iridis?" says "Closing Iridis ends 1 terminal." Cancel:
+   Iridis stays and `sleep` still runs. Close: Iridis quits, and `ps aux | grep "sleep 600"`
+   finds nothing.
+2. **Quit from the menu with unsaved text.** Type in a file without saving, run `sleep 600`
+   in a terminal, then Iridis → Quit Iridis (⌘Q). One dialog "Quit Iridis?" names "You have
+   1 unsaved file." and "Quitting ends 1 terminal."; no system sheet follows it. Save All
+   saves the file and quits. With only unsaved text (nothing running), ⌘Q shows the system
+   sheet as before.
+3. **Open Folder.** With `sleep 600` running, ⌘O and pick another folder: "Open Another
+   Folder?" says "Opening another folder ends 1 terminal." Cancel keeps the folder; Open
+   opens the other one and ends `sleep`. With only an idle shell, ⌘O opens at once.
+4. **A background job and `exec`.** In a terminal run `sleep 600 &` (the prompt comes back),
+   then ⌘Q: the question still names the terminal. The same after `exec sleep 600`.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

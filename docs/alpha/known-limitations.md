@@ -202,7 +202,9 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
 - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
-- Refresh Project still ends the terminals (it asks first when one is running a command): their shells are not kept across the reopen. Open Folder, Open Recent and closing the window do not ask while a terminal or the app runs.
+- Refresh Project and opening another folder still end the terminals (they ask first when one is running a command): their shells are not kept.
+- A shell whose prompt keeps a helper running (a zsh theme's `gitstatusd`) or that a wrapper `exec`s under another name counts as running a command, so leaving asks once more than needed.
+- A system shutdown or logout quits without asking about unsaved files or running work.
 - An Expert started by another editor on the same cache folder does not take Iridis's engine lock, so the two can still race; Iridis then shows "Expert: engine failed. Restart?" instead of "ready".
 
 ### Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]

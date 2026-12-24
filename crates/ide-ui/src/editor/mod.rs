@@ -236,6 +236,9 @@ struct DiskRead {
     since: Option<Instant>,
     /// A disk check was asked for while one was in flight.
     again: bool,
+    /// A rename of the file reported while a read was in flight, or carried by a check
+    /// whose result was dropped or put off by a save: the next check follows it (ADR 1252).
+    moved: Option<PathBuf>,
 }
 
 /// A read in flight longer than this no longer holds the next check back (a hung network
@@ -2333,6 +2336,15 @@ impl Editors {
                 busy.push(t.doc);
             }
         }
+        // Their recheck when the save ends follows a rename in this batch (ADR 1252).
+        for t in self.tabs.iter_mut().filter(|t| busy.contains(&t.doc)) {
+            if let Some(to) = batch.changes.iter().find_map(|c| match c {
+                FsChange::Renamed { from, to } if *from == t.path => Some(to.clone()),
+                _ => None,
+            }) {
+                t.disk_read.moved = Some(to);
+            }
+        }
         self.recheck.extend(busy.iter().copied());
         let checks = self.checks_for(
             |t| batch.touches(&t.path) && !busy.contains(&t.doc),
@@ -2347,12 +2359,14 @@ impl Editors {
             .filter(|t| want(t))
             .filter_map(|t| {
                 let stamp = self.store.get(t.doc)?.disk_stamp()?;
-                let moved = batch.and_then(|b| {
-                    b.changes.iter().find_map(|c| match c {
-                        FsChange::Renamed { from, to } if *from == t.path => Some(to.clone()),
-                        _ => None,
+                let moved = batch
+                    .and_then(|b| {
+                        b.changes.iter().find_map(|c| match c {
+                            FsChange::Renamed { from, to } if *from == t.path => Some(to.clone()),
+                            _ => None,
+                        })
                     })
-                });
+                    .or_else(|| t.disk_read.moved.clone());
                 let d = self.store.get(t.doc)?;
                 Some(DiskCheck {
                     doc: t.doc,
@@ -2378,6 +2392,14 @@ impl Editors {
                 let tab = self.tabs.iter_mut().find(|t| t.doc == c.doc)?;
                 if tab.disk_read.busy(now) {
                     tab.disk_read.again = true;
+                    if let Some(to) = c.moved {
+                        log::info!(
+                            "{} was renamed to {} during a read: followed once it lands",
+                            tab.path.display(),
+                            to.display()
+                        );
+                        tab.disk_read.moved = Some(to);
+                    }
                     return None;
                 }
                 c.nth = tab.disk_read.start(now);
@@ -2430,6 +2452,13 @@ impl Editors {
     ) {
         let doc = c.doc;
         if !self.disk_read_landed(doc, c.nth) {
+            // Dropped for a newer read; a rename it carried is not (ADR 1252).
+            if let Some(to) = c.moved
+                && let Some(tab) = self.tabs.iter_mut().find(|t| t.doc == doc)
+            {
+                tab.disk_read.moved = Some(to);
+                tab.disk_read.again = true;
+            }
             return;
         }
         self.apply_disk_state_now(c, state, file, window, cx);
@@ -2491,10 +2520,19 @@ impl Editors {
             return;
         };
         if self.is_saving(c.doc) {
+            // Checked again when the save ends, following a rename this check carried.
+            if c.moved.is_some() {
+                self.tabs[ix].disk_read.moved = c.moved;
+            }
             self.recheck.push(c.doc);
             return;
         }
         let Ok(state) = state else { return }; // unreadable now: the next batch retries
+        // The rename this check carried (`checks_for`) is dealt with now; one reported
+        // since it started is kept for the next check.
+        if c.moved.is_some() && self.tabs[ix].disk_read.moved == c.moved {
+            self.tabs[ix].disk_read.moved = None;
+        }
         let title = self.tabs[ix].title.clone();
         match state {
             // Back as it was after being gone (a volume mounted again, a checkout undone;
