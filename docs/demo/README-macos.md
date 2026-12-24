@@ -1804,6 +1804,32 @@ Folder).
    a clean file open, in Terminal `mv a.ex b.ex; sleep 2; mv b.ex c.ex` in its folder. The
    tab ends on `c.ex`; ⌘S saves `c.ex` and creates no `b.ex`.
 
+## When the system ends Iridis (hardening AC)
+
+Batch AC (ADRs 1300–1301) keeps the work when something other than you ends Iridis, and
+brings a Dock quit's question forward. Linux runs the signal and display cases in
+`cargo xtask crash` (`sigterm-mid-edit`, `sighup-mid-edit`, `display-gone-mid-edit`); the
+Mac parts are built for it unseen (`check-macos`). Report any step that fails, with a
+screenshot and Iridis's log (Help → Open Log Folder).
+
+1. **A Dock quit while Iridis is hidden.** Type in a file without saving, press ⌘H. Dock →
+   right-click Iridis → Quit: Iridis comes back and shows "Quit Iridis?" in front. Cancel.
+2. **Minimized, then behind another app.** Minimize the window (⌘M), Dock → Quit: the
+   window comes back from the Dock and asks. Cancel. Click another app's window so it
+   covers Iridis, Dock → Quit: Iridis comes to the front and asks. Cancel.
+3. **`kill` from Terminal.** With unsaved text typed a moment before, `sleep 600` in an
+   Iridis terminal and the app running (Run), in Terminal.app run
+   `kill $(pgrep -x iridis)` (or the name of the binary in the app bundle). Iridis closes
+   within a second or two without asking; `pgrep -fl "sleep 600"` and `pgrep -fl beam`
+   show nothing of Iridis's. Start Iridis: the unsaved text is offered, the last keystrokes
+   included.
+4. **Ctrl+C in the Terminal that started it.** Start Iridis from Terminal
+   (`/Applications/Iridis.app/Contents/MacOS/<binary>`), type without saving, press Ctrl+C
+   in that Terminal: Iridis closes; the text is offered at the next start. Ctrl+C twice in a
+   row closes it at once.
+5. **An ordinary quit is unchanged.** ⌘Q with nothing running quits at once; with
+   `sleep 600` it asks, as before.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

@@ -44,6 +44,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | Y: review of batches W and V (the Expert engine lock, engine failed, settings writes, focus on an undrawn view, `/proc` reads) | No catalogued class: five review findings and the lead's `new-project` failure | Merged (ADRs 1260–1264); verdicts below; Mac and Windows checks in the demo READMEs |
 | Z: review of batch U (Replace mode and clusters, own/skipped edit order, IME commit placement, input during sliced runs, Replace composition) | VIM-11, VIM-04, VIM-02 reopened by the review (5 findings), and one more its tests found | Merged (ADRs 1270–1274); verdicts below; Mac and Windows checks in the demo READMEs |
 | AA: review of batches X and Y (a quit from outside Iridis on macOS, a rename renamed again during a read, a retaken engine lock after a second failure, the CPU signal with short-lived workers, stacked leave questions, wrapped shells) | No catalogued class: six review findings | Merged (ADRs 1280–1284); verdicts below; Mac and Windows checks in the demo READMEs |
+| AC: the system ends Iridis (logout, shutdown, `SIGTERM`, `SIGHUP`, the display gone, Windows' end of a session), and two review findings of batch AA (a Dock quit's question unseen, an OS quit left unanswered) | No catalogued class: ADR 1280's "not done" and two review findings | Done on the branch (ADRs 1300–1301); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -294,6 +295,22 @@ the test needs this branch's hooks: the `open-folder` driver command) and passes
 | Open Recent | Immune: Iridis has no recent-folders command | the command list (`actions.rs`) and the macOS menu (`macos.rs`) have no recent-folders command; the only "recent" is Git Log's alias |
 | A background job, `exec cmd` or a shell without job control reads as idle (review finding 1) | Exposed, fixed (ADR 1251) | `ide-proc/tests/unix.rs::pty_counts_background_exec_and_no_job_control_commands` (main: "not counted as running a command: [\"background job\", \"exec\", \"no job control\"]") |
 | A rename reported while a tab's read is in flight is dropped; the tab says deleted and a save recreates the old name (review finding 2) | Exposed, fixed (ADR 1252) | journey `rename-during-read` (main: "the tab follows the rename: not reached within 60 s", the tab on `account.ex`, deleted on disk) |
+
+### Batch AC verdicts (the system ends Iridis; review of batch AA)
+"Main" is main's code (709f94b) with only this branch's new crash cases.
+
+| Class | Verdict after batch AC | Test (how it failed on main) |
+|---|---|---|
+| `SIGTERM` (logout, `kill`, `docker stop`): text typed in the last second or two | Exposed, fixed (ADR 1300) | crash case `sigterm-mid-edit` (main: "the restored text lacks `# hac typed just before the SIGTERM`"; the app ended by signal 15) |
+| `SIGTERM`: a settings change waiting for `settings.lock` | Exposed, fixed (ADR 1300) | `sigterm-mid-edit` (main: "settings.txt lost the zoom step (ui.font_size None, was 13)") |
+| `SIGTERM`: owned processes (BEAMs, PTYs, Expert) left running | Covered by the crash reaper (ADR 0211); with the fix the quit hooks stop them | `sigterm-mid-edit` (main and now: "every owned process gone" within 2 ms of the exit, 21 processes) |
+| `SIGTERM`: a half-written file | Immune (every writer uses a temporary name) | `sigterm-mid-edit` checks the project byte for byte and the data folder for temporary files (main and now: none) |
+| `SIGHUP` (the terminal that started Iridis closed) and `SIGINT` | Exposed, fixed (ADR 1300); a signal ignored at start (`nohup`) stays ignored | crash case `sighup-mid-edit` (main: "the next start offered no unsaved text"); `system_end::unix::tests::a_signal_ignored_at_start_stays_ignored` |
+| The display going away under Iridis (an X11 logout) | Exposed, fixed (ADR 1300): a quit GPUI starts by itself is a system end | crash case `display-gone-mid-edit` (main: "the next start offered no unsaved text") |
+| Windows sign-out, restart, shutdown (`WM_ENDSESSION`) | Exposed by reading (gpui-fast-windows 0.1.23 runs its quit hooks, nothing kept the text), fixed (ADR 1300) by the same unmarked-quit path; asking first is not done | `system_end::tests` (Linux); xwin clippy; founder steps "When the system ends Iridis (hardening AC)" in `docs/demo/README-windows.md` |
+| macOS `SIGTERM` | Fixed with Linux (ADR 1300) | `check-macos`; founder steps in `docs/demo/README-macos.md` |
+| AA review A: a Dock quit or logout asks in a window nobody sees (hidden, minimized, behind) | Exposed by reading (nothing activates the app or window), fixed (ADR 1301) | `check-macos`; founder steps 1–2 in "When the system ends Iridis (hardening AC)", `README-macos.md` |
+| AA review B: a quit question closed in code leaves the OS quit unanswered | Exposed by reading (gpui-component's `close_dialog` skips `on_close`; latent), fixed (ADR 1301) | `workspace_leave::tests::a_question_closed_unseen_is_settled_once` |
 
 ### Batch AA verdicts (review of batches X and Y)
 Each finding was verified first. "Main" is main's code (7104cd3) with only this branch's
