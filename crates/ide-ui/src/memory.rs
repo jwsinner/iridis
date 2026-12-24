@@ -5,8 +5,11 @@
 //! background threads and frees the previous folder's, so each Refresh Project or folder
 //! switch left ~16 MiB of free but resident pages (F-03a's soak: 523 MiB/h of RSS; the live
 //! heap stayed flat, and with one arena RSS plateaued). `malloc_trim(0)` gives every arena's
-//! free pages back (`MADV_DONTNEED`). It runs [`DELAY`] after a folder's first index and
-//! after each test run, on a background thread (3–6 ms), at most once per delay.
+//! free pages back (`MADV_DONTNEED`). It runs on a background thread (3–6 ms) once
+//! [`DELAY`] has passed with no new trigger (at most [`MAX_WAIT`] after the first): after a
+//! folder's first index, after each test run, and after tabs close or files reload from
+//! disk. Batch P's soak (ADR 1172) found ~130 MiB of free pages kept between test runs after
+//! 30 files were opened and closed, a branch switch and bulk reloads.
 //! The call is glibc-specific. macOS's and Windows' allocators release free pages by
 //! their own policies (not measured by F-03a): a no-op there.
 //!
@@ -17,8 +20,8 @@
 //! 37–97 MiB/h over a 2-hour soak while the live heap stayed flat, and `malloc_trim` only
 //! returns whole free pages.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use gpui_kit::App;
 
@@ -28,8 +31,17 @@ use gpui_kit::App;
 /// the delay covers a larger project, and folds a burst of triggers into one call.
 pub const DELAY: Duration = Duration::from_secs(15);
 
-/// A release is scheduled.
-static SCHEDULED: AtomicBool = AtomicBool::new(false);
+/// The longest a release waits after its first trigger, however many follow: tabs closed
+/// one after another every few seconds must not put it off for ever.
+pub const MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// The scheduled release's first and last triggers (`None`: none scheduled).
+static SCHEDULED: Mutex<Option<(Instant, Instant)>> = Mutex::new(None);
+
+/// When a release whose triggers came at `first` and `last` is due.
+fn due(first: Instant, last: Instant) -> Instant {
+    (last + DELAY).min(first + MAX_WAIT)
+}
 
 /// glibc arenas Iridis allocates from: the main arena and one more, shared by every
 /// thread (ADR 1061). Per-thread caches (tcache) serve most small blocks without the
@@ -70,18 +82,40 @@ fn user_set_arenas(malloc_arena_max: bool, tunables: Option<&str>) -> bool {
         })
 }
 
-/// Gives the free pages back [`DELAY`] from now, on a background thread; a call while one
-/// is scheduled is folded into it. Nothing to do off glibc.
+/// Gives the free pages back once [`DELAY`] has passed with no other call (at most
+/// [`MAX_WAIT`] after the first), on a background thread; calls while one is scheduled are
+/// folded into it. Nothing to do off glibc.
 pub fn release_soon(cx: &App) {
-    if !cfg!(all(target_os = "linux", target_env = "gnu")) || SCHEDULED.swap(true, Ordering::AcqRel)
-    {
+    if !cfg!(all(target_os = "linux", target_env = "gnu")) {
         return;
+    }
+    let now = Instant::now();
+    {
+        let mut s = SCHEDULED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, last)) = s.as_mut() {
+            *last = now;
+            return;
+        }
+        *s = Some((now, now));
     }
     let ex = cx.background_executor().clone();
     cx.background_executor()
         .spawn(async move {
-            ex.timer(DELAY).await;
-            SCHEDULED.store(false, Ordering::Release);
+            loop {
+                let wait = {
+                    let mut s = SCHEDULED.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some((first, last)) = *s else { return };
+                    let wait = due(first, last).saturating_duration_since(Instant::now());
+                    if wait.is_zero() {
+                        *s = None;
+                    }
+                    wait
+                };
+                if wait.is_zero() {
+                    break;
+                }
+                ex.timer(wait).await;
+            }
             release_free();
         })
         .detach();
@@ -107,7 +141,22 @@ mod tests {
     // The built-in `#[test]`, not the glob-imported `gpui_kit::test`.
     use core::prelude::v1::test;
 
-    use super::user_set_arenas;
+    use std::time::{Duration, Instant};
+
+    use super::{DELAY, MAX_WAIT, due, user_set_arenas};
+
+    #[test]
+    fn a_release_waits_for_quiet_but_not_for_ever() {
+        let t0 = Instant::now();
+        // One trigger: due DELAY later.
+        assert_eq!(due(t0, t0), t0 + DELAY);
+        // Another 10 s on: due DELAY after that one (tabs closed one by one fold in).
+        let t1 = t0 + Duration::from_secs(10);
+        assert_eq!(due(t0, t1), t1 + DELAY);
+        // Triggers every few seconds put it off no further than MAX_WAIT.
+        let t2 = t0 + Duration::from_secs(58);
+        assert_eq!(due(t0, t2), t0 + MAX_WAIT);
+    }
 
     #[test]
     fn a_limit_in_the_environment_wins() {
