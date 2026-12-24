@@ -3748,3 +3748,10 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Mac and Windows checks for the founder:**
   - `README-macos.md`, "A long session (hardening P)": the soak in two runs (`--skip` and `--only` the lab areas), terminals closed, IEx and the runtime five times, and a branch switch with 30 files open.
   - `README-windows.md`, "A long session (hardening P)": terminals, IEx and the runtime, the debugger and a branch switch, each with handle and thread counts from Task Manager.
+
+## 2026-12-24 — Lead: batch P merged (b1ef717), soak budgets applied (51)
+
+- **Merge review:** Stage All's new `git rm --cached --ignore-unmatch` for paths gone from the disk was checked against a file edited, staged and then deleted (it stages the deletion without `-f`, as `git add -A` did). The memory release (ADR 1172) runs off the UI thread.
+- **Budgets:** ADR 1171's `soak.watches_slope` (30/h, Linux), `soak.pty_slope` (4/h, Linux) and `soak.extra_of_a_kind` (1) are applied to `perf/budgets.toml` and `phoenix-with-deps` in `fixtures/manifest.toml`: 51 budgets.
+- **Combined-tree checks:** fmt, check-budgets (51), xtask tests (89), check-hot, known-limitations `--check`, deny and helper `--check` pass. Workspace 1,316 passed, 0 failed, 145 ignored. ide-ui clippy, both, clean; ide-ui 386 passed, 2 ignored. Journeys 17/17 (with `new-project`, at load 9–18), crash cases 11/11. Windows xwin clippy for ide-ui, ide-git and xtask clean.
+- **Next:** batch P left one behaviour unchanged because of the hardening window: Refresh Project ends terminal shells and stops a running app or IEx without asking. That can lose work (an IEx session's state, a long-running command), so it goes to the next batch with an ADR.
