@@ -861,4 +861,38 @@ mod model_tests {
         let mut ok = one(Some(TestState::Passed), &[]);
         assert_eq!(ok.finish(ExitInfo::Code(0), false), Outcome::Passed);
     }
+
+    /// JB-30: a test's console span is exact only when no other test ran beside it. Async
+    /// tests that overlap are both marked not alone (the UI says the output may include
+    /// other tests'); a test that ran by itself afterwards keeps its exact span.
+    #[test]
+    fn overlapping_tests_are_never_given_each_others_output_as_their_own() {
+        let a = root().join("a_test.exs");
+        let mut run = TestRun::new(1, RunRequest::new(root(), Vec::<String>::new()));
+        run.apply(&suite(1, &root()));
+        run.apply(&Event::TestStarted(id("ATest", "test a", &a, 1)));
+        run.note_output(10);
+        run.apply(&Event::TestStarted(id("BTest", "test b", &a, 9)));
+        run.note_output(5);
+        run.apply(&finished(id("ATest", "test a", &a, 1), TestState::Passed));
+        run.note_output(3);
+        run.apply(&finished(id("BTest", "test b", &a, 9), TestState::Passed));
+        run.note_output(7);
+        run.apply(&Event::TestStarted(id("CTest", "test c", &a, 20)));
+        run.note_output(4);
+        run.apply(&finished(id("CTest", "test c", &a, 20), TestState::Passed));
+        let span = |name: &str| {
+            run.tests()
+                .iter()
+                .find(|t| t.key.name == name)
+                .and_then(|t| t.console)
+                .unwrap()
+        };
+        let (sa, sb, sc) = (span("test a"), span("test b"), span("test c"));
+        assert!(!sa.alone && !sb.alone, "{sa:?} {sb:?}");
+        assert_eq!((sa.start, sa.end), (0, Some(15)));
+        assert_eq!((sb.start, sb.end), (10, Some(18)));
+        assert!(sc.alone, "{sc:?}");
+        assert_eq!((sc.start, sc.end), (25, Some(29)));
+    }
 }

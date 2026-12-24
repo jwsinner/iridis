@@ -412,3 +412,36 @@ fn ide_crash_with_a_beam_leaves_no_owned_process() {
     eprintln!("note: BEAM tree gone {elapsed:?} after kill -9 of the supervisor");
     assert!(epmd_running(), "epmd must survive the IDE crash");
 }
+
+/// Batch M (stdin in pipe-mode runs): a program started with the default spec that reads
+/// its standard input (as `IO.gets` in a run configuration, or a Mix task prompting) reads
+/// end of file at once and goes on, instead of waiting forever for input no one can type.
+#[test]
+#[ignore = "needs Elixir on PATH and IRIDIS_ELIXIR_TESTS=1"]
+fn a_pipe_mode_program_reading_stdin_sees_end_of_file_and_finishes() {
+    if !enabled() {
+        return;
+    }
+    let sup = Supervisor::new();
+    let mut p = sup
+        .spawn(
+            &CommandSpec::new(if cfg!(windows) {
+                "elixir.bat"
+            } else {
+                "elixir"
+            })
+            .args([
+                "-e",
+                r#"IO.puts("read: " <> inspect(IO.gets("name? "))); IO.puts("after")"#,
+            ]),
+        )
+        .unwrap();
+    let mut out = Collector::new(p.take_stdout().unwrap());
+    out.wait_for("after", BOOT);
+    assert!(out.text().contains("read: :eof"), "{}", out.text());
+    let exit = p.wait_timeout(BOOT).unwrap();
+    assert!(
+        matches!(exit, Some(ide_proc::ExitInfo::Code(0))),
+        "{exit:?}"
+    );
+}

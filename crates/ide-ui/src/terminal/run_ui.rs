@@ -194,12 +194,9 @@ impl ConfigForm {
                 let task = words.remove(0);
                 Command::Mix { task, args: words }
             }
-            Kind::Iex => {
-                if words.len() >= 3 && words[..3] == ["iex", "-S", "mix"] {
-                    words.drain(..3);
-                }
-                Command::Iex { args: words }
-            }
+            Kind::Iex => Command::Iex {
+                args: iex_args(words).map_err(SharedString::from)?,
+            },
             Kind::Custom => {
                 if words.is_empty() {
                     return Err("Enter the program to run".into());
@@ -261,21 +258,57 @@ impl ConfigForm {
     }
 }
 
+/// The words as the form shows them, so that [`split_args`] gives them back exactly
+/// (IEX-11): a word with a space, a quote or a backslash, or an empty one, is in double
+/// quotes with `"` and `\` escaped.
 fn join(head: Option<&String>, args: &[String]) -> String {
     let mut s = String::new();
     for w in head.into_iter().chain(args) {
         if !s.is_empty() {
             s.push(' ');
         }
-        if w.contains(char::is_whitespace) || w.is_empty() {
+        if w.is_empty() || w.contains(|c: char| c.is_whitespace() || "'\"\\".contains(c)) {
             s.push('"');
-            s.push_str(&w.replace('"', "\\\""));
+            for c in w.chars() {
+                if c == '"' || c == '\\' {
+                    s.push('\\');
+                }
+                s.push(c);
+            }
             s.push('"');
         } else {
             s.push_str(w);
         }
     }
     s
+}
+
+/// An IEx configuration's arguments from the form's words: what comes after `iex -S mix`
+/// (typed with or without that prefix). IEx's own options before `-S mix` (`--sname`,
+/// `--dot-iex`, `--erl`) cannot be kept there, since the arguments go after `mix`: they
+/// are refused with the way to run them instead of being run as a Mix task (IEX-11).
+fn iex_args(mut words: Vec<String>) -> Result<Vec<String>, String> {
+    let named = words.first().is_some_and(|w| w == "iex");
+    if named {
+        words.remove(0);
+    }
+    let at = words.windows(2).position(|w| w[0] == "-S" && w[1] == "mix");
+    let options = match at {
+        Some(i) => i,
+        None if named && words.first().is_some_and(|w| w.starts_with('-')) => words.len(),
+        None => 0,
+    };
+    if options > 0 {
+        let opts = join(None, &words[..options]);
+        return Err(format!(
+            "Use a Custom configuration for IEx options: program iex, arguments {opts} -S mix … \
+             (an IEx configuration's arguments go after mix, so {opts} cannot be kept here)"
+        ));
+    }
+    if let Some(i) = at {
+        words.drain(..i + 2);
+    }
+    Ok(words)
 }
 
 impl Render for ConfigForm {
@@ -471,7 +504,7 @@ mod tests {
     // The built-in `#[test]`, not the glob-imported `gpui_kit::test`.
     use core::prelude::v1::test;
 
-    use super::join;
+    use super::{iex_args, join};
 
     #[test]
     fn command_lines_round_trip() {
@@ -483,5 +516,52 @@ mod tests {
             crate::workspace::split_args(&join(None, &["x \"y\"".into()])),
             ["x \"y\""]
         );
+    }
+
+    /// IEX-11: editing a configuration and saving it unchanged keeps every argument: Windows
+    /// paths, apostrophes, backslashes, quotes and empty arguments survive the form's text.
+    #[test]
+    fn every_argument_survives_the_form_unchanged() {
+        let words: Vec<String> = [
+            "--dot-iex",
+            "my file.exs",
+            r"C:\Users\me\.iex.exs",
+            "it's",
+            r"back\slash",
+            "say \"hi\"",
+            "",
+            "ünï cödé",
+            "--erl",
+            "+P 1000000 -kernel shell_history enabled",
+        ]
+        .iter()
+        .map(|w| (*w).to_owned())
+        .collect();
+        let line = join(None, &words);
+        assert_eq!(crate::workspace::split_args(&line), words, "{line}");
+        let task = "phx.server".to_owned();
+        let line = join(Some(&task), &words);
+        let back = crate::workspace::split_args(&line);
+        assert_eq!(back[0], task);
+        assert_eq!(&back[1..], &words[..]);
+    }
+
+    /// IEX-11: IEx options typed before `-S mix` cannot be kept by an IEx configuration
+    /// (its arguments go after `mix`): the form says so instead of running a mangled
+    /// command.
+    #[test]
+    fn iex_options_before_s_mix_are_refused_with_the_way_out() {
+        let w = |s: &str| crate::workspace::split_args(s);
+        assert_eq!(iex_args(w("iex -S mix phx.server")), Ok(w("phx.server")));
+        assert_eq!(iex_args(w("-S mix phx.server")), Ok(w("phx.server")));
+        assert_eq!(
+            iex_args(w("phx.server --port 4001")),
+            Ok(w("phx.server --port 4001"))
+        );
+        assert_eq!(iex_args(w("")), Ok(vec![]));
+        let err = iex_args(w("iex --sname dev --cookie c -S mix phx.server")).unwrap_err();
+        assert!(err.contains("--sname dev --cookie c"), "{err}");
+        assert!(err.contains("Custom"), "{err}");
+        assert!(iex_args(w("--dot-iex x.exs -S mix")).is_err());
     }
 }

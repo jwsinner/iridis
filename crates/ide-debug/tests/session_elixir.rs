@@ -398,3 +398,51 @@ fn reconnect_rearms_with_the_same_resolutions_on_phoenix() {
     drop(s);
     drop(s2);
 }
+
+/// ELS-04 (ADR 1144): five debug runs of the Phoenix app in a row (the IDE starts a new VM
+/// for each; a debug session belongs to one helper connection), each attaching, stopping a
+/// request at a breakpoint and ending: every run stops (none fails silently after the
+/// first), the request completes, and stopping the VM leaves no process behind.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn five_debug_runs_in_a_row_each_stop_on_phoenix() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut times = Vec::new();
+    for round in 0..5 {
+        let t0 = Instant::now();
+        let mut vm = launch(&format!("five{round}"));
+        let (s, ui) = start(&shop().dir);
+        s.bind_session(vm.session()).unwrap();
+        attached(&s);
+        set(&s, CONTROLLER, 7);
+        assert_eq!(
+            resolved(&s, CONTROLLER, 7),
+            (Status::Verified, Some(7)),
+            "round {round}"
+        );
+        let req = http_async(vm.port);
+        let p = paused_at(&s, 7, None);
+        s.resume(p.handle).unwrap();
+        assert_eq!(req.join().unwrap(), 200, "round {round}");
+        gone(&s, p.handle);
+        drop(ui);
+        drop(s);
+        let pid = vm.run.process().pid();
+        let report = vm
+            .run
+            .stop(ide_proc::StopOptions::with_grace(Duration::from_secs(3)));
+        assert!(report.is_ok(), "round {round}: {report:?}");
+        assert!(
+            vm.run
+                .process()
+                .live_processes()
+                .unwrap_or_default()
+                .is_empty(),
+            "round {round}: nothing of the VM ({pid}) is left"
+        );
+        times.push(t0.elapsed());
+    }
+    eprintln!("five debug runs: {times:?}");
+}
