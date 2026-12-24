@@ -3674,3 +3674,9 @@ Running log of ticket work, decisions and deviations, newest first.
   - The Mac and Windows checks are the founder's ("Text model, Vim and LSP positions (hardening R)" in `docs/demo/README-macos.md` and `README-windows.md`).
   - The gated Expert suite (`IRIDIS_EXPERT_TESTS`) was not run: it downloads Expert. The LSP change is covered by the proptest against a model server.
   - Upstream report worth filing (not filed; GitHub is read-only here): GPUI on Windows reports Alt+Shift+8 as key `8` with Shift and `key_char` `*`, the same shape as an AltGr character, so a client cannot tell Meta from a composed character without the platform.
+
+## 2026-12-24 — Lead: batch R merged (03d09a9)
+
+- **Merge:** the code merged without conflicts; the docs conflicts kept both sides. Overlap with batch Q was `editor/mod.rs` (different functions) and `xtask/src/journeys/text_model.rs` (different journeys).
+- **Combined-tree checks (main c9ba1eb + R):** fmt, check-budgets (48), xtask tests (81), check-hot, known-limitations `--check`, deny and helper `--check` pass. Workspace 1,307 passed, 0 failed, 145 ignored. ide-ui clippy, both, clean; ide-ui 385 passed, 2 ignored. Crash cases 11/11. Windows xwin clippy for ide-ui, ide-term, ide-lsp, ide-index and xtask clean.
+- **Journeys 16/17:** `new-project` timed out at load 54 waiting for the editor's focus after Go to File (the file was active, focus on the workspace, the fetch panel just closed). Rerun alone at load 44–48: 2 of 3 passed. The same timeout is recorded for an earlier batch under release builds, so it isn't R's. It may be a real race: the fetch panel closing as Go to File opens the file could take the focus from the editor. Queued for the next hardening batch.
