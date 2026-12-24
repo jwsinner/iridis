@@ -65,6 +65,11 @@ visible, quits, and prints the startup times. A window flashes up; that is expec
 The command stops early, with the exact fix, if Xcode, the Metal compiler or the Rust
 toolchain is missing.
 
+Among the checks it prints, a line `WARNING privacy: the binary holds this Mac's home
+folder or user name` is expected for now: the macOS build does not yet replace your home
+folder's path in the source locations it records ([ADR 1211](../adr/1211-linux-binary-checks.md);
+the Linux package does). Please tell us if you see it, and keep the zip inside the alpha.
+
 The result is in `target/demo/`:
 
 - `Iridis-demo-macos-arm64/Iridis.app`, with `README.md`, `THIRD-PARTY-NOTICES.txt` and
