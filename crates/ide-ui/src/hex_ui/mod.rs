@@ -122,7 +122,14 @@ struct Row {
 /// An installed (declared) dependency row.
 struct InstalledRow {
     name: SharedString,
+    /// The whole detail line (the tooltip).
     detail: SharedString,
+    /// Its fields in priority order (ADR 1166): the lock ("locked 1.5.3"), then the
+    /// requirement ("· ~> 1.2", without the dot when nothing is locked) and the declaring
+    /// app in an umbrella ("· shop_web"), which give way whole when the row is narrow.
+    lock_text: Option<SharedString>,
+    requirement: Option<SharedString>,
+    app_text: Option<SharedString>,
     app: String,
     locked: Option<String>,
     /// The `mix.exs` declaring it (Remove preselects it).
@@ -208,16 +215,23 @@ impl PackagesPanel {
                     .lock
                     .by_package(&pkg)
                     .and_then(|l| l.version().map(str::to_owned));
-                let mut detail = e.requirement.clone().unwrap_or_default();
-                if let Some(v) = &locked {
-                    detail.push_str(&format!(" · locked {v}"));
-                }
-                if let (true, Some(app)) = (deps.targets.len() > 1, &t.app) {
-                    detail.push_str(&format!(" · {app}"));
+                let (lock_text, requirement, app_text) =
+                    detail_fields(locked.as_deref(), e.requirement.as_deref(), {
+                        t.app.as_deref().filter(|_| deps.targets.len() > 1)
+                    });
+                let mut detail = lock_text.clone().unwrap_or_default();
+                for f in [&requirement, &app_text].into_iter().flatten() {
+                    if !detail.is_empty() {
+                        detail.push(' ');
+                    }
+                    detail.push_str(f);
                 }
                 installed.push(InstalledRow {
                     name: pkg.into(),
                     detail: detail.into(),
+                    lock_text: lock_text.map(Into::into),
+                    requirement: requirement.map(Into::into),
+                    app_text: app_text.map(Into::into),
                     app,
                     locked,
                     mix_exs: t.mix_exs.clone(),
@@ -476,14 +490,33 @@ impl PackagesPanel {
                             cx.emit(PackagesEvent::Open(open.clone()))
                         })),
                 )
+                // The lock is kept whole; the app, then the requirement, give way whole
+                // when the row is too narrow (design rule 8, ADR 1166): they sit in a
+                // wrapping box after an empty first item, so a field that does not fit
+                // wraps onto the clipped second line instead of being cut.
                 .child(
                     div()
                         .id(("hex-installed-detail", ix))
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .h(size::ROW)
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
                         .text_color(muted)
-                        .child(r.detail.clone())
+                        .children(
+                            r.lock_text
+                                .clone()
+                                .map(|l| div().flex_none().whitespace_nowrap().child(l)),
+                        )
+                        .when(r.requirement.is_some() || r.app_text.is_some(), |d| {
+                            d.child(whole_fields(
+                                [r.requirement.clone(), r.app_text.clone()]
+                                    .into_iter()
+                                    .flatten(),
+                                r.lock_text.is_some(),
+                            ))
+                        })
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(detail_tip.clone())
                                 .build(window, cx)
@@ -707,5 +740,95 @@ impl Render for PackagesPanel {
                     )
                 },
             )
+    }
+}
+
+/// Fields shown whole or not at all, the last giving way first: a wrapping box, one row
+/// high and clipped, whose empty first item keeps the first line, so a field that does not
+/// fit wraps away instead of being cut (ADR 1166). Each field carries the space before
+/// it (none before the first unless `after` another field), so it goes with the field.
+fn whole_fields(fields: impl IntoIterator<Item = SharedString>, after: bool) -> Div {
+    div()
+        .min_w_0()
+        .h(size::ROW)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .overflow_hidden()
+        .child(div().h(size::ROW))
+        .children(fields.into_iter().enumerate().map(|(i, f)| {
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .when(i > 0 || after, |d| d.pl_1())
+                .child(f)
+        }))
+}
+
+/// An installed row's fields, in priority order: the lock, the requirement and the
+/// declaring app (ADR 1166). A field after another starts with "· ".
+fn detail_fields(
+    locked: Option<&str>,
+    requirement: Option<&str>,
+    app: Option<&str>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let lock = locked.map(|v| format!("locked {v}"));
+    let req = requirement.filter(|r| !r.is_empty()).map(|r| {
+        if lock.is_some() {
+            format!("· {r}")
+        } else {
+            r.to_owned()
+        }
+    });
+    let app = app.map(|a| {
+        if lock.is_some() || req.is_some() {
+            format!("· {a}")
+        } else {
+            a.to_owned()
+        }
+    });
+    (lock, req, app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detail_fields;
+
+    /// ADR 1166: the lock comes first and is never what gives way; the requirement and
+    /// the umbrella app follow, each with its separator, so a dropped one takes it along.
+    #[test]
+    fn installed_rows_put_the_lock_first() {
+        let s = |t: (Option<String>, Option<String>, Option<String>)| {
+            (
+                t.0.unwrap_or_default(),
+                t.1.unwrap_or_default(),
+                t.2.unwrap_or_default(),
+            )
+        };
+        assert_eq!(
+            s(detail_fields(Some("1.7.0"), Some("~> 1.2"), None)),
+            ("locked 1.7.0".into(), "· ~> 1.2".into(), String::new())
+        );
+        assert_eq!(
+            s(detail_fields(
+                Some("1.7.0"),
+                Some("~> 1.2"),
+                Some("shop_web")
+            )),
+            (
+                "locked 1.7.0".into(),
+                "· ~> 1.2".into(),
+                "· shop_web".into()
+            )
+        );
+        // Not locked yet: the requirement leads, without a separator.
+        assert_eq!(
+            s(detail_fields(None, Some("~> 1.2"), Some("shop"))),
+            (String::new(), "~> 1.2".into(), "· shop".into())
+        );
+        assert_eq!(
+            s(detail_fields(None, None, Some("shop"))),
+            (String::new(), String::new(), "shop".into())
+        );
     }
 }

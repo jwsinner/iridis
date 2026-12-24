@@ -106,14 +106,34 @@ pub struct RuntimeView {
 /// The header's run details wrap onto lines the header clips, so a field that does not fit
 /// is dropped whole, last first (ADR 1040). The layout tells whether the last field is on
 /// the first line; when it is not, the header shows "…" with the full details in its
-/// tooltip.
+/// tooltip, right after the last field shown (ADR 1164): each field's layout reports its
+/// right edge when it is on the first line, and the "…" is placed at the furthest one.
 /// How far below the header's first line a field must sit to count as cut (rounding).
 const CUT_SLACK: Pixels = px(1.);
+/// Kept free at the details' right while they are cut, so the "…" always has room.
+const MORE_W: Pixels = px(20.);
 
 #[derive(Default)]
 pub struct HeaderFit {
     top: std::cell::Cell<Pixels>,
+    left: std::cell::Cell<Pixels>,
     cut: std::cell::Cell<bool>,
+    /// The right edge of the last field on the first line, from the details' left, at the
+    /// last layout: where the "…" goes.
+    edge: std::cell::Cell<Pixels>,
+    /// The same, being measured in this frame.
+    reach: std::cell::Cell<Pixels>,
+}
+
+impl HeaderFit {
+    /// A field (or the command) was laid out at `b`: on the first line, it may be the
+    /// furthest right.
+    fn reached(&self, b: Bounds<Pixels>) {
+        if b.origin.y <= self.top.get() + CUT_SLACK {
+            self.reach
+                .set(self.reach.get().max(b.right() - self.left.get()));
+        }
+    }
 }
 
 impl EventEmitter<RuntimeViewEvent> for RuntimeView {}
@@ -636,19 +656,34 @@ impl RuntimeView {
             .items_center()
             .gap_x(crate::design::space::S1_5)
             .overflow_hidden()
+            .when(cut, |d| d.pr(MORE_W))
             .child({
                 let fit = fit.clone();
-                canvas(move |b, _, _| fit.top.set(b.origin.y), |_, _, _, _| {})
-                    .absolute()
-                    .size_full()
+                canvas(
+                    move |b, _, _| {
+                        fit.top.set(b.origin.y);
+                        fit.left.set(b.origin.x);
+                        fit.reach.set(Pixels::ZERO);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full()
             })
             .child(
                 div()
                     .h(crate::design::size::ROW)
                     .min_w_0()
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(crate::design::space::S2)
+                    .child({
+                        let fit = fit.clone();
+                        canvas(move |b, _, _| fit.reached(b), |_, _, _, _| {})
+                            .absolute()
+                            .size_full()
+                    })
                     .child(
                         div()
                             .size(crate::design::size::DOT)
@@ -675,13 +710,27 @@ impl RuntimeView {
                     .gap_x(crate::design::space::S1_5)
                     .when(i > 0, |d| d.child(sep(muted)))
                     .child(div().text_color(color).child(text))
+                    .when(i < last, |d| {
+                        let fit = fit.clone();
+                        d.child(
+                            canvas(move |b, _, _| fit.reached(b), |_, _, _, _| {})
+                                .absolute()
+                                .size_full(),
+                        )
+                    })
                     .when(i == last, |d| {
                         let (fit, view) = (fit.clone(), cx.entity().downgrade());
                         d.child(
                             canvas(
                                 move |b, window, _| {
+                                    fit.reached(b);
                                     let now = b.origin.y > fit.top.get() + CUT_SLACK;
-                                    if now != fit.cut.replace(now) {
+                                    let reach = fit.reach.get();
+                                    let moved = now && (reach - fit.edge.get()).abs() > CUT_SLACK;
+                                    if moved {
+                                        fit.edge.set(reach);
+                                    }
+                                    if now != fit.cut.replace(now) || moved {
                                         // Redraw once with the "…" (a notify from inside
                                         // the frame being drawn would wait for the next
                                         // event).
@@ -698,17 +747,18 @@ impl RuntimeView {
                         )
                     })
             }))
-            .tooltip({
-                let tip = tip.clone();
-                move |w, cx| Tooltip::new(tip()).build(w, cx)
-            });
-        bar = bar
-            .child(info)
             .when(cut, |d| {
+                let tip = tip.clone();
                 d.child(
                     div()
                         .id("runtime-info-more")
-                        .flex_none()
+                        .absolute()
+                        .top_0()
+                        .left(fit.edge.get())
+                        .ml(crate::design::space::S0_5)
+                        .h(crate::design::size::ROW)
+                        .flex()
+                        .items_center()
                         .px(crate::design::space::S1)
                         .rounded(radius::SM)
                         .text_color(muted)
@@ -717,6 +767,9 @@ impl RuntimeView {
                         .tooltip(move |w, cx| Tooltip::new(tip()).build(w, cx)),
                 )
             })
+            .tooltip(move |w, cx| Tooltip::new(tip()).build(w, cx));
+        bar = bar
+            .child(info)
             .child(button(
                 "runtime-refresh",
                 "Refresh",

@@ -1584,7 +1584,17 @@ impl DebugPanel {
                             .flex_none()
                             .text_color(color),
                     )
-                    .child(div().flex_none().text_color(p.text).child(where_))
+                    // A long location gives way from the middle of its path, so the file
+                    // and line stay; the function takes what is left (ADR 1165).
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle()
+                            .text_color(p.text)
+                            .child(where_),
+                    )
                     .child(
                         div()
                             .flex_1()

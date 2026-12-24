@@ -344,22 +344,35 @@ impl TestsService {
         cx.emit(TestsEvent::Changed { structure: false });
     }
 
-    /// The command `target` runs, or why it has none.
-    pub fn command(&self, target: Target) -> Result<TargetCommand, SharedString> {
+    /// The command `target` runs, or why it has none. `unsaved`: test files with unsaved
+    /// changes that the run uses as they are on disk (Run Without Saving); their tests are
+    /// selected by name, since the catalog's lines are the editor's (ADR 1160).
+    pub fn command(
+        &self,
+        target: Target,
+        unsaved: &[PathBuf],
+    ) -> Result<TargetCommand, SharedString> {
         let mut s = lock(&self.shared);
         s.flush_pending();
+        let unsaved = file_ids(&s.catalog, unsaved);
         s.catalog
-            .command(target)
+            .command_for(target, &unsaved)
             .map_err(|e| SharedString::from(e.to_string()))
     }
 
     /// A **Rerun test** command of an earlier result against the sources as they are now
     /// ([`ide_exunit::Catalog::relocate`]): an edit that moved the test moves the location
     /// with it; a renamed or removed test is refused rather than running another one.
-    pub fn relocate(&self, cmd: &RerunCommand) -> Result<RerunCommand, SharedString> {
+    /// `unsaved` as for [`command`](Self::command).
+    pub fn relocate(
+        &self,
+        cmd: &RerunCommand,
+        unsaved: &[PathBuf],
+    ) -> Result<RerunCommand, SharedString> {
         let mut s = lock(&self.shared);
         s.flush_pending();
-        s.catalog.relocate(cmd).map_err(|e| match e {
+        let unsaved = file_ids(&s.catalog, unsaved);
+        s.catalog.relocate_for(cmd, &unsaved).map_err(|e| match e {
             ide_exunit::TargetError::Gone => SharedString::new_static(
                 "This test is no longer in its file (renamed or removed): run the file instead",
             ),
@@ -373,10 +386,11 @@ impl TestsService {
         &mut self,
         target: Target,
         title: impl Into<SharedString>,
+        unsaved: &[PathBuf],
         cx: &mut Context<Self>,
     ) -> Result<JobId, SharedString> {
         let title = title.into();
-        let cmd = self.command(target)?;
+        let cmd = self.command(target, unsaved)?;
         let id = self.start(
             cmd.request.clone(),
             cmd.note,
@@ -398,12 +412,13 @@ impl TestsService {
         target: Target,
         title: impl Into<SharedString>,
         debug: DebugRun,
+        unsaved: &[PathBuf],
         cx: &mut Context<Self>,
     ) -> Result<JobId, SharedString> {
         if !debuggable(target) {
             return Err("Debug runs one test file at a time: pick a file, module or test".into());
         }
-        let cmd = self.command(target)?;
+        let cmd = self.command(target, unsaved)?;
         let opts = RunOptions {
             debug: Some(debug),
             ..RunOptions::default()
@@ -430,12 +445,16 @@ impl TestsService {
         lock(&self.shared).run(id).is_none_or(|r| r.phase.is_over())
     }
 
-    /// Runs the last target again.
-    pub fn rerun_last(&mut self, cx: &mut Context<Self>) -> Result<JobId, SharedString> {
+    /// Runs the last target again (`unsaved` as for [`command`](Self::command)).
+    pub fn rerun_last(
+        &mut self,
+        unsaved: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Result<JobId, SharedString> {
         let Some((t, title)) = self.last_target.clone() else {
             return Err("No test run yet in this session".into());
         };
-        self.run(t, title, cx)
+        self.run(t, title, unsaved, cx)
     }
 
     /// Runs `request` exactly (a rerun action of the cockpit: same seed).
@@ -1177,6 +1196,11 @@ pub fn fmt_duration(d: Duration) -> String {
             ((ms / 1000.0) as u64) % 60
         )
     }
+}
+
+/// The catalog's ids of `paths` (files it does not know are left out).
+fn file_ids(c: &ide_exunit::Catalog, paths: &[PathBuf]) -> Vec<ide_exunit::FileId> {
+    paths.iter().filter_map(|p| c.file_id(p)).collect()
 }
 
 #[cfg(test)]

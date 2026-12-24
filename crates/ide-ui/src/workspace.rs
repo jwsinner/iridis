@@ -2762,7 +2762,11 @@ impl Render for Workspace {
                 if this.needs_trust(cx) {
                     return;
                 }
-                let last = this.tests_ui.service.update(cx, |t, cx| t.rerun_last(cx));
+                let unsaved = this.tests_unsaved(cx);
+                let last = this
+                    .tests_ui
+                    .service
+                    .update(cx, |t, cx| t.rerun_last(&unsaved, cx));
                 if let Err(why) = last {
                     this.status.update(cx, |s, cx| s.notice(why, cx));
                 }

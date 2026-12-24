@@ -112,7 +112,9 @@ const OBVIOUS: &[&str] = &[
 ];
 
 /// The name of the focused view (the innermost context that names one).
-fn view_name(contexts: &[KeyContext]) -> &'static str {
+/// `None` when no view has the keyboard: only the window itself (a folder just opened,
+/// no tab), so the sheet has only the keys that work everywhere (ADR 1168).
+fn view_name(contexts: &[KeyContext]) -> Option<&'static str> {
     contexts
         .iter()
         .rev()
@@ -123,8 +125,23 @@ fn view_name(contexts: &[KeyContext]) -> &'static str {
                 .find(|(id, _)| c.contains(id))
                 .map(|(_, name)| *name)
         })
-        .unwrap_or("Workspace")
+        .filter(|n| *n != "Workspace")
 }
+
+/// The sheet's title: "Keys for Files", or "Keyboard Shortcuts" when no view has the
+/// keyboard ("Keys for Workspace" named nothing a user can see; ADR 1168).
+fn sheet_title(contexts: &[KeyContext]) -> SharedString {
+    match view_name(contexts) {
+        Some(n) => format!("Keys for {n}").into(),
+        None => NO_VIEW_TITLE.into(),
+    }
+}
+
+/// The title when no view has the keyboard.
+const NO_VIEW_TITLE: &str = "Keyboard Shortcuts";
+/// The note over the keys then: how to see a view's own keys.
+const NO_VIEW_NOTE: &str = "These keys work everywhere. Click a panel or the editor, then \
+                            open this sheet again for its own keys.";
 
 /// "iridis::ToggleMacroViewer" → "Toggle Macro Viewer": Title Case, as the palette names
 /// commands (ADR 1022), with its short words in lower case ("Keys for This View").
@@ -258,7 +275,9 @@ pub(crate) fn sections(contexts: &[KeyContext], cx: &App) -> Vec<KeySection> {
         })
         .unwrap_or_default();
     let name = view_name(contexts);
-    if !view.is_empty() && name != "Workspace" {
+    if let Some(name) = name
+        && !view.is_empty()
+    {
         out.push(KeySection {
             title: name.into(),
             note: None,
@@ -267,7 +286,7 @@ pub(crate) fn sections(contexts: &[KeyContext], cx: &App) -> Vec<KeySection> {
     }
     out.push(KeySection {
         title: "Everywhere".into(),
-        note: None,
+        note: name.is_none().then(|| NO_VIEW_NOTE.into()),
         rows: everywhere,
     });
     out
@@ -289,7 +308,7 @@ fn focused_contexts(window: &Window) -> Vec<KeyContext> {
 /// Opens the sheet for the view that has the focus now.
 pub fn open(window: &mut Window, cx: &mut App) {
     let contexts = focused_contexts(window);
-    let title: SharedString = format!("Keys for {}", view_name(&contexts)).into();
+    let title = sheet_title(&contexts);
     crate::journey::shown("keys_sheet", &title);
     let sections = Rc::new(sections(&contexts, cx));
     window.open_dialog(cx, move |dialog: Dialog, _, cx| {
@@ -382,7 +401,7 @@ fn chips(keys: &str, cx: &App) -> gpui_kit::Div {
 mod tests {
     use gpui_kit::{KeyBinding, KeyContext};
 
-    use super::{collect, humanize, view_name};
+    use super::{NO_VIEW_TITLE, collect, humanize, sheet_title, view_name};
     use crate::actions;
 
     fn ctx(s: &str) -> KeyContext {
@@ -416,7 +435,23 @@ mod tests {
             .map(|r| (r.label.as_ref(), r.keys.as_ref()))
             .collect();
         assert_eq!(e, [("Command Palette", "Ctrl+Shift+P or F1")]);
-        assert_eq!(view_name(&stack), "Files");
+        assert_eq!(view_name(&stack), Some("Files"));
+        assert_eq!(sheet_title(&stack), "Keys for Files");
+    }
+
+    /// ADR 1168: with only the window focused the sheet does not say "Keys for
+    /// Workspace", a name no user sees anywhere.
+    #[test]
+    fn with_no_view_focused_the_sheet_is_keyboard_shortcuts() {
+        let stack = [ctx("Workspace")];
+        assert_eq!(view_name(&stack), None);
+        assert_eq!(sheet_title(&stack), NO_VIEW_TITLE);
+        assert_eq!(sheet_title(&stack), "Keyboard Shortcuts");
+        assert_eq!(sheet_title(&[]), "Keyboard Shortcuts");
+        assert_eq!(
+            sheet_title(&[ctx("Workspace"), ctx("Input")]),
+            "Keys for Editor"
+        );
     }
 
     #[test]

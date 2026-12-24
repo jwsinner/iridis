@@ -700,3 +700,74 @@ fn umbrella_apps_with_a_shared_prefix_route_to_their_app() {
     );
     let _ = std::fs::remove_dir_all(root.parent().unwrap());
 }
+
+// ---- Hardening O: Run Without Saving ----------------------------------------------------
+
+/// ADR 1160: with unsaved changes the catalog's lines are the editor's while Mix runs the
+/// file on disk. A test picked at the editor's cursor runs exactly that test; main's
+/// location (`file:line`) ran the neighbouring test on disk. A test that exists only in
+/// the editor runs nothing, and the run says so (ADR 1140).
+#[test]
+#[ignore = "needs Elixir/OTP on PATH and IRIDIS_ELIXIR_TESTS=1"]
+fn run_without_saving_runs_the_test_the_cursor_is_in() {
+    if !enabled() {
+        return;
+    }
+    let e = env();
+    let disk = "defmodule Unsaved.DemoTest do\n  use ExUnit.Case\n\n  test \"a\", do: assert(true)\n  test \"b\", do: assert(true)\n  test \"c\", do: assert(true)\nend\n";
+    let mix = mix_exs("unsaved", "");
+    let root = project(
+        "unsaved",
+        "unsaved",
+        &[
+            ("mix.exs", &mix),
+            ("test/test_helper.exs", "ExUnit.start()\n"),
+            ("test/demo_test.exs", disk),
+        ],
+    );
+    let file = root.join("test/demo_test.exs");
+    let mut c = single_app(&root, "unsaved");
+    let mut d = Discoverer::new();
+    // The editor's text: two lines typed above the tests and not saved. "b" is at line 7.
+    let editor = disk.replace("\n\n", "\n\n  # typed\n  # not saved\n");
+    c.discover_file(&mut d, &file, editor.as_bytes());
+    let f = c.file_id(&file).unwrap();
+    let key = |n: &str| ("Unsaved.DemoTest".to_owned(), format!("test {n}"));
+
+    // Main's command for Run Without Saving: the editor's line, run against the disk.
+    let main_cmd = c.command(Target::Line(f, 7)).unwrap();
+    let r = run(&e, None, main_cmd.request.clone());
+    let on_main = selected(&r.model);
+    eprintln!("main's `{}` ran {on_main:?}", main_cmd.display());
+    assert_ne!(
+        on_main,
+        [key("b")].into(),
+        "main ran the cursor's test after all"
+    );
+
+    let cmd = c.command_for(Target::Line(f, 7), &[f]).unwrap();
+    let r = run(&e, None, cmd.request.clone());
+    assert_eq!(
+        selected(&r.model),
+        [key("b")].into(),
+        "`{}`\n{}",
+        cmd.display(),
+        r.console
+    );
+    assert!(cmd.note.is_some());
+
+    // A test typed in the editor and not saved: nothing on disk matches its name.
+    let added = editor.replace(
+        "  test \"c\"",
+        "  test \"new\", do: assert(true)\n  test \"c\"",
+    );
+    c.discover_file(&mut d, &file, added.as_bytes());
+    let cmd = c.command_for(Target::Line(f, 8), &[f]).unwrap();
+    assert_eq!(
+        cmd.request.args,
+        ["test/demo_test.exs", "--only", "test:test new"]
+    );
+    let r = run(&e, None, cmd.request.clone());
+    // `--only` that matches nothing exits 1: still "nothing ran", not "failed".
+    assert_eq!(r.outcome, Outcome::NothingRan, "{}", r.console);
+}

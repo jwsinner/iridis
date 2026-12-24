@@ -361,7 +361,9 @@ mod tests {
     #[cfg(unix)] // `a:b.ex` is no name on Windows
     #[test]
     fn command_line_names_and_positions_open() {
-        let d = std::env::temp_dir().join(format!("iridis-paths-{}", std::process::id()));
+        // Its own folder: `startup_takes_folder_and_files_from_arguments` runs in parallel and
+        // removes `iridis-paths-<pid>` when it ends.
+        let d = std::env::temp_dir().join(format!("iridis-paths-names-{}", std::process::id()));
         let lib = d.join("lib");
         std::fs::create_dir_all(&lib).unwrap();
         let names = ["test (1).ex", "[id].ex", "notes#2.ex", "a:b.ex", "café.ex"];

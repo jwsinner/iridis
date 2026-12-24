@@ -1235,12 +1235,16 @@ impl GenerateView {
                     ),
             );
         }
-        let arrays: SharedString = format!("Array items: {}", ARRAY_INNER.join(", ")).into();
+        // The hint names every array item type, so it wraps under Add Field instead of
+        // being cut (ADR 1167); built once.
+        static ARRAYS: std::sync::LazyLock<SharedString> =
+            std::sync::LazyLock::new(|| format!("Array items: {}", ARRAY_INNER.join(", ")).into());
         s.child(
             div()
                 .flex()
-                .items_center()
-                .gap(space::S2)
+                .flex_col()
+                .items_start()
+                .gap(space::S1)
                 .child(
                     Button::new("gen-add-field")
                         .icon(IconName::Plus)
@@ -1249,13 +1253,12 @@ impl GenerateView {
                         .small()
                         .on_click(cx.listener(|this, _, window, cx| this.add_field(window, cx))),
                 )
-                .child(ui::spacer())
                 .child(
                     div()
+                        .w_full()
                         .text_caption()
                         .text_color(p.text_subtle)
-                        .truncate()
-                        .child(arrays),
+                        .child(ARRAYS.clone()),
                 ),
         )
         .into_any_element()

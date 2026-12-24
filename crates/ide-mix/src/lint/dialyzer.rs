@@ -11,7 +11,17 @@
 //!   follows them.
 //!
 //! The note every Dialyzer result carries ([`NOTE`]) is ours.
+//!
+//! **Shared PLTs (ADR 1163).** The Erlang and Elixir PLTs live in one folder for every
+//! project (`plt_core_path`, default `MIX_HOME`), and OTP's Dialyzer and Dialyxir write
+//! and copy them in place, with no lock and no rename. Two runs that build or check them
+//! at the same moment can each read the other's half-written file. Iridis cannot change
+//! how they are written, so its own runs take turns: a run starts only while it holds
+//! [`PltLock`], and lets go once [`Progress::shared_plts_done`] says it has moved on to
+//! the project's own PLT (or ends). A `mix dialyzer` started outside Iridis does not take
+//! the lock.
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 use std::time::Duration;
 
@@ -237,6 +247,10 @@ pub struct Progress {
     pub built: Vec<(PltPart, Duration)>,
     /// `PLT is up to date!`: the cached PLT was used as it was.
     pub plt_up_to_date: bool,
+    /// This run will not write or copy the shared (Erlang and Elixir) PLTs any more: it
+    /// is working on the project's own PLT, found them up to date, or is analysing
+    /// (ADR 1163).
+    pub shared_plts_done: bool,
 }
 
 impl Default for Progress {
@@ -245,6 +259,7 @@ impl Default for Progress {
             phase: Phase::Starting,
             built: Vec::new(),
             plt_up_to_date: false,
+            shared_plts_done: false,
         }
     }
 }
@@ -253,12 +268,18 @@ impl Progress {
     /// Reads one stdout line.
     pub fn feed(&mut self, line: &str) {
         let line = line.trim();
+        if !self.shared_plts_done && on_project_plt(line) {
+            // Dialyxir checks the PLTs from the shared ones down to the project's, and
+            // copies the last shared one before it changes the project's (ADR 1163).
+            self.shared_plts_done = true;
+        }
         if line.starts_with("Compiling ") && matches!(self.phase, Phase::Starting) {
             self.phase = Phase::Compiling;
         } else if line == "Finding suitable PLTs" || line == "Checking PLT..." {
             self.phase = Phase::CheckingPlt;
         } else if line == "PLT is up to date!" {
             self.plt_up_to_date = true;
+            self.shared_plts_done = true;
             self.phase = Phase::CheckingPlt;
         } else if let Some(plt) = line.strip_prefix("Creating ") {
             self.building(plt, None);
@@ -280,8 +301,10 @@ impl Progress {
                 self.phase = Phase::CheckingPlt;
             }
         } else if line == "Starting Dialyzer" {
+            self.shared_plts_done = true;
             self.phase = Phase::Analysing;
         } else if let Some(rest) = line.strip_prefix("Total errors: ") {
+            self.shared_plts_done = true;
             let num = |key: &str| {
                 rest.split(", ")
                     .find_map(|kv| kv.strip_prefix(key))
@@ -364,6 +387,49 @@ pub fn failure(stderr: &str) -> Option<String> {
         );
     }
     Some(why)
+}
+
+/// `Adding N modules to <plt>`, `Checking N modules in <plt>` or `Removing N modules from
+/// <plt>` for the project's own PLT: Dialyxir has copied it from the shared ones and
+/// changes only it from here on.
+fn on_project_plt(line: &str) -> bool {
+    let plt = ["Adding ", "Checking ", "Removing "]
+        .iter()
+        .zip([" modules to ", " modules in ", " modules from "])
+        .find_map(|(verb, sep)| {
+            let (n, plt) = line.strip_prefix(verb)?.split_once(sep)?;
+            n.parse::<u32>().ok().map(|_| plt)
+        });
+    plt.is_some_and(|p| PltPart::of(p.trim()) == PltPart::Deps)
+}
+
+/// The lock file's name, in the folder the caller gives [`PltLock::try_take`].
+pub const PLT_LOCK_FILE: &str = "dialyzer-plt.lock";
+
+/// Held by the one Iridis Dialyzer run that may be writing the shared PLTs (ADR 1163): an
+/// advisory lock on a file in Iridis's own cache folder, so it holds across windows and
+/// across Iridis processes. Dropping it lets go; so does the process ending.
+#[derive(Debug)]
+pub struct PltLock {
+    _file: File,
+}
+
+impl PltLock {
+    /// Takes the lock in `dir` (created if missing). `Ok(None)` while another run holds
+    /// it: try again later. Never waits.
+    pub fn try_take(dir: &Path) -> std::io::Result<Option<PltLock>> {
+        std::fs::create_dir_all(dir)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(PLT_LOCK_FILE))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(PltLock { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
 }
 
 /// Dialyxir's `0m15.18s` (or `1m36.28s`).

@@ -6,6 +6,8 @@
 //! - Dialyzer finds the wrong `@spec` at `lib/lint_demo/prices.ex:11`, with PLT progress
 //!   the first time and "PLT is up to date" after.
 //! - An untrusted project runs nothing; a cancelled run stops.
+//! - Two projects' first runs, started together on one fresh core PLT folder, build the
+//!   shared PLTs once: the second waits for [`PltLock`] (ADR 1163).
 //!
 //! No network: dependencies come from the local Hex cache (`HEX_OFFLINE=1`, the fixture's
 //! `mix.lock`). The project copy (with its `_build`, `deps` and PLTs) is kept per
@@ -22,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use ide_mix::jobs::{JobHandle, JobKind, JobQueue, JobRequest, Outcome, PriorityPolicy, Stream};
 use ide_mix::lint::credo::Category;
-use ide_mix::lint::dialyzer::{Phase, Progress};
+use ide_mix::lint::dialyzer::{Phase, PltLock, PltPart, Progress};
 use ide_mix::lint::disable::CommentStyle;
 use ide_mix::lint::{
     IssueKind, Linters, Scope, Tool, credo, credo_request, dialyzer, dialyzer_request, resolve,
@@ -481,4 +483,139 @@ fn an_interrupted_dependency_build_is_named_and_rebuilt() {
         ),
         "{issues:?}"
     );
+}
+
+/// One Dialyzer run as the IDE makes it (ADR 1163): wait for the shared-PLT lock (unless
+/// `locked` is false: main's behaviour), submit, let go once the progress is past the
+/// shared PLTs. The progress, its steps on the shared PLTs, and when the run started,
+/// let go of the shared PLTs and ended.
+fn dialyzer_run_gated(
+    e: &Env,
+    core: &Path,
+    locks: &Path,
+    locked: bool,
+    t0: Instant,
+) -> (Progress, Vec<String>, [Duration; 3]) {
+    let mut lock = None;
+    if locked {
+        loop {
+            if let Some(l) = PltLock::try_take(locks).unwrap() {
+                lock = Some(l);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    let started = t0.elapsed();
+    let req = dialyzer_request(e.linters.dialyzer.as_ref().unwrap())
+        .env("LINT_DEMO_PLT_CORE", core.as_os_str())
+        .env("HEX_OFFLINE", "1");
+    let h = e.queue.submit(&e.token, &e.tc, req).unwrap();
+    let mut progress = Progress::default();
+    let mut shared_steps = Vec::new();
+    let mut released = None;
+    let (mut at, mut partial) = (0u64, String::new());
+    loop {
+        let done = matches!(h.state(), Some(ide_mix::jobs::JobState::Finished(_)));
+        if let Some(o) = h.stream_output(Stream::Stdout, at) {
+            at = o.next;
+            partial.push_str(&String::from_utf8_lossy(&o.bytes));
+            while let Some(i) = partial.find('\n') {
+                let line: String = partial.drain(..=i).collect();
+                progress.feed(&line);
+                let l = line.trim();
+                if !progress.shared_plts_done
+                    && (l.starts_with("Creating ")
+                        || l.starts_with("Copying ")
+                        || l.contains(" modules "))
+                {
+                    shared_steps.push(l.to_owned());
+                }
+            }
+        }
+        if progress.shared_plts_done && released.is_none() {
+            released = Some(t0.elapsed());
+        }
+        if progress.shared_plts_done && lock.take().is_some() {
+            eprintln!(
+                "  {}: past the shared PLTs at {:.1} s",
+                e.root.display(),
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        if done {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(lock);
+    let rec = h.wait(T).unwrap();
+    assert!(rec.outcome.success(), "dialyzer: {}", text(&h, None));
+    let warnings = dialyzer::parse(
+        &text(&h, Some(Stream::Stderr)),
+        &e.linters.dialyzer.as_ref().unwrap().cwd,
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:#?}");
+    let ended = t0.elapsed();
+    (
+        progress,
+        shared_steps,
+        [started, released.unwrap_or(ended), ended],
+    )
+}
+
+/// ADR 1163: two projects whose first runs start together, on one fresh core PLT folder
+/// (`plt_core_path`, as `MIX_HOME` is by default). Without the lock both build the Erlang
+/// and Elixir PLTs at once, into the same files (main: each core PLT built twice,
+/// concurrently). With it the second run waits until the first is on its own PLT, then
+/// finds the Erlang PLT built; its steps on the shared PLTs (Dialyxir may still add to the
+/// Elixir one) never overlap the first run's. `IRIDIS_PLT_RACE_UNLOCKED=1` runs main's way.
+#[test]
+#[ignore = "needs Elixir on PATH; run with IRIDIS_ELIXIR_TESTS=1"]
+fn two_first_runs_build_the_shared_plts_once() {
+    if !enabled() {
+        return;
+    }
+    let locked = std::env::var_os("IRIDIS_PLT_RACE_UNLOCKED").is_none();
+    let a = env("plt-race-a");
+    let b = env("plt-race-b");
+    for e in [&a, &b] {
+        let _ = std::fs::remove_dir_all(e.root.join("priv").join("plts"));
+    }
+    let core = a.root.parent().unwrap().join("plt-race-core");
+    let locks = a.root.parent().unwrap().join("plt-race-locks");
+    let _ = std::fs::remove_dir_all(&core);
+    std::fs::create_dir_all(&core).unwrap();
+    let t0 = Instant::now();
+    let (ra, rb) = std::thread::scope(|s| {
+        let ja = s.spawn(|| dialyzer_run_gated(&a, &core, &locks, locked, t0));
+        let jb = s.spawn(|| dialyzer_run_gated(&b, &core, &locks, locked, t0));
+        (ja.join().unwrap(), jb.join().unwrap())
+    });
+    for (name, (p, steps, [started, released, ended])) in [("a", &ra), ("b", &rb)] {
+        eprintln!(
+            "run {name}: started {:.1} s, past the shared PLTs {:.1} s, ended {:.1} s, built {:?}",
+            started.as_secs_f64(),
+            released.as_secs_f64(),
+            ended.as_secs_f64(),
+            p.built
+        );
+        for s in steps {
+            eprintln!("    {s}");
+        }
+    }
+    let ([a0, a1, _], [b0, b1, _]) = (ra.2, rb.2);
+    assert!(
+        a1 <= b0 || b1 <= a0,
+        "the runs worked on the shared PLTs at the same time: a {a0:?}..{a1:?}, b {b0:?}..{b1:?}"
+    );
+    let built = |part| {
+        [&ra.0, &rb.0]
+            .iter()
+            .filter(|p| p.built.iter().any(|(b, _)| *b == part))
+            .count()
+    };
+    assert_eq!(built(PltPart::Erlang), 1, "the Erlang PLT built once");
+    assert_eq!(built(PltPart::Deps), 2, "each project builds its own");
+    let _ = std::fs::remove_dir_all(&core);
 }

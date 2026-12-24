@@ -971,14 +971,25 @@ impl RuntimeService {
                     } else {
                         "iridis-run-stderr"
                     };
-                    spawn_reader(name, r, move |chunk| {
-                        lock(&b).push(chunk);
-                        feed_diag(&d, &wd, chunk);
-                        if let Some(t) = out_tap.as_mut() {
-                            t.feed(chunk);
-                        }
-                        let _ = wk.try_send(());
-                    });
+                    let (b_end, wk_end) = (b.clone(), wk.clone());
+                    spawn_reader(
+                        name,
+                        r,
+                        move |chunk| {
+                            lock(&b).push(chunk);
+                            feed_diag(&d, &wd, chunk);
+                            if let Some(t) = out_tap.as_mut() {
+                                t.feed(chunk);
+                            }
+                            let _ = wk.try_send(());
+                        },
+                        // The output ended: lines held for a redraw go to the readable
+                        // view (ADR 1161).
+                        move || {
+                            lock(&b_end).settle();
+                            let _ = wk_end.try_send(());
+                        },
+                    );
                 }
                 ConsoleData::Log(buf)
             }
@@ -1888,6 +1899,7 @@ fn spawn_reader(
     name: &str,
     mut r: impl Read + Send + 'static,
     mut on_chunk: impl FnMut(&[u8]) + Send + 'static,
+    on_end: impl FnOnce() + Send + 'static,
 ) {
     let _ = std::thread::Builder::new()
         .name(name.to_owned())
@@ -1899,6 +1911,7 @@ fn spawn_reader(
                     Ok(n) => on_chunk(&buf[..n]),
                 }
             }
+            on_end();
         });
 }
 

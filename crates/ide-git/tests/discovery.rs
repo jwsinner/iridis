@@ -206,14 +206,15 @@ fn hidden_worktrees_and_edited_submodules() {
     write(&w, "apps/web/mix.exs", "changed\n");
     assert_eq!(our_status(&status(&l)), git_status(&w, &[]));
     assert_eq!(our_status(&status(&l)).len(), 1);
-    // The main checkout is not confused by the worktree inside it. (Unignored, git
-    // collapses the folder holding only the worktree to `.worktrees/`, while the walk
-    // stops at the worktree itself, `.worktrees/b`: one entry either way; the usual setup
-    // ignores the folder, as here.)
+    // The main checkout is not confused by the worktree inside it. Unignored, the folder
+    // holding only the worktree is listed as git lists it, `.worktrees/` (ADR 1162; on
+    // main the walk stopped at the worktree itself, `.worktrees/b`); the usual setup
+    // ignores the folder, as here.
     let m = open(d.path());
     assert_eq!(m.info().kind, RepoKind::Main);
     let untracked: Vec<_> = our_status(&status(&m)).into_iter().map(|e| e.1).collect();
-    assert_eq!(untracked, [".worktrees/b"]);
+    assert_eq!(untracked, [".worktrees"]);
+    assert_eq!(our_status(&status(&m)), git_status(d.path(), &[]));
     std::fs::write(d.path().join(".git/info/exclude"), ".worktrees/\n").unwrap();
     let m = open(d.path());
     assert_eq!(our_status(&status(&m)), git_status(d.path(), &[]));

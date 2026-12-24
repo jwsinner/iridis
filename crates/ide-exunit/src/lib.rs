@@ -58,4 +58,4 @@ pub use stale::{
     DEFAULT_DEBOUNCE, MTIME_SETTLE, StaleContext, StaleDecision, StaleRunner, StaleScheduler,
     StaleSettings,
 };
-pub use target::{Target, TargetCommand, TargetError};
+pub use target::{Target, TargetCommand, TargetError, UNSAVED_NOTE};

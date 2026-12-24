@@ -85,7 +85,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 ### Run dock, IEx and terminal [C-06]
 
 - An IEx configuration cannot keep IEx's own options (`--sname`, `--dot-iex`, `--erl`). Use a Custom configuration with the program `iex`; the form says so.
-- In a run's console, a program that moves the cursor up to redraw and then down again (`ESC [ B`) to keep the lines below loses those lines. A cursor-up never reaches more than 100 lines above the end.
+- A run's console redraws within a 100-line screen: a cursor-up never reaches further than 100 lines above the end.
 
 ### Formatting [C-07]
 
@@ -94,8 +94,8 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Runner and reruns [D-02]
 
-- Run Without Saving runs the file on disk while the selection comes from the editor's text. After an unsaved edit above a test, a location can select a neighbouring test.
 - With two test modules in one file that both have a test of the same name, Run Test on one runs both. The note says so.
+- Run Without Saving selects a test in an unsaved file by its name: a test renamed or added only in the editor is not on disk, so the run says No tests ran.
 
 ### Debugger polish from DBG-05/07/10 [DBG-13]
 
@@ -148,7 +148,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - The terminal is not recognised continuously: it has links and **Open Last Error in Readable View** only, as the ticket says.
 - Pasted text and the dock classify frames by the folder's own apps (`apps/*`, the folder name) only.
 - Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
-- Multi-line progress that redraws with cursor movement shows each frame in the readable view (the run console keeps only the last frame). Its lines are bounded at 64 KiB.
+- A multi-line progress display that redraws with cursor movement shows its first and its last frame in the readable view (the model is append-only); the run console shows only the last.
 
 ### Actionable errors: jump to the suspect line, offer the fix [O-02]
 
@@ -164,9 +164,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Git: stage, commit, blame, branches [C-09b]
 
-- The editor's gutter markers compare the buffer with the base without git's checkout form, so under an end-of-line mismatch (an LF file under `eol=crlf`) every line is marked until the file is saved in checkout form (left for the editor's line-ending work, batch K).
 - On a case-insensitive file system (macOS by default) git does not see a case-only rename made in Files (`core.ignorecase`); use `git mv` in the terminal.
-- An untracked folder that holds only a nested repository or worktree is listed as that repository's folder (`.worktrees/b`), where `git status` lists the parent (`.worktrees/`).
 - No inline end-of-line blame: blame is the gutter column only (the editor has no end-of-line text yet).
 - Blame Line opens the commit view, not a popup.
 - Lines edited since the blame show "Not Committed Yet" until the next save.
@@ -177,7 +175,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Credo and Dialyzer in Problems [C-22]
 
-- Two projects building the same core PLT in one `MIX_HOME` at the same moment can race, because Dialyzer writes the PLT in place.
+- A `mix dialyzer` started outside Iridis (a terminal, a script) does not take Iridis's PLT lock, so it can still race an Iridis run on the shared PLTs. Only Dialyxir or OTP writing PLTs atomically fixes that.
 - Dialyzer on save (on demand only, as specified).
 - A UI override of Credo's `strict:` (`.credo.exs` decides).
 - Disable for several lines or for the file.
@@ -243,9 +241,5 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Visual design pass: a polished native feel [U-01]
 
-- The Runtime header's "…" sits at the end of the row, not right after the last field shown (`hf-runtime-header-after.png`).
-- At 1280×720 the debugger's Breakpoints tab cuts the end of a long location, e.g. "product_controller.ex:7" (1280×720 dark, Breakpoints).
-- At 1280×720 a Packages row with a long name still cuts its lock text, e.g. `phoenix_live_reload ~> 1.2 · locked 1…`. The tooltip has it all.
-- Generate's field hint "Array items: string, integer, boolean, decimal, floa…" is cut at 1440×900 (`hf-generate-options-after.png`).
-- The Keys sheet says "Keys for Workspace" when the window itself has the keyboard (no panel focused).
-- The Supervision graph's minimap covers the bottom-right corner of the canvas, over nodes when the graph is taller than the view (`hg-graph-first-view-after.png`).
+- At 1280×720 with the Files sidebar, the Console dock and the inspector open, the Supervision graph opens with the application cards cut at the canvas's left edge (its first view keeps reading distance from the graph's start).
+- Packages rows put the lock before the requirement, unlike `mix.exs`; the tooltip has the whole line.

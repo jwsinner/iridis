@@ -274,6 +274,101 @@ impl Camera {
     }
 }
 
+/// A corner of the canvas the minimap can sit in (ADR 1169).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corner {
+    #[default]
+    BottomRight,
+    TopRight,
+    BottomLeft,
+    TopLeft,
+}
+
+impl Corner {
+    /// In the order they are preferred.
+    pub const ALL: [Corner; 4] = [
+        Corner::BottomRight,
+        Corner::TopRight,
+        Corner::BottomLeft,
+        Corner::TopLeft,
+    ];
+
+    /// The minimap (`mm` big) in this corner of a canvas `size` big, `margin` from its
+    /// edges; at the bottom it also keeps `bottom_clear` free on the left, where the
+    /// footer is.
+    pub fn rect(self, size: Pt, mm: Pt, margin: f32, bottom_clear: f32) -> Rect {
+        let right = size.x - mm.x - margin;
+        let bottom = size.y - mm.y - margin;
+        let (x, y) = match self {
+            Corner::BottomRight => (right, bottom),
+            Corner::TopRight => (right, margin),
+            Corner::BottomLeft => (margin, bottom - bottom_clear),
+            Corner::TopLeft => (margin, margin),
+        };
+        Rect {
+            x,
+            y,
+            w: mm.x,
+            h: mm.y,
+        }
+    }
+}
+
+/// Where the minimap sits (ADR 1169): it stays in `prev` while no card in view is under
+/// it; otherwise it moves to the allowed corner (`allowed`, in [`Corner::ALL`] order: the
+/// legend takes the top left) with the fewest cards under it, the earliest on a tie, and
+/// stays put when `prev` is as good as any. Allocates nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn minimap_corner(
+    place: &Placement,
+    cam: &Camera,
+    cards: &[u32],
+    size: Pt,
+    mm: Pt,
+    margin: f32,
+    bottom_clear: f32,
+    allowed: [bool; 4],
+    prev: Corner,
+) -> Corner {
+    let rects = Corner::ALL.map(|c| c.rect(size, mm, margin, bottom_clear));
+    let mut under = [0u32; 4];
+    for &v in cards {
+        let c = place.card(v);
+        let at = cam.to_screen(Pt { x: c.x, y: c.y });
+        let r = Rect {
+            x: at.x,
+            y: at.y,
+            w: c.w * cam.zoom,
+            h: c.h * cam.zoom,
+        };
+        for (n, m) in under.iter_mut().zip(&rects) {
+            if r.intersects(m) {
+                *n += 1;
+            }
+        }
+    }
+    let ix = |c: Corner| Corner::ALL.iter().position(|&a| a == c).unwrap_or(0);
+    let prev_n = if allowed[ix(prev)] {
+        Some(under[ix(prev)])
+    } else {
+        None
+    };
+    if prev_n == Some(0) {
+        return prev;
+    }
+    let mut best: Option<(u32, Corner)> = None;
+    for (i, &c) in Corner::ALL.iter().enumerate() {
+        if allowed[i] && best.is_none_or(|(n, _)| under[i] < n) {
+            best = Some((under[i], c));
+        }
+    }
+    match (best, prev_n) {
+        (Some((n, _)), Some(p)) if p <= n => prev,
+        (Some((_, c)), _) => c,
+        (None, _) => prev,
+    }
+}
+
 /// What a frame draws: node indices whose card or incoming edge is in view.
 #[derive(Clone, Debug, Default)]
 pub struct Visible {
@@ -638,6 +733,7 @@ mod tests {
         let mut vis = Visible::default();
         let mut raster = Raster::default();
         let mut cam = Camera::fit(p.bounds, size, 24., 1.);
+        let mut corner = Corner::default();
         cull(&m, &p, &cam, size, &mut vis);
         raster.reset(size);
         ide_perf::assert_allocs!(0, || {
@@ -649,8 +745,107 @@ mod tests {
                 for &v in &vis.cards {
                     let _ = raster.claim(cam.to_screen(p.center(v)));
                 }
+                corner = minimap_corner(
+                    &p,
+                    &cam,
+                    &vis.cards,
+                    size,
+                    Pt { x: 196., y: 128. },
+                    12.,
+                    36.,
+                    [true; 4],
+                    corner,
+                );
             }
         });
+    }
+
+    /// ADR 1169: the minimap leaves the bottom right when cards are under it there, goes
+    /// where none are, and does not hop back and forth while the view moves a little.
+    #[test]
+    fn the_minimap_sits_where_no_card_is() {
+        let (m, p) = laid_out(40, 0);
+        let size = Pt { x: 900., y: 500. };
+        let mm = Pt { x: 196., y: 128. };
+        let mut vis = Visible::default();
+        let under = |cam: &Camera, vis: &Visible, c: Corner| {
+            let r = c.rect(size, mm, 12., 36.);
+            vis.cards
+                .iter()
+                .filter(|&&v| {
+                    let k = p.card(v);
+                    let at = cam.to_screen(Pt { x: k.x, y: k.y });
+                    r.intersects(&Rect {
+                        x: at.x,
+                        y: at.y,
+                        w: k.w * cam.zoom,
+                        h: k.h * cam.zoom,
+                    })
+                })
+                .count()
+        };
+        // A card right under the bottom-right corner, as when the view is panned so the
+        // workers' column runs down the right side.
+        let v = (m.len() - 1) as u32;
+        let br = Corner::BottomRight.rect(size, mm, 12., 36.);
+        let k = p.card(v);
+        let cam = Camera {
+            zoom: 1.,
+            pan: Pt {
+                x: br.x + 20. - k.x,
+                y: br.y + 20. - k.y,
+            },
+        };
+        cull(&m, &p, &cam, size, &mut vis);
+        let c = minimap_corner(
+            &p,
+            &cam,
+            &vis.cards,
+            size,
+            mm,
+            12.,
+            36.,
+            [true; 4],
+            Corner::BottomRight,
+        );
+        let at_bottom_right = under(&cam, &vis, Corner::BottomRight);
+        assert!(at_bottom_right > 0, "cards under the bottom right");
+        assert_ne!(c, Corner::BottomRight);
+        let best = Corner::ALL
+            .iter()
+            .map(|&k| under(&cam, &vis, k))
+            .min()
+            .unwrap();
+        assert_eq!(under(&cam, &vis, c), best, "{c:?}");
+        // A clear corner is kept while it stays clear.
+        assert_eq!(
+            minimap_corner(&p, &cam, &vis.cards, size, mm, 12., 36., [true; 4], c),
+            c
+        );
+        // No cards in view: the minimap stays where it is.
+        let empty = Visible::default();
+        for k in Corner::ALL {
+            assert_eq!(
+                minimap_corner(&p, &cam, &empty.cards, size, mm, 12., 36., [true; 4], k),
+                k
+            );
+        }
+        // A corner that is not allowed (the legend's) is left.
+        let no_tl = [true, true, true, false];
+        assert_ne!(
+            minimap_corner(
+                &p,
+                &cam,
+                &empty.cards,
+                size,
+                mm,
+                12.,
+                36.,
+                no_tl,
+                Corner::TopLeft
+            ),
+            Corner::TopLeft
+        );
     }
 
     #[test]
