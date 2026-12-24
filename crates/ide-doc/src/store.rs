@@ -237,6 +237,39 @@ impl DocStore {
         Some(doc)
     }
 
+    /// Closes a document, keeping its unsaved text: a dirty document's text is written as a
+    /// snapshot to `to` (a file of its own, e.g. in the recovery folder's `held/`, so a
+    /// later document of the same path cannot overwrite it), then its own snapshot is
+    /// deleted. A clean document closes as [`close`](Self::close) does. The write happens
+    /// on the snapshot thread, in order after any snapshot already queued. Returns `None`
+    /// for an unknown id; without recovery a dirty document's text is not kept (logged).
+    pub fn close_keeping(&mut self, id: DocId, to: PathBuf) -> Option<Document> {
+        let dirty = self.get_mut(id)?.refresh_dirty();
+        if !dirty {
+            return self.close(id);
+        }
+        let s = self.slots.get_mut(id.index as usize)?;
+        let doc = s.doc.take()?;
+        self.free.push(id.index);
+        let Some(w) = &self.recovery else {
+            return Some(doc);
+        };
+        let snap = doc.snapshot();
+        w.send(Job::Keep {
+            job: SnapshotJob {
+                key: doc.recovery.key,
+                doc: snap.doc,
+                version: snap.version,
+                rope: snap.rope,
+                encoding: snap.encoding,
+                path: snap.path,
+                disk: snap.disk,
+            },
+            to,
+        });
+        Some(doc)
+    }
+
     /// Saves a document on the calling thread (see [`Document::save`]); its recovery
     /// snapshot is deleted at the next tick.
     pub fn save(&mut self, id: DocId) -> Result<Version, SaveError> {

@@ -1559,6 +1559,28 @@ that fails, with a screenshot.
    cursor in that test and run it, choosing Run Without Saving. Exactly that test runs,
    and the run says it was picked by its name.
 
+## Data safety (hardening Q)
+
+Batch Q fixed nine ways to lose or corrupt files or unsaved text found by a review (ADRs
+1180–1188). Linux runs everything below in tests and journeys; these checks need a Mac.
+Report any that fails, with a screenshot.
+
+1. **Unsaved text in a trashed file.** Type in a file without saving, select it in Files
+   and press ⌘⌫. Quit at once (⌘Q): Iridis quits without asking. Start it again: the
+   recovery dialog offers the file ("the file was deleted since"); Restore puts the text in
+   a tab, and ⌘S writes the file back.
+2. **A stale `index.lock` on a network drive.** Clone a small repository onto an SMB share
+   (Finder → Go → Connect to Server), open it, and create `.git/index.lock` in Terminal
+   (`touch .git/index.lock`). Commit something in Iridis: it says the repository is locked.
+   Run **Git: Remove Stale Index Lock**: the lock is kept, and the message says the
+   repository is on a shared drive (smbfs) and to delete the file yourself. Delete it in
+   Terminal, and the commit works. Repeat on the Mac's own disk: there the command removes
+   the lock.
+3. **A project with a dev container.** In a local repository with a `.devcontainer/`
+   folder, do the same: the lock is kept, and the message names the dev container.
+4. **A long file name.** In Terminal, `touch "$(printf 'n%.0s' {1..240}).ex"` in a project.
+   Open it, type, and press ⌘S: it saves. Nothing named `.nnn…~…` stays in the folder.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

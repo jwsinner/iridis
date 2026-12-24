@@ -10,7 +10,7 @@
 //!    tells the caller to offer "Make writable and save?") or something that is not a
 //!    regular file. Nothing is touched.
 //! 3. **Write the whole new content to a temporary file** next to the target, with a name
-//!    unique per write (`.<name>.<tag>-<pid>-<seq>`), carry the target's owner, group, mode
+//!    unique per write (`.<name>.<tag>-<pid>-<seq>`; a long `<name>` is shortened, ADR 1184), carry the target's owner, group, mode
 //!    and extended attributes over, and `fsync` it. A full disk, a quota, a file-size limit
 //!    or an I/O error fails here, and the target is untouched.
 //! 4. **Rename it over the target** and `fsync` the directory (Unix).
@@ -308,19 +308,61 @@ pub fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
+/// The longest file name, in bytes, that every file system Iridis writes to accepts: 255
+/// bytes on ext4, btrfs, XFS and APFS, 255 UTF-16 units on NTFS (never more units than bytes).
+pub const NAME_MAX: usize = 255;
+
 /// The temporary file name for a write of `target`: `.<name>.<tag>-<pid>-<seq>` in its
-/// folder, `seq` unique within the process.
+/// folder, `seq` unique within the process. When that would be longer than [`NAME_MAX`]
+/// (a file whose own name is near the limit), `<name>` is cut to a prefix followed by
+/// [`name_hash`] of the whole name, so the save can still happen and the sweep can still tell
+/// which file the copy was for.
 pub fn temp_path(target: &Path, tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    let file = target.file_name().unwrap_or(std::ffi::OsStr::new("file"));
+    let suffix = format!(
+        ".{tag}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
     let mut name = OsString::from(".");
-    name.push(target.file_name().unwrap_or(std::ffi::OsStr::new("file")));
-    name.push(".");
-    name.push(tag);
-    name.push("-");
-    name.push(std::process::id().to_string());
-    name.push("-");
-    name.push(SEQ.fetch_add(1, Ordering::Relaxed).to_string());
+    let room = NAME_MAX.saturating_sub(1 + suffix.len());
+    if file.len() <= room {
+        name.push(file);
+    } else {
+        let hash = name_hash(file);
+        let lossy = file.to_string_lossy();
+        let mut cut = room.saturating_sub(hash.len()).min(lossy.len());
+        while !lossy.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        name.push(&lossy[..cut]);
+        name.push(hash);
+    }
+    name.push(suffix);
     parent_dir(target).join(name)
+}
+
+/// `~` and 16 hex digits of a hash of `name` (FNV-1a, 64 bits): how a shortened temporary
+/// name ([`temp_path`]) ends its name part.
+pub fn name_hash(name: &std::ffi::OsStr) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.as_encoded_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("~{h:016x}")
+}
+
+/// Whether `part`, the name part of a temporary file's name, stands for the file named
+/// `name`: it is the name itself, or the shortened form [`temp_path`] writes for a long one.
+pub fn temp_part_is_for(part: &str, name: &std::ffi::OsStr) -> bool {
+    if name.to_str() == Some(part) {
+        return true;
+    }
+    let hash = name_hash(name);
+    part.strip_suffix(hash.as_str())
+        .is_some_and(|prefix| name.to_string_lossy().starts_with(prefix))
 }
 
 fn parent_dir(p: &Path) -> &Path {
@@ -470,10 +512,43 @@ fn carry_metadata(orig: &fs::Metadata, target: &Path, tmp: &File) -> Option<InPl
     None
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn carry_metadata(orig: &fs::Metadata, target: &Path, tmp: &File) -> Option<InPlace> {
+    // A rename would split hard links, as on Unix (ADR 1071; the count from the handle,
+    // ADR 1186).
+    if link_count(target) > 1 {
+        return Some(InPlace::HardLinks);
+    }
+    // The read-only attribute was refused above; other attributes, ACLs and alternate data
+    // streams are not carried (ADR 1071).
+    let _ = tmp.set_permissions(orig.permissions());
+    None
+}
+
+/// The number of hard links to `path` (NTFS), from its handle; 1 when it cannot be read
+/// (FAT has no links, and a file that cannot be opened is written as before).
+#[cfg(windows)]
+fn link_count(path: &Path) -> u32 {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // No access rights are needed to read a file's information; share everything so an
+    // editor or scanner holding the file is not disturbed.
+    let f = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        OpenOptions::new().access_mode(0).share_mode(7).open(path)
+    };
+    let Ok(f) = f else { return 1 };
+    // SAFETY: a zeroed plain-data struct, filled by the call below.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `f` is an open file for the whole call, and `info` is the struct it expects.
+    let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
+    if ok == 0 { 1 } else { info.nNumberOfLinks }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn carry_metadata(orig: &fs::Metadata, _: &Path, tmp: &File) -> Option<InPlace> {
-    // Windows: the read-only attribute was refused above; other attributes, ACLs and
-    // alternate data streams are not carried (ADR 1071).
     let _ = tmp.set_permissions(orig.permissions());
     None
 }
@@ -599,6 +674,28 @@ mod tests {
             temp_path(Path::new("a.ex"), "t").parent(),
             Some(Path::new("."))
         );
+    }
+
+    #[test]
+    fn long_names_are_shortened_with_a_hash() {
+        let short = "a.ex";
+        let n = temp_path(Path::new(short), "iridis-save");
+        // Short names are as before (the sweep reads older copies too).
+        assert!(n.to_string_lossy().contains("/.a.ex.iridis-save-"), "{n:?}");
+        let long = format!("{}.ex", "x".repeat(250));
+        let t = temp_path(Path::new(&long), "iridis-settings");
+        let tn = t.file_name().unwrap().to_str().unwrap().to_owned();
+        assert!(tn.len() <= NAME_MAX, "{}", tn.len());
+        let hash = name_hash(std::ffi::OsStr::new(&long));
+        assert!(tn.contains(&format!("{hash}.iridis-settings-")), "{tn}");
+        let part = &tn[1..tn.find(".iridis-settings-").unwrap()];
+        assert!(temp_part_is_for(part, std::ffi::OsStr::new(&long)));
+        assert!(!temp_part_is_for(part, std::ffi::OsStr::new("other.ex")));
+        assert!(!temp_part_is_for(
+            part,
+            std::ffi::OsStr::new(&format!("{long}x"))
+        ));
+        assert!(temp_part_is_for(short, std::ffi::OsStr::new(short)));
     }
 
     #[test]

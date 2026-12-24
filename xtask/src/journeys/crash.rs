@@ -878,9 +878,31 @@ fn mid_commit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -
             st["changes"]["busy"].is_null()
         })?;
         std::thread::sleep(Duration::from_millis(300));
-        if lock.exists() {
-            // Only where another git runs on the machine (outside a container): Iridis
-            // keeps the lock then, by design.
+        // In a container (the Linux run container), a git outside it would be invisible to
+        // Iridis's process scan: the lock is kept, and the message says why (ADR 1185).
+        let sandboxed =
+            Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists();
+        // The first line is the outcome's text; the reason is in its detail.
+        let said = st["changes"]["outcome"]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if sandboxed && !lock.exists() {
+            return Err(
+                "Git: Remove Stale Index Lock removed the lock from inside a container, where a \
+                 git outside it cannot be seen"
+                    .into(),
+            );
+        }
+        if sandboxed {
+            if !said.contains("container") || !said.contains("delete the file yourself") {
+                return Err(format!("the kept lock's message: {said:?}"));
+            }
+            notes.push(format!("in a container the lock was kept: {said}"));
+            std::fs::remove_file(&lock).map_err(|e| e.to_string())?;
+        } else if lock.exists() {
+            // Only where another git runs on the machine: Iridis keeps the lock then, by
+            // design.
             notes.push(format!(
                 "the lock was kept (another git runs here): {}",
                 st["changes"]["outcome"]

@@ -11,9 +11,12 @@
 //!    lost (the user saved elsewhere, or undid back to the saved text).
 //! 2. The rest move to `<data>/recovery/held/` before this session's store can write a
 //!    snapshot under the same name (snapshot names derive from the file's path), so editing
-//!    that file again cannot overwrite the text waiting for a decision.
+//!    that file again cannot overwrite the text waiting for a decision. A move never replaces
+//!    a held snapshot (ADR 1181): one with the same text makes the new one a duplicate; one
+//!    with other text stays, and the new one gets the next free name.
 //! 3. Everything in `held/` (including ones the user put off last time) is offered in the
-//!    recovery dialog. Restore applies the text to the file's tab as an undoable edit, then
+//!    recovery dialog, the newest snapshot of each file first (older ones are said to be
+//!    kept, and offered once it is restored or discarded). Restore applies the text to the file's tab as an undoable edit, then
 //!    deletes the held snapshot; Discard deletes it; Decide Later leaves it for the next start
 //!    or the "Restore Unsaved Changes…" command.
 //!
@@ -58,7 +61,17 @@ pub fn instance_dir() -> Option<PathBuf> {
 
 /// Creates `root/run-<pid>-<n>/` and locks its `owner.lock`. The returned file holds the
 /// lock: keep it for the process's lifetime.
+///
+/// A triage in another Iridis can run between the folder and its lock (ADR 1183). It never
+/// takes a folder whose lock it cannot get, and it takes one without a lock file by making
+/// and locking that file itself, so the two cannot both win: a claim that finds the lock
+/// taken, or its folder removed, moves on to the next name.
 pub(crate) fn claim(root: &Path) -> std::io::Result<(PathBuf, File)> {
+    claim_with(root, &|_| {})
+}
+
+/// [`claim`], with `between` called after the folder is made and before its lock (tests).
+fn claim_with(root: &Path, between: &dyn Fn(&Path)) -> std::io::Result<(PathBuf, File)> {
     for n in 0u32..64 {
         let d = root.join(format!("{RUN}{}-{n}", std::process::id()));
         match std::fs::create_dir_all(root).and_then(|()| std::fs::create_dir(&d)) {
@@ -66,12 +79,29 @@ pub(crate) fn claim(root: &Path) -> std::io::Result<(PathBuf, File)> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
-        let f = std::fs::OpenOptions::new()
+        between(&d);
+        let f = match std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(d.join(OWNER))?;
-        f.try_lock().map_err(std::io::Error::from)?;
+            .open(d.join(OWNER))
+        {
+            Ok(f) => f,
+            // A triage took the folder (it looked dead) and removed it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        match f.try_lock() {
+            Ok(()) => {}
+            // A triage holds it and will remove the folder: not ours.
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+        // Locked, but a triage may have removed the folder just before (it removes the
+        // lock file while holding the lock): then this lock is on a file no one sees.
+        if !d.join(OWNER).exists() {
+            continue;
+        }
         return Ok((d, f));
     }
     Err(std::io::Error::other("no free recovery folder name"))
@@ -88,7 +118,9 @@ pub fn release_instance_dir() {
 }
 
 /// The folders to triage: `root` itself (an older build's layout) and every `run-*` folder
-/// whose owner is gone (its lock could be taken; the lock file is returned to hold it).
+/// whose owner is gone (its lock could be taken; the lock file is returned to hold it). A
+/// folder without a lock file (its owner died before making one, or is making it right
+/// now) gets one, locked here: whichever of the two locks first owns the folder.
 fn dead_folders(root: &Path) -> Vec<(PathBuf, Option<File>)> {
     let mut out = vec![(root.to_path_buf(), None)];
     let Ok(rd) = std::fs::read_dir(root) else {
@@ -99,7 +131,12 @@ fn dead_folders(root: &Path) -> Vec<(PathBuf, Option<File>)> {
         if !p.is_dir() || !e.file_name().to_string_lossy().starts_with(RUN) {
             continue;
         }
-        match std::fs::OpenOptions::new().write(true).open(p.join(OWNER)) {
+        let opened = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(p.join(OWNER));
+        match opened {
             Ok(f) => match f.try_lock() {
                 Ok(()) => out.push((p, Some(f))),
                 Err(std::fs::TryLockError::WouldBlock) => {
@@ -109,8 +146,6 @@ fn dead_folders(root: &Path) -> Vec<(PathBuf, Option<File>)> {
                     log::warn!("recovery: cannot check {}: {e}", p.display());
                 }
             },
-            // Died between creating the folder and its lock file.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => out.push((p, None)),
             Err(e) => log::warn!("recovery: cannot check {}: {e}", p.display()),
         }
     }
@@ -121,6 +156,25 @@ fn held_dir(dir: &Path) -> PathBuf {
     dir.join("held")
 }
 
+/// A new file name in `held/` for the unsaved text of a document closed without its tab
+/// (a tab kept after Move to Trash whose Undo ended, or at quit; ADR 1180): `kept-<pid>-<n>`,
+/// unique, never a name a running session's snapshots use. `None` without a data folder.
+pub fn kept_path() -> Option<PathBuf> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let held = held_dir(&dir()?);
+    let pid = std::process::id();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    loop {
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = held.join(format!("kept-{pid}-{now}-{n}.snap"));
+        if !p.exists() {
+            return Some(p);
+        }
+    }
+}
+
 /// One recovered file offered to the user.
 pub struct Offer {
     /// The snapshot (`path` is always set: untitled buffers are not offered yet).
@@ -129,6 +183,8 @@ pub struct Offer {
     pub disk_changed: bool,
     /// The file no longer exists.
     pub missing: bool,
+    /// Older held snapshots of the same file, kept and offered after this one (ADR 1181).
+    pub older: usize,
 }
 
 /// Triage on a background thread; the receiver yields the offers (possibly none).
@@ -163,11 +219,13 @@ pub fn triage(dir: &Path) -> Vec<Offer> {
                     }
                 }
             });
-            drop(lock);
+            // The lock file goes while it is still held, so a claim of this folder that
+            // raced with this triage cannot lock it after (ADR 1183).
             if recovery::scan(&folder).is_ok_and(|v| v.is_empty()) {
                 let _ = std::fs::remove_file(folder.join(OWNER));
                 let _ = std::fs::remove_dir(&folder);
             }
+            drop(lock);
         }
     }
     offers(&held)
@@ -199,17 +257,52 @@ fn triage_folder(dir: &Path, held: &Path) {
             }
             continue;
         }
-        let to = held.join(file.file_name().unwrap_or_default());
-        let moved = std::fs::create_dir_all(held).and_then(|()| {
-            if to.exists() {
-                // An older held snapshot of the same file: the newer one supersedes it.
-                std::fs::remove_file(&to)?;
-            }
-            std::fs::rename(&file, &to)
-        });
-        if let Err(e) = moved {
+        if let Err(e) = hold(&file, &rec, held) {
             log::warn!("recovery: cannot hold {}: {e}", file.display());
         }
+    }
+}
+
+/// Moves the snapshot `file` (read as `rec`) into `held`, never over another (ADR 1181): a
+/// held snapshot with the same text makes this one a duplicate, which is deleted; one with
+/// other text stays, and this one gets the next free name (`<key>-<n>.snap`).
+fn hold(file: &Path, rec: &Recovered, held: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(held)?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name.strip_suffix(".snap").unwrap_or(&name).to_owned();
+    for n in 0u32..1000 {
+        let to = if n == 0 {
+            held.join(format!("{stem}.snap"))
+        } else {
+            held.join(format!("{stem}-{n}.snap"))
+        };
+        if to.exists() {
+            match recovery::read(&to) {
+                Ok(old) if old.path == rec.path && old.text == rec.text => {
+                    log::info!("recovery: {:?} already held with this text", rec.path);
+                    return std::fs::remove_file(file);
+                }
+                _ => continue,
+            }
+        }
+        match place(file, &to) {
+            Ok(()) => return Ok(()),
+            // Another triage took the name a moment ago: try the next.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no free name in the held folder"))
+}
+
+/// Renames `from` to `to` without replacing what is there: a hard link (which fails if `to`
+/// exists) and an unlink, or a checked rename where links are not supported.
+fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => std::fs::remove_file(from),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if to.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(from, to),
     }
 }
 
@@ -243,14 +336,27 @@ fn offers(held: &Path) -> Vec<Offer> {
         }
         let missing = !path.exists();
         let disk_changed = !missing && rec.disk_changed().unwrap_or(true);
-        out.push(Offer {
-            rec,
-            disk_changed,
-            missing,
-        });
+        let when = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        out.push((
+            when,
+            Offer {
+                rec,
+                disk_changed,
+                missing,
+                older: 0,
+            },
+        ));
     }
-    out.sort_by(|a, b| a.rec.path.cmp(&b.rec.path));
-    out
+    // One offer per file: its newest snapshot, the rest kept for later (ADR 1181).
+    out.sort_by(|(wa, a), (wb, b)| a.rec.path.cmp(&b.rec.path).then(wb.cmp(wa)));
+    let mut offered: Vec<Offer> = Vec::new();
+    for (_, o) in out {
+        match offered.last_mut() {
+            Some(last) if last.rec.path == o.rec.path => last.older += 1,
+            _ => offered.push(o),
+        }
+    }
+    offered
 }
 
 /// The snapshot's text is exactly the file's current text.
@@ -356,6 +462,125 @@ mod tests {
         assert_eq!(offers[0].rec.text, "# A's unsaved\ndefmodule A do\nend\n");
         assert!(!mine.exists(), "the dead folder is cleaned up");
         offers[0].rec.discard().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    /// A snapshot in a folder of a process that is gone, as a crash leaves it.
+    fn dead_snapshot(rdir: &Path, file: &Path, text: &str) {
+        let (mine, lock) = claim(rdir).unwrap();
+        let mut store = DocStore::with_recovery(mine).unwrap();
+        let id = store.open(file).unwrap();
+        let len = store.get(id).unwrap().len();
+        store.get_mut(id).unwrap().replace(0..len, text).unwrap();
+        assert!(store.snapshot_all(std::time::Duration::from_secs(5)));
+        std::mem::forget(store);
+        drop(lock);
+    }
+
+    /// Triage until the dead folders are taken (a forked child may hold a lock's copy for a
+    /// moment, as in `a_running_instance_keeps_its_snapshots`).
+    fn triage_settled(rdir: &Path) -> Vec<Offer> {
+        for _ in 0..100 {
+            let offers = triage(rdir);
+            let left = std::fs::read_dir(rdir)
+                .map(|rd| {
+                    rd.flatten()
+                        .any(|e| e.file_name().to_string_lossy().starts_with(RUN))
+                })
+                .unwrap_or(false);
+            if !left {
+                return offers;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        triage(rdir)
+    }
+
+    fn held_texts(rdir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = recovery::scan(&rdir.join("held"))
+            .unwrap()
+            .into_iter()
+            .filter_map(|(_, r)| r.ok().map(|r| r.text))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Hardening Q (finding 2): a held snapshot is never replaced by another of the same
+    /// file that holds different text. A: two instances die with the same file dirty. B:
+    /// Decide Later, the file is edited again, and that session dies too. On main the move
+    /// into `held/` removed the one already there: one text survived.
+    #[test]
+    fn held_snapshots_of_one_file_are_all_kept() {
+        let tmp = std::env::temp_dir().join(format!("hq-recovery-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let rdir = tmp.join("recovery");
+        let a = tmp.join("a.ex");
+        std::fs::write(&a, "defmodule A do\nend\n").unwrap();
+        // A: two dead instances, each with its own unsaved text of a.ex.
+        dead_snapshot(&rdir, &a, "# first window\n");
+        dead_snapshot(&rdir, &a, "# second window\n");
+        let offers = triage_settled(&rdir);
+        assert_eq!(
+            held_texts(&rdir),
+            ["# first window\n", "# second window\n"],
+            "a held text was deleted"
+        );
+        // One row per file: the newest, saying an older one is kept.
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].older, 1);
+        // B: Decide Later (nothing done), then a.ex is edited again and that session dies.
+        dead_snapshot(&rdir, &a, "# after Decide Later\n");
+        let offers = triage_settled(&rdir);
+        assert_eq!(held_texts(&rdir).len(), 3, "{:?}", held_texts(&rdir));
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].older, 2);
+        // The same text twice is kept once.
+        dead_snapshot(&rdir, &a, "# after Decide Later\n");
+        triage_settled(&rdir);
+        assert_eq!(held_texts(&rdir).len(), 3);
+        // Restoring (or discarding) the one offered leaves the others offered next.
+        offers[0].rec.discard().unwrap();
+        let next = offers_in(&rdir);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].older, 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn offers_in(rdir: &Path) -> Vec<Offer> {
+        offers(&held_dir(rdir))
+    }
+
+    /// Hardening Q (finding 4): a triage running while another Iridis is between making its
+    /// folder and locking it must not take that folder. On main a folder without its lock
+    /// file was taken as dead and removed, so the starting instance's claim failed (and its
+    /// snapshots had nowhere to go).
+    #[test]
+    fn a_folder_being_claimed_is_not_taken() {
+        let tmp = std::env::temp_dir().join(format!("hq-recovery-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let rdir = tmp.join("recovery");
+        let a = tmp.join("a.ex");
+        std::fs::write(&a, "defmodule A do\nend\n").unwrap();
+        let once = std::cell::Cell::new(false);
+        let (mine, lock) = claim_with(&rdir, &|_| {
+            // Another Iridis starts and triages right now (once).
+            if !once.replace(true) {
+                let _ = triage(&rdir);
+            }
+        })
+        .expect("the claim survives a triage in the middle");
+        assert!(mine.join(OWNER).exists());
+        // The claimed folder works and stays ours.
+        let mut store = DocStore::with_recovery(mine.clone()).unwrap();
+        let id = store.open(&a).unwrap();
+        store.get_mut(id).unwrap().insert(0, "# mine\n").unwrap();
+        assert!(store.snapshot_all(std::time::Duration::from_secs(5)));
+        assert!(triage(&rdir).is_empty(), "a live folder was offered");
+        assert_eq!(recovery::scan(&mine).unwrap().len(), 1);
+        drop(store);
+        drop(lock);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

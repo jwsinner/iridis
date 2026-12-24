@@ -443,10 +443,17 @@ impl Workspace {
         if ops.is_empty() {
             return;
         }
-        if let Some(o) = ops.iter().find(|o| self.editors.read(cx).tab_dirty(&o.abs)) {
+        // A folder's files count too: discarding an untracked folder closes them (ADR 1180).
+        let dirty = ops.iter().find_map(|o| {
+            self.editors
+                .read(cx)
+                .dirty_tab_under(&o.abs)
+                .map(Path::to_path_buf)
+        });
+        if let Some(p) = dirty {
             let msg = format!(
                 "{} has unsaved edits: save or undo them before discarding its changes",
-                name_of(&o.abs)
+                name_of(&p)
             );
             self.git_notice(msg, cx);
             return;

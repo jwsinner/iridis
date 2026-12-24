@@ -1,7 +1,8 @@
 //! Temporary files a crashed or killed Iridis left behind (JB-17, ADR 1151).
 //!
 //! Every writer of user files names its temporary sibling `.<name>.<tag>-<pid>-<seq>`
-//! (ADR 1070), and older builds `.<name>.iridis-save-<pid>`. A crash between creating it
+//! (ADR 1070; a name too long for that is cut to `<prefix>~<hash>`, ADR 1184), and older
+//! builds `.<name>.iridis-save-<pid>`. A crash between creating it
 //! and renaming it leaves it in the project, where it shows in Files, in `git status` and in
 //! searches. A file is Iridis's own only when all of these hold:
 //!
@@ -151,7 +152,7 @@ pub fn sweep(candidates: &[PathBuf], trash: &Trash, now: SystemTime) -> Swept {
     let mut out = Swept::default();
     for p in candidates {
         let Some(t) = is_stale(p, now) else { continue };
-        let target = p.with_file_name(&t.target);
+        let target = target_of(p, &t.target);
         let same = match (fs::read(p), fs::read(&target)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
@@ -168,6 +169,28 @@ pub fn sweep(candidates: &[PathBuf], trash: &Trash, now: SystemTime) -> Swept {
         }
     }
     out
+}
+
+/// The file a temporary copy at `temp` was written for: `part` is its name, or the
+/// shortened form a long name gets (`<prefix>~<hash>`, ADR 1184), matched against the
+/// folder's files. A missing file yields the plain name (the copy then goes to the trash).
+fn target_of(temp: &Path, part: &str) -> PathBuf {
+    let plain = temp.with_file_name(part);
+    if plain.exists() || !part.contains('~') {
+        return plain;
+    }
+    let found = temp
+        .parent()
+        .and_then(|dir| fs::read_dir(dir).ok())
+        .and_then(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name())
+                .find(|n| n.len() > part.len() && ide_write::temp_part_is_for(part, n))
+        });
+    match found {
+        Some(n) => temp.with_file_name(n),
+        None => plain,
+    }
 }
 
 /// The candidates in one folder (not recursive): for Iridis's own state folders.
@@ -227,6 +250,51 @@ mod tests {
         ] {
             assert_eq!(p(not), None, "{not}");
         }
+    }
+
+    /// Hardening Q (finding 5): a file whose name is near the limit gets a shortened
+    /// temporary name (`.<prefix>~<hash>.<tag>-<pid>-<seq>`). The sweep still knows it as
+    /// Iridis's and finds the file it was for: an identical copy is removed (on main it went
+    /// to the trash, its file never found), a different one is trashed, and a user's file
+    /// with a `~` in its name is left alone.
+    #[cfg(target_os = "linux")] // `Trash::at`
+    #[test]
+    fn shortened_copies_of_long_names_are_matched_to_their_file() {
+        let d = TempDir::new();
+        let proj = d.path().join("proj");
+        fs::create_dir_all(&proj).unwrap();
+        let trash = Trash::at(d.path().join("trash"));
+        let dead = dead_pid();
+        let long = format!("{}.ex", "l".repeat(240));
+        let file = proj.join(&long);
+        fs::write(&file, "same\n").unwrap();
+        let other = format!("{}.ex", "m".repeat(240));
+        fs::write(proj.join(&other), "mine\n").unwrap();
+        let temp_for = |name: &str, seq: u32| {
+            let t = ide_write::temp_path(&proj.join(name), "iridis-save");
+            let n = t.file_name().unwrap().to_str().unwrap().to_owned();
+            let at = n.find(".iridis-save-").unwrap();
+            proj.join(format!("{}.iridis-save-{dead}-{seq}", &n[..at]))
+        };
+        let same = temp_for(&long, 0);
+        assert!(same.file_name().unwrap().len() <= ide_write::NAME_MAX);
+        assert!(same.to_string_lossy().contains('~'), "{same:?}");
+        fs::write(&same, "same\n").unwrap();
+        let differs = temp_for(&long, 1);
+        fs::write(&differs, "cut sho").unwrap();
+        let user = proj.join("notes~0123456789abcdef.txt");
+        fs::write(&user, "mine").unwrap();
+        let later = SystemTime::now() + MIN_AGE + Duration::from_secs(1);
+        let got = sweep(
+            &[same.clone(), differs.clone(), user.clone()],
+            &trash,
+            later,
+        );
+        assert_eq!(got.removed, std::slice::from_ref(&same));
+        assert_eq!(got.trashed, std::slice::from_ref(&differs));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "same\n");
+        assert_eq!(fs::read_to_string(proj.join(&other)).unwrap(), "mine\n");
+        assert!(user.exists());
     }
 
     /// A process that ran and is gone, for the pid in the names.

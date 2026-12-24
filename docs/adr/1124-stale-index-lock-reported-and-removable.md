@@ -1,6 +1,6 @@
 # 1124 — A stale `index.lock` is named, and removable only when no git is running
 
-**Status:** accepted
+**Status:** accepted; amended by ADR 1185 (never removed where a git Iridis cannot see may hold it)
 **Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch L, under spec §13.0 · **Tickets:** hardening L (JB-18) · **Related:** ADRs 0223, 0814
 
 ## Context

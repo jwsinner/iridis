@@ -32,6 +32,19 @@ pub(super) const UNDO_DEPTH: usize = 20;
 /// How long a delete can be undone in the app (the system trash keeps it after).
 pub(super) const UNDO_WINDOW: Duration = Duration::from_secs(10 * 60);
 
+/// [`UNDO_WINDOW`]; journeys (driver builds) can shorten it with
+/// `IRIDIS_JOURNEY_UNDO_WINDOW_SECS` to see a window end (`trash-undo`, ADR 1180).
+fn undo_window() -> Duration {
+    #[cfg(feature = "driver")]
+    if let Some(s) = std::env::var("IRIDIS_JOURNEY_UNDO_WINDOW_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_secs(s);
+    }
+    UNDO_WINDOW
+}
+
 /// The newest-last stack of undoable deletes, bounded in depth.
 pub(super) struct UndoStack<T> {
     next: u64,
@@ -283,8 +296,9 @@ impl Workspace {
         if let Some(old) = evicted {
             self.forget_deleted(old, cx);
         }
+        let window = undo_window();
         let expire = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(UNDO_WINDOW).await;
+            cx.background_executor().timer(window).await;
             this.update(cx, |this, cx| {
                 if let Some(d) = this.trash.stack.remove(id) {
                     this.forget_deleted(d, cx);
@@ -372,6 +386,8 @@ impl Workspace {
         self.trash.undoing = false;
         let mut dirs = Vec::new();
         let (mut back, mut gone, mut failed) = (0usize, 0usize, Vec::new());
+        // Items that could not come back stay undoable, with their kept tabs (ADR 1182).
+        let mut again = Vec::new();
         for (item, r) in d.items.iter().zip(&results) {
             dirs.push(item.original.parent().map(Path::to_path_buf));
             match r {
@@ -392,13 +408,36 @@ impl Workspace {
                         cx,
                     );
                 }
-                Err(e) => failed.push(e.to_string()),
+                Err(e) => {
+                    failed.push(e.to_string());
+                    again.push(item.clone());
+                }
             }
         }
         self.refresh_dirs(&dirs);
+        // Tabs still kept: those of items that failed (Undo again), and any whose path is
+        // open in another tab now (they cannot come back; their text is kept, ADR 1180).
+        let left = self.editors.read(cx).still_parked(&d.parked);
+        let (retry, stuck): (Vec<ParkId>, Vec<ParkId>) = if again.is_empty() {
+            (Vec::new(), left)
+        } else {
+            let keep: Vec<ParkId> = {
+                let e = self.editors.read(cx);
+                left.iter()
+                    .copied()
+                    .filter(|id| again.iter().any(|item| e.parked_under(*id, &item.original)))
+                    .collect()
+            };
+            let stuck = left.into_iter().filter(|id| !keep.contains(id)).collect();
+            (keep, stuck)
+        };
         let trash = Trash::display_name();
         let msg = if !failed.is_empty() {
-            format!("Could not restore {}: {}", d.label, failed.join("; "))
+            format!(
+                "Could not restore {}: {}. Undo tries again",
+                d.label,
+                failed.join("; ")
+            )
         } else if gone > 0 && back == 0 {
             format!("{} is no longer in the {trash}", d.label)
         } else if gone > 0 {
@@ -409,7 +448,23 @@ impl Workspace {
         } else {
             format!("Restored {}", d.label)
         };
-        self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+        if !again.is_empty() {
+            log::info!(
+                "undo: {} item(s) stay undoable after a failed restore",
+                again.len()
+            );
+            let label = d.label.clone();
+            self.push_deleted(again, retry, label, cx);
+            self.status.update(cx, |s, cx| {
+                s.notice_with_action(msg.into(), "Undo".into(), cx)
+            });
+        } else {
+            self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+        }
+        if !stuck.is_empty() {
+            self.editors
+                .update(cx, |e, cx| e.discard_parked(&stuck, cx));
+        }
     }
 
     /// The original path is taken: Keep Both (restore beside) or Replace (what is there goes

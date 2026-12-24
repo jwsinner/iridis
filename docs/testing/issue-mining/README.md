@@ -31,6 +31,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | L: Mix, toolchain, processes and git | IEX-01, IEX-06, IEX-09, IEX-10, IEX-18; ELS-03, ELS-05–11; JB-18, JB-22–28; VSC-18, VSC-23; ZED-09, ZED-19, ZED-30, ZED-33, ZED-36, ZED-38, ZED-43; EXP-08 | Merged (ADRs 1120–1129); verdicts below; Mac and Windows checks in the demo READMEs |
 | M: debugger, test runner and run output | IEX-02, IEX-03, IEX-08, IEX-11–16, IEX-19; ELS-04, ELS-08, ELS-09 (test routing); JB-29–31 | Merged (ADRs 1140–1146); verdicts below; Mac and Windows checks in the demo READMEs |
 | O: follow-ups of batches L and M, and U-01 polish | JB-29 (Run Without Saving), JB-31 (cursor down), JB-25 (folders of nested repositories), ELS-10 (concurrent PLT builds) | Merged (ADRs 1160–1169); verdicts below; Mac and Windows checks in the demo READMEs |
+| Q: data-safety review (not issue-mined: nine findings of an independent review of batches H–O, named Q-1 to Q-9) | Q-1 kept tabs, Q-2 held snapshots, Q-3 failed Undo, Q-4 recovery claim, Q-5 long names, Q-6 hidden git and `index.lock`, Q-7 Windows hard links, Q-8 typing during a reload, Q-9 settings lock | Done on Linux (ADRs 1180–1188); verdicts below; Mac and Windows steps in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -153,6 +154,21 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | JB-31 (cursor down) | Exposed (lines below a redraw lost on `ESC [ B`), fixed (ADR 1161); the readable view now takes a redraw's last frame | `runtime_ui/log.rs` `hardening_o::cursor_down_after_a_redraw_keeps_the_lines_below`; `readable/feed.rs::the_log_feed_takes_the_last_frame_of_a_redraw` |
 | JB-25 (folders of nested repositories) | Exposed (`.worktrees/b` where git lists `.worktrees/`), fixed (ADR 1162) | `ide-git/tests/status_parity.rs::folders_holding_only_nested_repositories_collapse_as_git_does` |
 | ELS-10 (concurrent PLT builds) | Exposed (two first runs built the shared PLTs at once, into the same files), fixed for Iridis's own runs (ADR 1163); a terminal `mix dialyzer` is not covered | `lint::tests::the_shared_plts_are_done_once_the_project_plt_is_worked_on`; gated `ide-mix/tests/lint.rs::two_first_runs_build_the_shared_plts_once` |
+
+### Batch Q verdicts
+Every finding was verified first: each was Exposed, and each test below failed on main (main's code swapped back for the run where the test needs this branch's hooks).
+
+| Finding | Verdict after batch Q | Test |
+|---|---|---|
+| Q-1 (unsaved text in kept tabs dropped at quit, at the end of the Undo window, and Git Discard's guard missing a folder's files) | Exposed, fixed (ADR 1180) | journey `trash-undo` steps 6 and 7 ("the Undo window ended and the unsaved text was dropped", "the next start offered nothing" on main); `ide-doc/tests/recovery.rs::close_keeping_keeps_the_unsaved_text`; `editor/git_marks.rs::files_under_a_discarded_folder_count` |
+| Q-2 (a held snapshot replaced by another of the same file) | Exposed, fixed (ADR 1181) | `recovery.rs::held_snapshots_of_one_file_are_all_kept` ("a held text was deleted" on main) |
+| Q-3 (a failed Undo of Move to Trash orphans its kept tabs) | Exposed, fixed (ADR 1182) | journey `trash-undo` step 5 ("a failed restore lost its Undo: undoable 0" on main) |
+| Q-4 (a folder being claimed taken as dead) | Exposed, fixed (ADR 1183) | `recovery.rs::a_folder_being_claimed_is_not_taken` (the claim failed with `NotFound` on main) |
+| Q-5 (long file names can't be saved) | Exposed, fixed (ADR 1184) | `ide-write/tests/faults.rs::a_file_with_a_long_name_can_be_saved` ("File name too long" on main); `sweep::tests::shortened_copies_of_long_names_are_matched_to_their_file` |
+| Q-6 (a stale `index.lock` check blind to a git outside the process table) | Exposed in the run container, fixed by refusing there (ADR 1185) | crash case `mid-commit` ("removed the lock from inside a container" on main); `lock::removal_tests::a_lock_a_git_could_hold_unseen_is_kept`; network drives and WSL are founder checks |
+| Q-7 (Windows hard links split on save) | Exposed by reading (the Windows branch never checked links), fixed (ADR 1186) | `ide-write/tests/faults.rs::hard_links_stay_one_file`, now also on Windows: a founder check |
+| Q-8 (keys typed during a reload thrown away) | Exposed, fixed (ADR 1187) | journey `reload-keeps-undo` step 7 ("the reload threw away text typed while it read" on main) |
+| Q-9 (two settings read-modify-writes without `settings.lock`) | Exposed, fixed (ADR 1188) | `workspace_chrome.rs::the_key_list_waits_for_the_settings_lock`, `nvim_import/view.rs::the_keymap_import_waits_for_the_settings_lock` (each "… was lost" on main) |
 
 ### Batch M verdicts
 | Class | Verdict after batch M | Test |

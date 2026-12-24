@@ -48,6 +48,8 @@ use macos as imp;
 mod windows;
 #[cfg(windows)]
 use self::windows as imp;
+#[cfg(windows)]
+pub(crate) use self::windows::is_remote_drive;
 
 #[cfg(not(any(
     target_os = "linux",
