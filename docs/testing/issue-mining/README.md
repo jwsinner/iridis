@@ -193,6 +193,17 @@ confirmed by a test that failed on main 68c4638 and passes now.
 | ZED-39 (LSP positions) | Exposed for edits between `\r` and `\n` (an insert there; a reload from CRLF to LF), fixed (ADR 1196) | `ide-lsp` `pos::tests::the_servers_text_follows_every_edit` (proptest; main: server `…€a\r\na`, editor `…€\ra\na`); `a_change_between_cr_and_lf_is_widened` |
 | A recursive macro that never fails (no class) | Exposed (the replay kept the input; no message), fixed (ADR 1195) | `a_runaway_macro_stops_and_gives_the_keys_back` (main: no error); `esc_or_ctrl_c_interrupts_a_running_macro` (main: the replay ran to the end) |
 
+### Batch V verdicts
+Three findings from batch P's soak and the lead's merge checks (ADR 1171). Each was
+Exposed; each test below failed on main's code (swapped back where the test needs this
+branch's hooks) and passes now.
+
+| Finding | Verdict after batch V | Test (how it failed on main) |
+|---|---|---|
+| Refresh Project ends terminals and the run without asking (data loss) | Exposed, fixed: it asks first while something works (ADR 1230) | journey `new-project`, step "refresh project while the terminal runs a command" (main's refresh: the question never came, the `sleep 600` terminal ended); `ide-proc/tests/unix.rs::pty_says_when_its_shell_runs_a_command`; `workspace_refresh::tests` |
+| A closing panel takes the focus from a file just opened (Go to File after the fetch panel) | Exposed, fixed (ADR 1231): the next-frame focus check ran before the new editor was drawn | journey `new-project` with `IRIDIS_JOURNEY_LATE_FOCUS_CHECK` (main: "lib/f03a_app.ex active and focused: not reached within 60 s … focus=\"workspace\""); `workspace.rs` `focus_lost_tests::a_closing_view_never_takes_the_focus_from_an_editor_just_focused` (main: `!focus_lost(Some(&1), Some((&2, false)))` failed) |
+| Two Experts build one engine cache at once; the loser says "ready" (ELS-style shared-cache race, like ELS-10) | Exposed, fixed for Iridis's own Experts (ADR 1232); another editor's Expert is not covered | gated `ide-lsp/tests/expert.rs::two_experts_build_one_engine_cache_in_turn` (main: 2 of 18 rounds lost the engine, "Engine build script exited with status: 1", definition never answered, nothing reported); `engine::tests`, `tests::a_second_session_on_the_cache_folder_waits_for_the_first_engine`, `tests::an_engine_failure_in_the_log_is_reported_and_frees_the_lock`, `services.rs::expert_state_tests::a_failed_engine_never_shows_as_ready` |
+
 ### Batch M verdicts
 | Class | Verdict after batch M | Test |
 |---|---|---|

@@ -1622,6 +1622,32 @@ totals are read. These checks need a Mac; report the numbers.
    `git checkout <another branch>` in a terminal, then back. No tab stays dirty, and the
    window stays responsive while the files reload.
 
+## Refresh, focus and two Expert windows (hardening V)
+
+Batch V made Refresh Project ask before it ends work, kept the focus on a file just opened
+from Go to File, and made two Experts take turns building their engine (ADRs 1230–1232).
+Linux runs these in the `new-project` journey and a gated Expert test; these need a Mac.
+Report any step that fails, with a screenshot.
+
+1. **Refresh asks while a terminal works.** In a terminal tab run `sleep 600`, then
+   Refresh Project (Command Palette, ⇧⌘P). A dialog "Refresh Project?" says "Refresh Project
+   ends 1 terminal." Cancel: the tab still runs `sleep`. Refresh Project again, Refresh:
+   the folder reopens and the tab is gone. With only an idle shell (no command running),
+   Refresh Project reopens at once, without a question. (On macOS the check is the pty's
+   foreground process group.)
+2. **Refresh with the app running.** Run the project in IEx, then Refresh Project: the
+   question names "stops the IEx session". Cancel keeps IEx and its state (`x = 1`, then
+   `x` still answers 1).
+3. **Go to File after a fetch.** Add a dependency with the fetch panel (or Mix: Get
+   Dependencies), and while it finishes press Cmd+P, pick a file and type at once: the
+   letters go into the file.
+4. **Two windows, one engine cache.** Quit Iridis, delete
+   `~/Library/Caches/expert/<version>` (Expert rebuilds it), then open two projects in
+   two windows within a few seconds of each other. The second window's status bar says
+   "Expert: waiting for another window" until the first's engine has started, then
+   "Expert: ready"; Go to Definition works in both. `~/Library/Caches/expert` holds an
+   `iridis-engine.lock` file.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:
