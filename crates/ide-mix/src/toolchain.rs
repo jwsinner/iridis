@@ -314,6 +314,37 @@ impl Toolchain {
         self.elixir.is_some() && self.erl.is_some() && self.worst() != Some(Severity::Error)
     }
 
+    /// Whether `other` runs the same Elixir and OTP the same way: the same executables, the
+    /// same versions and the same environment. When it does not, whatever runs on the old
+    /// toolchain (Expert, the IDE's ExUnit formatter) must start again (EXP-06, ADR 1084).
+    /// Where and how the tools were found, problems and timings do not count.
+    pub fn runs_same_as(&self, other: &Toolchain) -> bool {
+        let paths = |t: &Toolchain| {
+            [&t.elixir, &t.mix, &t.iex, &t.erl].map(|x| x.as_ref().map(|x| x.path.clone()))
+        };
+        let v = |t: &Toolchain| {
+            (
+                t.versions.elixir.clone(),
+                t.versions.otp.clone(),
+                t.versions.erts.clone(),
+            )
+        };
+        paths(self) == paths(other)
+            && v(self) == v(other)
+            && self.env == other.env
+            && self.is_usable() == other.is_usable()
+    }
+
+    /// Whether an executable this toolchain resolved is gone, as when an upgrade removed
+    /// the version it ran (Homebrew's `Cellar/elixir/<old>`): resolve again (ADR 1084).
+    /// Checks the file system only.
+    pub fn executables_gone(&self) -> bool {
+        [&self.elixir, &self.mix, &self.erl]
+            .into_iter()
+            .flatten()
+            .any(|t| !t.path.exists())
+    }
+
     /// Applies [`Toolchain::env`] to `spec`, after removing the inherited variables that
     /// would make it run another toolchain ([`crate::child_env::TOOLCHAIN_DENY`]; the
     /// toolchain's own variables still win, ADR 1081).

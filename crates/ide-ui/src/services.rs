@@ -409,8 +409,28 @@ impl ProjectServices {
         self.client.clone()
     }
 
+    /// If an executable of the project's toolchain is gone (an upgrade removed it), resolves
+    /// the toolchain again now; a different one restarts the services (EXP-06, ADR 1084).
+    /// Three `stat`s: called on a crash and on Restart Expert only.
+    fn reresolve_if_gone(&mut self, cx: &mut Context<Self>) -> bool {
+        let gone = self
+            .toolchain
+            .as_ref()
+            .is_some_and(|t| t.executables_gone());
+        if gone {
+            log::info!("an executable of the project's toolchain is gone: resolving again");
+            self.reresolve = true;
+            self.reprobe_now(cx);
+        }
+        gone
+    }
+
     /// Restarts Expert (status bar, command palette): a fresh server, restart count reset.
+    /// If the toolchain it ran on is gone, the toolchain is resolved again first.
     pub fn restart_expert(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.reresolve_if_gone(cx) {
+            return true;
+        }
         let restarted = self
             .client
             .borrow()
@@ -957,11 +977,15 @@ impl ProjectServices {
         self.probing = true;
         self.emit_model(cx);
         self.reprobe_run = Some(cx.spawn(async move |this, cx| {
-            let (provisional, tc, r) = cx
+            let (provisional, tc, r, reresolve) = cx
                 .background_executor()
                 .spawn(async move {
                     let sup = supervisor();
                     let provisional = files::detect(&root);
+                    // An upgrade that removed the resolved install counts as a change of
+                    // declaration (EXP-06, ADR 1084).
+                    let reresolve =
+                        reresolve || tc.as_ref().is_some_and(|tc| tc.executables_gone());
                     let tc = match tc {
                         Some(tc) if !reresolve => tc,
                         _ => Arc::new(resolve_toolchain(&sup, &Request::trusted(&token))),
@@ -975,12 +999,35 @@ impl ProjectServices {
                             detail: String::new(),
                         })
                     };
-                    (provisional, tc, r)
+                    (provisional, tc, r, reresolve)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if reresolve && this.trusted() {
-                    this.toolchain_resolved(tc, cx);
+                    match this.toolchain.clone() {
+                        None => this.toolchain_resolved(tc, cx),
+                        Some(old) if old.runs_same_as(&tc) => log::info!(
+                            "project toolchain resolved again, unchanged: {}",
+                            tc.summary()
+                        ),
+                        Some(old) => {
+                            // Expert and the ExUnit formatter run on the old toolchain: start
+                            // the project's services again on the new one (EXP-06, ADR 1084).
+                            log::info!(
+                                "project toolchain changed ({} -> {}): restarting its services",
+                                old.summary(),
+                                tc.summary()
+                            );
+                            cx.emit(ServicesEvent::Notice(
+                                "The project's toolchain changed: restarting Expert".into(),
+                            ));
+                            this.reprobe.finished();
+                            this.reprobe_run = None;
+                            this.probing = false;
+                            this.reopen(cx);
+                            return;
+                        }
+                    }
                 }
                 let no_project = matches!(
                     provisional.origin,
@@ -1143,6 +1190,7 @@ impl ProjectServices {
                     if restart_in.is_some() {
                         self.wake_after(Duration::from_secs(1), cx);
                     }
+                    self.reresolve_if_gone(cx);
                 }
                 Event::Status(Status::Provisioning) => {
                     self.set_expert(ExpertState::Downloading(None), cx);

@@ -439,3 +439,34 @@ fn children_never_inherit_erl_rootdir() {
         Some(Some(std::ffi::OsStr::new("/from/the/manager")))
     );
 }
+
+/// EXP-06: a changed declaration that resolves to another Elixir is a different toolchain;
+/// resolving the same one again is not; removing the resolved install is noticed.
+#[test]
+fn toolchain_changes_are_told_apart() {
+    let t = TempDir::new("tc-change");
+    let a = t.fake_elixir("mise/installs/elixir/1.19.7-otp-28", "1.19.7", None);
+    let _b = t.fake_elixir("mise/installs/elixir/1.20.5-otp-29", "1.20.5", None);
+    t.fake_otp("mise/installs/erlang/28.5.0.10", "28.5.0.10", "16.4.0.9");
+    t.fake_otp("mise/installs/erlang/29.2", "29.2", "17.0.1");
+    let proj = t.mkdir("proj");
+    let sup = Supervisor::new();
+    let at = |elixir: &str, erlang: &str| {
+        t.write(
+            "proj/mise.toml",
+            &format!("[tools]\nelixir = \"{elixir}\"\nerlang = \"{erlang}\"\n"),
+        );
+        resolve(&sup, &req(&t, Some(&proj), Trust::Untrusted, &[]))
+    };
+    let old = at("1.19", "28");
+    assert!(old.elixir.is_some(), "{:?}", old.problems);
+    let again = at("1.19", "28");
+    assert!(old.runs_same_as(&again));
+    let new = at("1.20", "29");
+    assert_eq!(new.versions.elixir.as_ref().unwrap().to_string(), "1.20.5");
+    assert!(!old.runs_same_as(&new));
+    assert!(!old.executables_gone());
+    std::fs::remove_dir_all(&a).unwrap();
+    assert!(old.executables_gone());
+    assert!(!new.executables_gone());
+}
