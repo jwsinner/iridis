@@ -21,6 +21,9 @@ Found in hardening batch L, ADR 1120.
 - The collapsed dirwalk doesn't fold a folder that holds only a nested repository, as `git status -unormal` does (batch L).
 - `convert_to_git` doesn't apply git's rule that leaves files unconverted when their index copy has a CR, if only `core.autocrlf` is set. It does apply the rule for `text=auto` (batch K2, ADR 1138, which works around it).
 
+## Elixir
+- With stdout and stderr both closed, the CLI halts with `erl_crash.dump` ("Runtime terminating during boot", from printing an error to a closed `standard_error`) instead of exiting non-zero. Found by batch S (ADR 1200); Iridis's tool VMs run with `ERL_CRASH_DUMP_SECONDS=0`.
+
 ## Dialyxir and OTP's dialyzer
 Found in hardening batch L, ADR 1128.
 - The PLT is written in place, not to a temporary file and then renamed, so two builds can race.
@@ -45,3 +48,4 @@ Iridis uses GPUI through gpui-kit. Filing is about the issue text only: no Zed c
 - On X11 with several monitors, GPUI reports one display for the whole root window, so a window can only be clamped to that rectangle (batch N, ADR 1157).
 - On Linux, the fallback prompt (used when no portal dialog is available) has no accessible labels or keyboard answers, so neither a screen reader nor a test driver can answer it (batch Q, ADR 1180).
 - On Windows, Alt+Shift+8 arrives as key `8` with Shift and `key_char` `*`, the same shape as an AltGr character, so a client can only tell Meta from a composed character by knowing the platform (batch R, ADR 1197).
+- GPUI's X11 window draws black under Mesa's software Vulkan (lavapipe) of Mesa 22.3 and 23.2 on Xvfb (Debian 12, Ubuntu 22.04); Mesa 25 draws it. Not yet reproduced on a real X server (LX-01, ADR 1213). Could be GPUI's or Mesa's.
