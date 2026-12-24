@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Generator and refactoring output and run configurations go through the one safe writer of user files (ADR 1070).
+ide-write = { path = "../ide-write" }
 ide-proc = { path = "../ide-proc" }
 # Job markers (`job.spawned`, `job.compile_redundant`) for the perf harness; no dependencies.
 ide-perf = { path = "../ide-perf" }
@@ -24,6 +26,10 @@ serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "display", "serde"] }
 # `mise env --json` / `mise ls --json` output (trusted projects only).
 serde_json = "1"
+
+[dev-dependencies]
+# Fault injection (RLIMIT_FSIZE in a child) for the safe-write tests (ADR 1070).
+ide-write = { path = "../ide-write", features = ["fault-inject"] }
 
 [lints]
 workspace = true

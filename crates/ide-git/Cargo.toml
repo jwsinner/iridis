@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Discarded lines go through the one safe writer of user files (ADR 1070).
+ide-write = { path = "../ide-write" }
 # File watching for the git directory, and the batches the GUI forwards from the project
 # watcher (ADR 0142, 0143, 0224).
 ide-fs = { path = "../ide-fs" }
@@ -26,6 +28,8 @@ memchr = "2"
 ide-proc = { path = "../ide-proc" }
 
 [dev-dependencies]
+# Fault injection (RLIMIT_FSIZE in a child) for the safe-write tests (ADR 1070).
+ide-write = { path = "../ide-write", features = ["fault-inject"] }
 ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
 gungraun = "0.20.1"
 # Records file system events in the no-write test (same version as ide-fs's).

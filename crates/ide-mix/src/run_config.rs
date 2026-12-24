@@ -441,9 +441,9 @@ impl RunConfigs {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = file.with_extension("toml.tmp");
-        std::fs::write(&tmp, self.to_toml(root))?;
-        std::fs::rename(&tmp, file)
+        // Through the one safe writer (ADR 1070).
+        const OPTS: ide_write::Options = ide_write::Options::new("iridis-runs");
+        ide_write::write(file, self.to_toml(root).as_bytes(), &OPTS).map(|_| ())
     }
 }
 

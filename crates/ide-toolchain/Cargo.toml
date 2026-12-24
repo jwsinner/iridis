@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Shell profile edits go through the one safe writer of user files (ADR 1070).
+ide-write = { path = "../ide-write" }
 # Declarations, versions, the supported window and resolution (ADR 0051) are reused as is.
 ide-mix = { path = "../ide-mix" }
 # The one process API (ADR 0011): OTP's `Install` script and the post-install checks.
@@ -38,6 +40,10 @@ libc = "0.2"
 # The user PATH in the registry ("Add to my PATH" on Windows; ADR 0386).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# Fault injection (RLIMIT_FSIZE in a child) for the safe-write tests (ADR 1070).
+ide-write = { path = "../ide-write", features = ["fault-inject"] }
 
 [lints]
 workspace = true

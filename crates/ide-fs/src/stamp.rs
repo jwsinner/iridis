@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::hash::{DefaultHasher, Hasher};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -136,47 +136,82 @@ pub fn write_text_checked(
     Ok(stamp_of(&meta, text.as_bytes()))
 }
 
+/// Through the one safe writer (ADR 1070).
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let mut tmp_name = String::from(".");
-    tmp_name.push_str(name);
-    tmp_name.push_str(".iridis-save-");
-    tmp_name.push_str(&std::process::id().to_string());
-    let tmp = dir.join(tmp_name);
-    let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        if let Ok(meta) = fs::metadata(path) {
-            // Keep the original permissions (e.g. executable scripts).
-            let _ = fs::set_permissions(&tmp, meta.permissions());
-        }
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-        // Rename can fail on Windows when another process holds the file without
-        // FILE_SHARE_DELETE; fall back to writing in place.
-        if path.exists() {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(path)?;
-            f.write_all(bytes)?;
-            f.sync_all()?;
-            return Ok(());
-        }
-    }
-    result
+    const OPTS: ide_write::Options = ide_write::Options::new("iridis-save");
+    ide_write::write(path, bytes, &OPTS).map(|_| ())
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_macros)] // HOT-OK: tests only
 mod tests {
+    /// VSC-02/03, JB-15 (ADR 1070): this writer goes through ide-write. A write that cannot
+    /// finish (RLIMIT_FSIZE in a child, standing in for a full disk) leaves the file; a
+    /// symbolic link is written through and kept; a read-only file is refused.
+    #[cfg(unix)]
+    #[test]
+    fn safe_write_full_disk_keeps_the_file() {
+        ide_write::fault::in_child("stamp::tests::safe_write_full_disk_keeps_the_file", || {
+            let d = std::env::temp_dir().join(format!("hh-safe-fs-full-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            let p = d.join("big.ex");
+            let original = vec![b'o'; 88_000];
+            std::fs::write(&p, &original).unwrap();
+            ide_write::fault::limit_file_size(32_768);
+            let text = "n".repeat(90_000);
+            let r = current_stamp(&p)
+                .unwrap()
+                .ok_or(())
+                .map_err(|_| ())
+                .and_then(|st| write_text_checked(&p, &text, Some(st)).map_err(|_| ()));
+            let now = std::fs::read(&p).unwrap();
+            let _ = std::fs::remove_dir_all(&d);
+            assert!(r.is_err(), "the write cannot fit");
+            assert!(now == original, "the file is now {} bytes", now.len());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_write_symlink_and_read_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = std::env::temp_dir().join(format!("hh-safe-fs-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        let real = d.join("real/a.ex");
+        std::fs::write(&real, "old\n").unwrap();
+        let link = d.join("a.ex");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let text = "new\n".to_owned();
+        let r = current_stamp(&link)
+            .unwrap()
+            .ok_or(())
+            .map_err(|_| ())
+            .and_then(|st| write_text_checked(&link, &text, Some(st)).map_err(|_| ()));
+        assert!(r.is_ok());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new\n");
+        let ro = d.join("ro.ex");
+        std::fs::write(&ro, "ro\n").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let text = "changed\n".to_owned();
+        let r = current_stamp(&ro)
+            .unwrap()
+            .ok_or(())
+            .map_err(|_| ())
+            .and_then(|st| write_text_checked(&ro, &text, Some(st)).map_err(|_| ()));
+        let now = std::fs::read_to_string(&ro).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(r.is_err(), "a read-only file is refused");
+        assert_eq!(now, "ro\n");
+    }
+
     use super::*;
     use crate::testutil::TempDir;
 
