@@ -609,6 +609,29 @@ fn write_loop(rx: &std::sync::mpsc::Receiver<Job>) {
     }
 }
 
+/// Waits, at most `timeout`, for the settings writer to finish what was queued before this
+/// call: quit calls it, so a zoom or a toggle just before Ctrl+Q is written, not lost with
+/// the process. Returns whether it finished in time (a lock held by another Iridis can make
+/// it wait; quit then goes on, and that change is lost, as it would have been before).
+pub(crate) fn flush(timeout: std::time::Duration) -> bool {
+    let Some(w) = writer() else {
+        return true;
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    if w.send(Job::Run(Box::new(move || {
+        let _ = tx.send(());
+    })))
+    .is_err()
+    {
+        return true;
+    }
+    let done = rx.recv_timeout(timeout).is_ok();
+    if !done {
+        log::warn!("settings: quitting with a change still waiting for settings.lock");
+    }
+    done
+}
+
 /// [`Settings::update`] in `dir`: queued for the settings writer.
 pub(crate) fn update_later(dir: PathBuf, f: impl FnOnce(&mut Settings) + Send + 'static) {
     match writer() {
@@ -815,6 +838,33 @@ mod tests {
         assert_eq!(opened.recv_blocking().unwrap(), Ok(7));
         let s = Settings::parse(&std::fs::read_to_string(d.join(super::FILE)).unwrap());
         assert_eq!(s.appearance.code_font_size, Some(30.));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Quit waits for the changes already queued (a zoom just before Ctrl+Q), but not for ever
+    /// when another Iridis holds the lock.
+    #[test]
+    fn flush_waits_for_queued_changes_but_not_for_ever() {
+        let d = scratch("flush");
+        super::update_later(d.clone(), |s| s.appearance.code_font_size = Some(21.));
+        assert!(super::flush(std::time::Duration::from_secs(20)));
+        let s = Settings::parse(&std::fs::read_to_string(d.join(super::FILE)).unwrap());
+        assert_eq!(s.appearance.code_font_size, Some(21.));
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(d.join(super::LOCK))
+            .unwrap();
+        lock.lock().unwrap();
+        super::update_later(d.clone(), |s| s.appearance.code_font_size = Some(22.));
+        let t0 = std::time::Instant::now();
+        assert!(!super::flush(std::time::Duration::from_millis(300)));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+        drop(lock);
+        assert!(super::flush(std::time::Duration::from_secs(20)));
+        let s = Settings::parse(&std::fs::read_to_string(d.join(super::FILE)).unwrap());
+        assert_eq!(s.appearance.code_font_size, Some(22.));
         let _ = std::fs::remove_dir_all(&d);
     }
 

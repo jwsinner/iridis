@@ -1653,6 +1653,7 @@ impl Workspace {
                 );
             }
             self.editors.update(cx, |e, _| e.shutdown());
+            crate::settings::flush(SETTINGS_FLUSH);
             return true;
         }
         let total = dirty + parked.len();
@@ -1717,6 +1718,7 @@ impl Workspace {
                     // Saved, or the user chose to drop the tabs' edits: no recovery for
                     // them next start (kept tabs' text is held, ADR 1180).
                     this.editors.update(cx, |e, _| e.shutdown());
+                    crate::settings::flush(SETTINGS_FLUSH);
                     if then_quit {
                         cx.quit();
                     } else {
@@ -3022,6 +3024,10 @@ fn debug_dock_height(window_height: Pixels) -> Pixels {
 
 /// The share of the window's height [`debug_dock_height`] gives the Debug tab.
 const DEBUG_DOCK_SHARE: f32 = 0.4;
+
+/// How long quit waits for settings changes still queued (a zoom just before Ctrl+Q): long
+/// enough for a write, short enough that another Iridis holding the lock can't hang quit.
+const SETTINGS_FLUSH: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Palette rows. Commands that run project code are shown disabled, with the reason, in
 /// an untrusted folder (ADR 0135; C-05 step 6), and with no folder open (ADR 1022).

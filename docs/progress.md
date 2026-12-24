@@ -3864,3 +3864,9 @@ Running log of ticket work, decisions and deviations, newest first.
   - `hidepid` is read only from `/proc/mounts`. A `/proc` hidden some other way, such as a PID namespace without the container files, is not detected.
   - Founder checks, in `docs/demo/README-macos.md` and `README-windows.md` under "Review of batches P and S (hardening W)": a file rewritten in a loop; Open Settings File and zoom under a held lock; on macOS, a Parallels shared folder.
   - Upstream: nothing new worth filing.
+
+## 2026-12-24 — Lead: batch W merged (4d1a3ac); quit waits briefly for queued settings writes
+
+- **Merge:** main had changed only docs since W's base, and the merged code equals the branch, so W's checks stand (workspace 1,340, ide-ui 389, journeys 17/17, crash cases 11/11, Windows clippy clean).
+- **Found at the merge review:** ADR 1242's settings writer queues every change, and nothing waited for it at quit, so a zoom or toggle just before Ctrl+Q could be lost with the process (as it could before, when each change was a background task). New `settings::flush(timeout)` waits for what was queued before it; both quit paths call it with 2 s (`SETTINGS_FLUSH`). With another Iridis holding the lock, quit goes on after 2 s and logs it.
+- **Test:** `settings::tests::flush_waits_for_queued_changes_but_not_for_ever`. ide-ui clippy, both, clean; ide-ui 390 passed, 2 ignored; journeys 17/17 and crash cases 11/11 with the flush in every quit.
