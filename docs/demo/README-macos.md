@@ -1594,6 +1594,24 @@ with a screenshot.
    inside a character.
 3. **Decomposed accents.** A file named with decomposed Unicode (as Finder saves names)
    holding `é` typed as `e` and U+0301: in Vim, `A<Esc>x` deletes the whole `é`.
+## Vim repeats, Replace mode and long macros (hardening U)
+
+Batch U fixed 7 findings of a review of batch R and 4 its tests found (ADRs 1220–1229).
+Linux runs these in tests and the `vim-mode` and `crlf-line-endings` journeys; the input
+method steps need a Mac. Report any that fails, with a screenshot.
+
+1. **Replace mode with an input method.** Turn on Vim mode and add Pinyin (System
+   Settings, Keyboard, Input Sources). On a line `abcd`, press `0R`, type `hanzi` with
+   Pinyin and pick `汉字`: it replaces `ab` (the text being composed shows only once it is
+   picked). Press Backspace twice: `ab` comes back. Esc.
+2. **Marks after a commit.** On a line below, `ma`, then go up and `A`, type `汉字` with
+   Pinyin, Esc. `` `a `` goes back to the marked line, not to the file's start.
+3. **A long macro stays live.** On a line, `qaA!` Esc `q`, then `20000@a`. The window keeps
+   painting, and Esc stops the run within a second with a few `!` added; `u` takes them
+   back.
+4. **Dead keys in Replace mode.** On the US International (or ABC Extended) layout, `R`,
+   then Option+E then E types `é` over the character under the cursor.
+
 ## A long session (hardening P)
 
 Batch P made the soak run the whole IDE and judge ptys, watches, threads and child

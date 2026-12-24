@@ -152,8 +152,10 @@ before `mix deps.clean --unused`.
   text objects (`ie`/`ae` for `do … end` blocks); `gd`, `gr`, `K`, `]d`/`[d` and a
   Space leader in the LazyVim style. Your own `nmap`/`imap` lines go in keymap.txt.
   A macro run is one undo step and stops at the first failing command; one that never
-  fails stops after 200,000 steps and says so, and Esc or Ctrl-C stops a running one.
-  Accents, emoji, flags and CJK characters are one character each for every command, and
+  fails stops after 200,000 steps and says so, and Esc or Ctrl-C stops a running one; the
+  window keeps painting while a long one runs. `.` repeats what you typed, Backspace past
+  where the insert began included, and not a format or reload that landed meanwhile.
+  Replace mode takes an input method's text as typed. Accents, emoji, flags and CJK characters are one character each for every command, and
   a CRLF line break is one line break. Replays put in
   what auto-pairs and completion put in while recording. Characters typed with Option or
   AltGr (`{`, `@`, `\` on German, French, Swiss or Polish layouts) work in normal mode and
@@ -163,7 +165,8 @@ before `mix deps.clean --unused`.
   yours. Details: [vim-mode.md](vim-mode.md).
 - **HEEx comments.** Toggle Comment (and Vim's `gc`) uses `<%!-- --%>` in `.heex` files and
   inside `~H`, and `#` in Elixir code. HEEx comments don't nest, so a line that already
-  holds `--%>` stays as it is, and a notice says how many lines were left alone.
+  holds `--%>` stays as it is (two comments around markup included), and a notice says
+  how many lines were left alone.
 - **Split editors.** Split right or down (Ctrl+\, ⌃⌘\ on macOS; the tab's right-click
   menu; or drag a tab to an edge) into editor groups, each with its own tabs. One file can
   be open in two groups, each with its own cursor and scroll, sharing its text and undo.

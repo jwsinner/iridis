@@ -34,6 +34,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | Q: data-safety review (not issue-mined: nine findings of an independent review of batches H–O, named Q-1 to Q-9) | Q-1 kept tabs, Q-2 held snapshots, Q-3 failed Undo, Q-4 recovery claim, Q-5 long names, Q-6 hidden git and `index.lock`, Q-7 Windows hard links, Q-8 typing during a reload, Q-9 settings lock | Merged (ADRs 1180–1189, and 1147 from its review); verdicts below; Mac and Windows steps in the demo READMEs |
 | R: review of the text model, Vim, keyboard decoding and LSP positions | VIM-05, ZED-10, VIM-11, ZED-05, VSC-09, ZED-06, ZED-39 reopened by an independent review (13 findings) | Merged (ADRs 1190–1198); verdicts below; Mac and Windows checks in the demo READMEs |
 | P: the soak runs the whole IDE | ZED-15 (the gaps ADR 1158 listed) | Merged (ADRs 1170–1173); verdicts below; Mac and Windows checks in the demo READMEs |
+| U: review of batch R (the Vim insert record, CRLF repeats, HEEx comments, macros) | VIM-07, VIM-08, VIM-05, ZED-10, VIM-22, VIM-04, VIM-02, ZED-06 reopened by the review after the hotfix 49924b6 (7 findings), and 4 more found by the honest simulator | Done on Linux (ADRs 1220–1229); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -192,6 +193,24 @@ confirmed by a test that failed on main 68c4638 and passes now.
 | ZED-06 (HEEx comments) | Exposed (`gc` nested `<%!-- <%!-- a --%> --%>`; the unit test asserted a wrong output), fixed (ADR 1198) | `ide-index` `editing::tests` HEEx cases (main: `<%!-- <%!-- a --%> --%>\n<%!-- b --%>`) |
 | ZED-39 (LSP positions) | Exposed for edits between `\r` and `\n` (an insert there; a reload from CRLF to LF), fixed (ADR 1196) | `ide-lsp` `pos::tests::the_servers_text_follows_every_edit` (proptest; main: server `…€a\r\na`, editor `…€\ra\na`); `a_change_between_cr_and_lf_is_widened` |
 | A recursive macro that never fails (no class) | Exposed (the replay kept the input; no message), fixed (ADR 1195) | `a_runaway_macro_stops_and_gives_the_keys_back` (main: no error); `esc_or_ctrl_c_interrupts_a_running_macro` (main: the replay ran to the end) |
+
+### Batch U verdicts
+The review of batch R found 7 bugs; the Vim test simulator, made to send edits in the app's
+order (ADR 1220), found 4 more. Each was confirmed by a test that failed on main 49924b6
+(the new simulator run over main's engine and editor code) and passes now. Tests are in
+`crates/ide-ui/src/vim/tests/hu.rs` unless named otherwise.
+
+| Class | Verdict after batch U | Test (how it failed on main) |
+|---|---|---|
+| VIM-07, VIM-08 (`.` repeats what was inserted) | Exposed again, fixed (ADR 1221): an IDE edit mid-insert left the start and the starting text out of step; Backspace past the start moved the start | `an_ide_edit_mid_insert_leaves_what_dot_repeats` (main: 20 failed, `xy = 1\nxy¦zq`); `backspace_past_the_insert_start_then_dot` (main: 14 failed, `ayc\nab¦y`); journey `crlf-line-endings` (Backspace then `.`) |
+| VIM-05, ZED-10 (CRLF) | Exposed again, fixed (ADRs 1222, 1223): `o` then `.` and `3o` joined lines; putting back the same text in a mixed file looped without end; `u` after `dd` came back | `o_then_dot_and_a_counted_o_in_a_crlf_file` (main: 16 failed, `a\r\nx\r\n\r\n¦xx\r\nb`); `hr::every_case_table_gives_the_same_result_on_crlf_text` (main: 5 of 475); `putting_back_the_same_text_in_a_mixed_file_settles` (main: never settled); `undo_bringing_back_a_bare_lf_line_stays_undone` (main: `b\r\nc`); journey `crlf-line-endings` (main: "o then k. made two lines" not reached) |
+| VIM-22 (held keys) | Exposed again in the app's order, fixed (ADR 1226) | `k2::mapping_counts_noremap_and_held_keys` (main, honest simulator: `j¦xab` for `a¦xjb`) |
+| VIM-04 (input methods) | Exposed in Replace mode and for marks, fixed (ADRs 1227, 1229); Mac and Windows checks | `replace_mode_takes_an_input_methods_text_as_typed` (main: 10 failed, `¦漢abc`); `an_input_methods_commit_in_insert_mode_keeps_marks` (main: `gv` gave `¦漢ab\ncd\nef`) |
+| VIM-11 (Replace mode) | Exposed (Enter then Backspace), fixed (ADR 1227) | `replace_mode_enter_then_backspace` (main: 6 failed, `¦xabc`) |
+| Block `$A` repeated (no class) | Exposed, fixed (ADR 1225) | `dot_after_a_block_append_at_line_ends_leaves_the_caret_on_the_text` (main: 12 failed, caret on the break) |
+| VIM-02 (macros) | Exposed (a long macro froze the window; Esc could not reach it), fixed (ADR 1228) | journey `vim-mode` long-macro step (main: no reply to `type b` within 90 s during `20000@b`) |
+| ZED-06 (HEEx comments) | Exposed (two comments around markup unwrapped as one), fixed (ADR 1224) | `ide-index` `editing::tests::two_comments_around_markup_are_not_one_comment` (main: `a --%> <p>x</p> <%!-- b`) |
+| Standing defence | The fuzz test also types Backspace before the start then `.`, `o` then `.`, `3o`, Replace-mode Enter and Backspace, and IDE edits between keys (ADR 1220) | `hr::random_keys_over_hard_texts_never_panic_or_split_a_cluster` |
 
 ### Batch M verdicts
 | Class | Verdict after batch M | Test |

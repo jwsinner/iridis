@@ -45,8 +45,10 @@ mode the cursor is a block.
   `Ctrl-o`/`Ctrl-i` for jumps. A macro run is one undo step and stops at the first
   command that fails (a search with no match, `j` on the last line). One with no failing
   command, such as `qaqqar-@aq@a`, stops after 200,000 steps and says so; Esc or Ctrl-C
-  stops a running macro. A replay puts in what the recorded insert put in, auto-pairs and
-  accepted completions included.
+  stops a running macro. A long run goes on between frames, so the window paints and the
+  keys you type arrive. A replay puts in what the recorded insert put in, auto-pairs and
+  accepted completions included. `.` repeats what you typed, Backspace past where the
+  insert began included; a format or reload that lands while you type is not part of it.
 - **Keyboards:** characters typed with Option (macOS) or AltGr (Windows) are characters:
   `f{` and `r@` work on German, French, Swiss and Polish layouts. Alt with any other key,
   Shift included, is Meta on Windows and Linux (Alt+Shift+8 is `<M-*>`). Dead keys and
@@ -118,6 +120,8 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
   `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta yet.
 - **Input methods on Windows and Linux:** in normal mode the composition window can still
   open. What it commits is taken as keys, not typed into the file.
+- **Replace mode with an input method:** what it commits replaces characters as typed
+  keys do, but the text being composed is not drawn until it is committed.
 - **Line numbers:** no relative numbers. An imported `relativenumber` is shown but not
   applied.
 - **Configs:** no vimrc, no Lua, no plugins, no `:terminal`. To bring your Neovim

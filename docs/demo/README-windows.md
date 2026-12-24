@@ -2053,6 +2053,25 @@ fails, with the layout's name and a screenshot.
    `é 👍🏽 漢字` (Win+. opens the emoji panel; the Microsoft Pinyin IME types `漢字`). Press
    Left once and Enter: `字` moves to the next line. With Vim on, `A` then `ñ🇫🇷`, Esc, `x`:
    the whole flag goes. Save; `git diff` shows CRLF line endings only.
+## Vim repeats, Replace mode and long macros (hardening U)
+
+Batch U fixed 7 findings of a review of batch R and 4 its tests found (ADRs 1220–1229).
+Linux runs these in tests and the `vim-mode` and `crlf-line-endings` journeys; the input
+method steps need Windows. Report any step that fails, with the layout's name and a
+screenshot.
+
+1. **Replace mode with an input method.** Turn on Vim mode and add the Microsoft Pinyin
+   IME. On a line `abcd`, press `0R`, type `hanzi` and pick `汉字`: it replaces `ab` (the
+   text being composed shows only once it is picked). Press Backspace twice: `ab` comes
+   back. Esc.
+2. **Marks after a commit.** On a line below, `ma`, then go up and `A`, type `汉字` with
+   the IME, Esc. `` `a `` goes back to the marked line, not to the file's start.
+3. **A long macro stays live.** On a line, `qaA!` Esc `q`, then `20000@a`. The window keeps
+   painting, and Esc stops the run within a second with a few `!` added; `u` takes them
+   back.
+4. **A CRLF file** (`core.autocrlf=true` checkout): `o`, type `x`, Esc, `k.` gives two `x`
+   lines; save, and `git diff` shows CRLF line endings only.
+
 ## A long session (hardening P)
 
 Batch P made the soak run the whole IDE on Linux (ADRs 1170–1171). The soak does not run
