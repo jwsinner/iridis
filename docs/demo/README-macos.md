@@ -1911,6 +1911,22 @@ xtask crash` (`rename-mid-edit`, `sigterm-mid-save`, `sigint-again-mid-end`,
    with "system end: SIGINT again: exiting now" (or a clean end, if it had already
    finished).
 
+## Review of the system end (hardening AK)
+
+Batch AK (ADRs 1380–1384) fixes the review findings of batch AI. Linux runs them in `cargo
+xtask crash` (`rename-mid-save`, `sigterm-mid-save`); the Mac's file watcher (FSEvents)
+reports renames its own way, unseen here (`check-macos`). Report any step that fails, with a
+screenshot and Iridis's log.
+
+1. **A rename while a save is running.** In a file on a slow volume (an SMB share, a USB
+   stick), type a line, press ⌘S and at once rename the file in Files (Rename…, a new name,
+   Return). When the save ends: the tab shows the new name and no unsaved dot, the renamed
+   file has the line, and **no file with the old name** is in the folder (`ls` in
+   Terminal). No question about the old name is asked.
+2. **The same with `git mv`.** With a file open and unsaved, press ⌘S and, within a second,
+   `git mv` it to a new name from Terminal: the tab follows the new name, clean, and the old
+   name does not come back.
+
 ## Vim Ctrl-o (hardening AH)
 
 Batch AH fixed the findings of a review of batch AE (ADRs 1350–1358). Linux runs them in

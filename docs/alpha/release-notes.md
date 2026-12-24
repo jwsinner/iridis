@@ -88,7 +88,9 @@ is kept and offered at the next start, and settings you just changed are saved. 
 still running then finishes, and the next start does not mistake it for someone else's
 change. However it ends, Iridis is gone within about 4 seconds, even if a save hangs on a
 network drive. Unsaved text in a file you renamed comes back to the file's new name.
-A file renamed while Iridis is rereading it is followed to its new name. When two
+A file renamed while Iridis is rereading it is followed to its new name, and one renamed
+while it is being saved ends saved under the new name, with no file left under the old
+one. When two
 windows start Expert together, the second waits for the first's engine build ("Expert:
 waiting for another window") instead of breaking it, for at most about 2 minutes if the
 first one's start stops making progress. If Expert's engine does fail to start, the status

@@ -353,6 +353,19 @@ the test needs this branch's hooks: the `open-folder` driver command) and passes
 | A background job, `exec cmd` or a shell without job control reads as idle (review finding 1) | Exposed, fixed (ADR 1251) | `ide-proc/tests/unix.rs::pty_counts_background_exec_and_no_job_control_commands` (main: "not counted as running a command: [\"background job\", \"exec\", \"no job control\"]") |
 | A rename reported while a tab's read is in flight is dropped; the tab says deleted and a save recreates the old name (review finding 2) | Exposed, fixed (ADR 1252) | journey `rename-during-read` (main: "the tab follows the rename: not reached within 60 s", the tab on `account.ex`, deleted on disk) |
 
+### Batch AK verdicts (review of batch AI)
+Each finding was verified first. "Main" is main's code (e655727): its driver build run by
+this branch's crash cases (and, for the in-app move during a save, main's build with only
+this branch's test hook), its `ide-doc` with only this branch's new tests, or main's code
+under the new unit test.
+
+| Finding | Verdict after batch AK | Test (how it failed on main) |
+|---|---|---|
+| 1. A save that ends after its file moved puts the document back on the old path (snapshot, next save); a write that lands after the move leaves a stray file at the old name | Confirmed (older code), fixed (ADRs 1380, 1382): only a Save As moves a document; a moved save records nothing and is made again where the file is (no write if the move took the bytes), our stray removed if still exactly ours; a save that failed because the file moved first is made there without a question; a rename the watcher reported during the save is followed when it ends | `ide-doc` `a_save_finished_after_its_file_moved_keeps_the_new_path` (main: "doc path after finish_save: Some(…/a.ex)"), `a_save_written_after_its_file_moved_leaves_no_stray_file` (main: the same, `a.ex` made again); crash case `rename-mid-save` (main: "the save asked a question or never ended (dirty true); the renamed file lacks the saved text; the next start offered unsaved text for a saved file"; main with only the new hook: the tab stayed at `money.ex`, made again with the saved text, next to `money_renamed.ex` with the old text) |
+| 2. Windows: the budget's exit at once is `ExitProcess`, whose DLL process-detach can hang on a lock a killed thread held | Plausible (Microsoft's `ExitProcess` documentation), fixed (ADR 1381): `TerminateProcess` on Iridis itself | Windows only: xwin clippy; founder steps in `README-windows.md` ("Review of the system end (hardening AK)") |
+| 3. The slow-save hook never puts a save in flight that the system end must wait for | Confirmed, fixed (ADR 1383): the save is held inside its write with its lock taken (`ide-write`'s before-rename hook, driver builds only); the settle logs its wait | crash case `sigterm-mid-save` (main: "the save was never held inside its write; the end settled no save in flight; the held save never finished its write", `SIGTERM` to exit 0.20 s; now the end waits ~1.8 s for the save mid-write, exit 0, the newer text offered with no warning) |
+| 4. The quit guard's stripper misses byte and C raw strings (`br"\"` hides the code after it) | Confirmed (test-only), fixed (ADR 1384) | `system_end::tests::the_quit_guard_sees_every_spelling` (main's stripper blanked `cx.quit()` after `br"\"`, `br#"x\"#` and `cr"\"`: 0 found, 1 expected) |
+
 ### Batch AI verdicts (review of batch AF)
 Each finding was verified first. "Main" is main's code (3fee10b): its driver build with only
 this branch's new crash cases and test hooks (`IRIDIS_JOURNEY_STALL_END`,
