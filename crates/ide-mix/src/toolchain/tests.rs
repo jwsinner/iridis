@@ -415,3 +415,27 @@ fn parses_version_output() {
     assert_eq!(parse_version("garbage"), None);
     assert_eq!(find_on_path("elixir", OsStr::new("")), None);
 }
+
+/// EXP-07 (ADR 1081): an inherited `ERL_ROOTDIR` would make the resolved `erl` boot another
+/// OTP, so toolchain children never inherit it; the toolchain's own variables still win, and
+/// the user's other variables are inherited as in a terminal.
+#[test]
+fn children_never_inherit_erl_rootdir() {
+    let t = TempDir::new("tc-rootdir");
+    let otp = t.fake_otp("otp", "28.5.0.10", "16.4.0.9");
+    let ex = t.fake_elixir("elixir", "1.19.7", None);
+    let proj = t.mkdir("proj");
+    let sup = Supervisor::new();
+    let mut tc = resolve(&sup, &req(&t, Some(&proj), Trust::Untrusted, &[&ex, &otp]));
+    let spec = tc.apply_env(CommandSpec::new("erl"));
+    assert_eq!(spec.get_env("ERL_ROOTDIR"), Some(None));
+    assert_eq!(spec.get_env("ERL_LIBS"), None, "inherited as in a terminal");
+    assert!(spec.get_env("PATH").is_some_and(|v| v.is_some()));
+    tc.env
+        .push(("ERL_ROOTDIR".into(), "/from/the/manager".into()));
+    let spec = tc.apply_env(CommandSpec::new("erl"));
+    assert_eq!(
+        spec.get_env("ERL_ROOTDIR"),
+        Some(Some(std::ffi::OsStr::new("/from/the/manager")))
+    );
+}

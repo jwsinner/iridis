@@ -314,8 +314,13 @@ impl Toolchain {
         self.elixir.is_some() && self.erl.is_some() && self.worst() != Some(Severity::Error)
     }
 
-    /// Applies [`Toolchain::env`] to `spec`.
+    /// Applies [`Toolchain::env`] to `spec`, after removing the inherited variables that
+    /// would make it run another toolchain ([`crate::child_env::TOOLCHAIN_DENY`]; the
+    /// toolchain's own variables still win, ADR 1081).
     pub fn apply_env(&self, mut spec: CommandSpec) -> CommandSpec {
+        for name in crate::child_env::TOOLCHAIN_DENY {
+            spec = spec.env_remove(name);
+        }
         for (k, v) in &self.env {
             spec = spec.env(k, v);
         }
@@ -681,6 +686,10 @@ pub fn resolve(sup: &Supervisor, req: &Request) -> Toolchain {
             .command(&ex.path)
             .args(["-e", probe::CODE])
             .cwd(std::env::temp_dir());
+        // As every toolchain child (ADR 1081): the resolved `erl`, not `$ERL_ROOTDIR`'s.
+        for name in crate::child_env::TOOLCHAIN_DENY {
+            spec = spec.env_remove(name);
+        }
         for (k, v) in &env {
             spec = spec.env(k, v);
         }
