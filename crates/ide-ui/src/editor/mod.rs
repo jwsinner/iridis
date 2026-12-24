@@ -241,6 +241,16 @@ struct DiskRead {
     moved: Option<PathBuf>,
 }
 
+/// Where `batch` renamed `from`. One step: the watcher pairs a rename only when the old
+/// name is gone and the new one is there when the batch is cut, so `a → b → c` within one
+/// batch never shows as two renames.
+fn renamed_to(batch: &FsBatch, from: &Path) -> Option<PathBuf> {
+    batch.changes.iter().find_map(|c| match c {
+        FsChange::Renamed { from: f, to } if f == from => Some(to.clone()),
+        _ => None,
+    })
+}
+
 /// A read in flight longer than this no longer holds the next check back (a hung network
 /// mount): a new one starts, and the old one's result is dropped if it ever lands.
 const DISK_READ_STUCK: Duration = Duration::from_secs(60);
@@ -474,6 +484,9 @@ struct DiskCheck {
     stamp: DiskStamp,
     /// The watcher paired a rename of this path.
     moved: Option<PathBuf>,
+    /// The file `moved` names exists (looked at on the check's thread, when the old name
+    /// is gone): a tab follows a rename only onto a file that is there (ADR 1282).
+    moved_there: bool,
     /// The buffer's version and text (an O(1) copy), and whether it was clean: a clean
     /// buffer's reload is planned on the check's thread (ADR 1110).
     base: ide_doc::Version,
@@ -2331,26 +2344,40 @@ impl Editors {
         cx: &mut Context<Self>,
     ) {
         self.lsp_files_changed(batch);
+        // A pending rename renamed again (`a → b` held, then `b → c` in a batch that does
+        // not touch `a`): the tab follows the last name, and is checked (ADR 1282).
+        let mut chained = Vec::new();
+        for t in &mut self.tabs {
+            if let Some(to) = t
+                .disk_read
+                .moved
+                .as_deref()
+                .and_then(|p| renamed_to(batch, p))
+            {
+                log::info!(
+                    "{}: its pending rename was renamed again, to {}",
+                    t.path.display(),
+                    to.display()
+                );
+                t.disk_read.moved = Some(to);
+                chained.push(t.doc);
+            }
+        }
+        let wanted = |t: &Tab| batch.touches(&t.path) || chained.contains(&t.doc);
         let mut busy = Vec::new();
         for t in &self.tabs {
-            if batch.touches(&t.path) && self.is_saving(t.doc) {
+            if wanted(t) && self.is_saving(t.doc) {
                 busy.push(t.doc);
             }
         }
         // Their recheck when the save ends follows a rename in this batch (ADR 1252).
         for t in self.tabs.iter_mut().filter(|t| busy.contains(&t.doc)) {
-            if let Some(to) = batch.changes.iter().find_map(|c| match c {
-                FsChange::Renamed { from, to } if *from == t.path => Some(to.clone()),
-                _ => None,
-            }) {
+            if let Some(to) = renamed_to(batch, &t.path) {
                 t.disk_read.moved = Some(to);
             }
         }
         self.recheck.extend(busy.iter().copied());
-        let checks = self.checks_for(
-            |t| batch.touches(&t.path) && !busy.contains(&t.doc),
-            Some(batch),
-        );
+        let checks = self.checks_for(|t| wanted(t) && !busy.contains(&t.doc), Some(batch));
         self.check_disk(checks, window, cx);
     }
 
@@ -2361,12 +2388,7 @@ impl Editors {
             .filter_map(|t| {
                 let stamp = self.store.get(t.doc)?.disk_stamp()?;
                 let moved = batch
-                    .and_then(|b| {
-                        b.changes.iter().find_map(|c| match c {
-                            FsChange::Renamed { from, to } if *from == t.path => Some(to.clone()),
-                            _ => None,
-                        })
-                    })
+                    .and_then(|b| renamed_to(b, &t.path))
                     .or_else(|| t.disk_read.moved.clone());
                 let d = self.store.get(t.doc)?;
                 Some(DiskCheck {
@@ -2374,6 +2396,7 @@ impl Editors {
                     path: t.path.clone(),
                     stamp,
                     moved,
+                    moved_there: false,
                     base: d.version(),
                     rope: d.rope().clone(),
                     clean: !d.is_dirty(),
@@ -2418,8 +2441,11 @@ impl Editors {
                 .spawn(async move {
                     checks
                         .into_iter()
-                        .map(|c| {
+                        .map(|mut c| {
                             let state = ide_doc::disk_state(&c.path, &c.stamp);
+                            if matches!(state, Ok(DiskState::Deleted)) {
+                                c.moved_there = c.moved.as_deref().is_some_and(Path::is_file);
+                            }
                             // Read the new content and plan the edit here, so a clean
                             // reload does no I/O and no diff on the UI thread.
                             let file = match &state {
@@ -2453,11 +2479,12 @@ impl Editors {
     ) {
         let doc = c.doc;
         if !self.disk_read_landed(doc, c.nth) {
-            // Dropped for a newer read; a rename it carried is not (ADR 1252).
+            // Dropped for a newer read; a rename it carried is not (ADR 1252), unless a
+            // newer one is pending (ADR 1282).
             if let Some(to) = c.moved
                 && let Some(tab) = self.tabs.iter_mut().find(|t| t.doc == doc)
             {
-                tab.disk_read.moved = Some(to);
+                tab.disk_read.moved.get_or_insert(to);
                 tab.disk_read.again = true;
             }
             return;
@@ -2521,9 +2548,10 @@ impl Editors {
             return;
         };
         if self.is_saving(c.doc) {
-            // Checked again when the save ends, following a rename this check carried.
-            if c.moved.is_some() {
-                self.tabs[ix].disk_read.moved = c.moved;
+            // Checked again when the save ends, following a rename this check carried (or
+            // a newer one pending).
+            if let Some(to) = c.moved {
+                self.tabs[ix].disk_read.moved.get_or_insert(to);
             }
             self.recheck.push(c.doc);
             return;
@@ -2588,8 +2616,21 @@ impl Editors {
                 }
             }
             DiskState::Deleted => match c.moved {
-                Some(to) => self.move_tab(ix, to, cx),
-                None => {
+                Some(to) if c.moved_there => self.move_tab(ix, to, cx),
+                // Renamed again since this check started: the next check follows the newer
+                // name (it is asked for here, if it was not already); nothing to say yet
+                // (ADR 1282).
+                _ if self.tabs[ix].disk_read.moved.is_some() => {
+                    self.tabs[ix].disk_read.again = true;
+                }
+                moved => {
+                    if let Some(to) = moved {
+                        log::info!(
+                            "{} was renamed to {}, which is gone too: marked deleted",
+                            c.path.display(),
+                            to.display()
+                        );
+                    }
                     if !self.tabs[ix].deleted {
                         self.tabs[ix].deleted = true;
                         cx.emit(EditorsEvent::Notice(

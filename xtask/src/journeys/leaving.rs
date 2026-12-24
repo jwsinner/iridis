@@ -10,7 +10,8 @@
 //! - `rename-during-read` (ADR 1252): a clean file another program changes is being
 //!   reread (held by the reload gate) when it is renamed: the tab follows the rename, and
 //!   a save writes the new name. On main the rename was dropped while the read was in
-//!   flight: the tab said the file was deleted, and a save recreated the old name.
+//!   flight: the tab said the file was deleted, and a save recreated the old name. Then two
+//!   renames in a row during a held reread (ADR 1282): the tab follows the last name.
 
 use std::path::Path;
 use std::time::Duration;
@@ -352,6 +353,54 @@ pub fn rename_during_read(
             "a rename during a held reread: the tab followed it, the save went to the new name"
                 .into(),
         );
+        // Two renames in a row during a held reread, each in its own batch (ADR 1282): the
+        // tab follows the last name. On main the second batch (b → c) did not touch the
+        // tab's path, so the tab followed b, a name that no longer existed, and a save
+        // created it beside c.
+        let b = project.join("lib/sample_bank/account_b.ex");
+        let c = project.join("lib/sample_bank/account_c.ex");
+        let text = std::fs::read_to_string(&to).map_err(|e| e.to_string())?;
+        std::fs::write(&gate, "").map_err(|e| e.to_string())?;
+        a.step("another program changes account_moved.ex; the reread is held");
+        let theirs = format!("# changed again by another program\n{text}");
+        std::fs::write(&to, &theirs).map_err(|e| e.to_string())?;
+        let until = std::time::Instant::now() + MIN;
+        while !held.exists() {
+            if std::time::Instant::now() > until {
+                let _ = std::fs::remove_file(&gate);
+                return Err("no reread of account_moved.ex started".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        a.step("rename account_moved.ex to account_b.ex, then account_b.ex to account_c.ex");
+        std::fs::rename(&to, &b).map_err(|e| e.to_string())?;
+        std::thread::sleep(Duration::from_secs(2));
+        std::fs::rename(&b, &c).map_err(|e| e.to_string())?;
+        std::thread::sleep(Duration::from_secs(2));
+        let _ = std::fs::remove_file(&gate);
+        let c_s = s(&c);
+        let st = a.wait_state("the tab follows both renames", MIN, move |st| {
+            st["active"]["path"].as_str() == Some(c_s.as_str())
+        });
+        if let Err(e) = st {
+            let now = a.state().unwrap_or_default();
+            return Err(format!(
+                "{e}; tab {} deleted on disk {}",
+                now["active"]["path"], now["active"]["deleted_on_disk"]
+            ));
+        }
+        let second = "# batch AA: saved after two renames";
+        insert_after(a, "defmodule", second)?;
+        wait_typed(a, second)?;
+        save(a)?;
+        if b.exists() || to.exists() {
+            return Err("saving recreated a name the file no longer has".into());
+        }
+        let disk = std::fs::read_to_string(&c).map_err(|e| e.to_string())?;
+        if !disk.contains(second) || !disk.contains("# changed again by another program") {
+            return Err("account_c.ex does not hold the reloaded and saved text".into());
+        }
+        notes.push("two renames during a held reread: the tab followed the last name".into());
         Ok(())
     })
 }
