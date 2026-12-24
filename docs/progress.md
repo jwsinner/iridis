@@ -4181,4 +4181,11 @@ Running log of ticket work, decisions and deviations, newest first.
   - On macOS a `$SHELL` of `/bin/sh` (which `exec`s bash) counts as running a command at its prompt.
   - A file renamed twice within one watcher batch (`a → b → c` inside the debounce) still reads as removed, as before.
   - The Mac checks (the Dock, logout, restart, one question at a time) and the Windows checks are the founder's: "Review of batches X and Y (hardening AA)" in `docs/demo/README-macos.md` and `README-windows.md`.
+- **Perf:** nothing on the keystroke path. A disk check whose file is gone does one more `stat` (the rename's new name) on its own thread; a CPU sample parses two more fields per process; a leave is one state check. Journeys at load 9–14 (other agents building): `leave-asks-first` 23 s (main 23 s to its failing step) and `rename-during-read` 11 s (main 11 s to its first part's end), in the debug driver build under Xvfb.
+- **Checks** (Linux):
+  - fmt; `perf check-budgets` (51, valid); xtask tests (123); `check-hot`; `check-private` (2,571 files clean); `known-limitations` (regenerated, unchanged) and `--check`; `cargo deny check`: all pass.
+  - Workspace tests without ide-ui: 1,379 passed, 0 failed, 146 ignored (main 1,374).
+  - Gated suites (release, `HEX_OFFLINE=1`): `ide-lsp --test expert` with `IRIDIS_EXPERT_TESTS=1` 8 passed (Expert 0.2.6 from the local cache, `two_experts_build_one_engine_cache_in_turn` included); `ide-lsp --test format --ignored` 1 passed; `ide-proc --test elixir --ignored` 7 passed.
+  - ide-ui in Docker: clippy with and without `--features driver`: clean; tests 416 passed, 2 ignored (main 415). Journeys 19/19 and crash cases 11/11, each with redaction (load 9–14).
+  - Windows xwin clippy `--all-targets` for ide-lsp, ide-proc, ide-ui and xtask: clean. `check-macos` (both passes): clean.
 - **Upstream, worth filing (not filed; GitHub is read-only here):** GPUI's macOS app delegate has no `applicationShouldTerminate:` hook and its Windows platform answers `WM_QUERYENDSESSION` TRUE with no hook, so an app cannot ask before a Dock quit, logout or shutdown.
