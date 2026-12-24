@@ -689,6 +689,40 @@ pub fn resolve(sup: &Supervisor, req: &Request) -> Toolchain {
     for (_, view) in &cx.views {
         env.extend(view.vars.iter().cloned());
     }
+    // asdf's per-version Mix home (IEX-01, ADR 1121): what the plugin's `exec-env` gives
+    // the shims, so Mix finds the Hex and archives a terminal's `mix` installed.
+    if cfg!(unix)
+        && cx.trusted()
+        && let Some(ex) = &elixir
+        && let Some(install) = exec_env::asdf_install(&req.env, &ex.path)
+    {
+        cx.spawned += 1;
+        match exec_env::capture(
+            sup,
+            cx.trust.project(),
+            &req.env,
+            &env,
+            &install,
+            req.timeout,
+        ) {
+            Ok(vars) => {
+                for (k, v) in vars {
+                    env.retain(|(x, _)| *x != k);
+                    env.push((k, v));
+                }
+            }
+            Err(e) => cx.problems.push(
+                Problem::new(
+                    ProblemKind::ManagerFailed(Manager::Asdf),
+                    Severity::Warning,
+                    "asdf's Elixir plugin environment could not be read, so Mix may not find \
+                     the Hex and archives installed for this Elixir version.",
+                )
+                .fix("Run `asdf exec mix hex.info` in a terminal in the project to see the error.")
+                .detail(format!("{}\n{e}", install.2.display())),
+            ),
+        }
+    }
 
     // Static versions.
     let mut versions = Versions {
@@ -1471,8 +1505,13 @@ impl Ctx<'_> {
             ));
             return;
         }
-        const MARK: &str = "__IRIDIS_PATH__";
-        let script = format!("printf '%s' {MARK}\"$PATH\"{MARK}");
+        // A marker no rc file can print (JB-28, ADR 1122): unique to this call. Text before
+        // and after it (motds, iTerm's OSC sequences, prompts) is ignored.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let mark = format!("__IRIDIS_PATH_{}_{nonce:x}__", std::process::id());
+        let script = format!("printf '%s' {mark}\"$PATH\"{mark}");
         let home = self.env().home().unwrap_or_else(std::env::temp_dir);
         self.spawned += 1;
         let out = run::capture(
@@ -1488,9 +1527,9 @@ impl Ctx<'_> {
         let login_path = match &out {
             Ok(o) => o
                 .stdout
-                .split(MARK)
+                .split(mark.as_str())
                 .nth(1)
-                .filter(|_| o.stdout.matches(MARK).count() >= 2)
+                .filter(|_| o.stdout.matches(mark.as_str()).count() >= 2)
                 .map(str::to_owned),
             Err(_) => None,
         };
@@ -1701,6 +1740,8 @@ pub fn parse_version(output: &str) -> Option<(String, Option<String>)> {
     });
     Some((elixir, otp))
 }
+
+mod exec_env;
 
 #[cfg(test)]
 mod tests;

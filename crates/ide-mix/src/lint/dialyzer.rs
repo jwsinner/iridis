@@ -344,6 +344,28 @@ impl Progress {
     }
 }
 
+/// Why a run that ended without a result failed, from its stderr, when Dialyzer itself said
+/// so (`:dialyzer.run error: …`). Dialyxir prints a second, misleading line after it
+/// (`** (Mix) Could not open <plt>: no such file or directory`), so the last line is not
+/// the reason. A PLT folder that cannot be written gets the way out (ELS-10, ADR 1128).
+pub fn failure(stderr: &str) -> Option<String> {
+    let said = stderr.lines().find_map(|l| {
+        let (_, why) = l.split_once(":dialyzer.run error:")?;
+        Some(why.trim())
+    })?;
+    if said.is_empty() {
+        return None;
+    }
+    let mut why = said.chars().take(300).collect::<String>();
+    if said.contains("is not writable") {
+        why.push_str(
+            ". Make that folder writable, or point `plt_core_path` and `plt_local_path` \
+             in the project's `dialyzer:` options at one that is",
+        );
+    }
+    Some(why)
+}
+
 /// Dialyxir's `0m15.18s` (or `1m36.28s`).
 fn parse_duration(s: &str) -> Option<Duration> {
     let s = s.trim().strip_suffix('s')?;

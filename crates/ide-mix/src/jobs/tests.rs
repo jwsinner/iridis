@@ -58,6 +58,13 @@ if [ "$task" = lockwait ]; then
   sleep 0.4
   echo "Compiling 1 file (.ex)"
 fi
+if [ "$task" = prompt ]; then
+  # As Mix does when Hex is missing: a question, then the answer from stdin.
+  printf 'Shall I install Hex? (if running non-interactively, use "mix local.hex --force") [Yn] '
+  if read -r answer; then echo "answered=$answer"; exit 0; fi
+  echo "** (Mix) Could not find an SCM for dependency :jason" >&2
+  exit 1
+fi
 echo "task=$task env=$MIX_ENV dir=$(pwd)"
 for a in "$@"; do
   case "$a" in
@@ -270,6 +277,36 @@ exit 0
         let n = q.counters();
         assert_eq!((n.submitted, n.queued, n.compile_redundant), (4, 2, 0));
         assert!(q.jobs().is_empty());
+    }
+
+    /// IEX-18: a Mix task that asks a question ("Shall I install Hex?") gets end-of-file
+    /// at once, so the job ends instead of waiting on an answer nobody can give, and its
+    /// output keeps Mix's question and its non-interactive advice for the user to read.
+    #[test]
+    fn a_prompting_task_ends_at_once_with_the_question_shown() {
+        let fx = fixture("jobs-prompt");
+        let q = JobQueue::with_policy(fx.sup.clone(), PriorityPolicy::Off);
+        let started = std::time::Instant::now();
+        let h = q
+            .submit(
+                &fx.token,
+                &fx.tc,
+                JobRequest::new(JobKind::Task("prompt".into()), &fx.project),
+            )
+            .unwrap();
+        let done = h.wait(T).expect("the job ends");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(!done.outcome.success());
+        let all = String::from_utf8(h.output(0).unwrap().bytes).unwrap();
+        assert!(
+            all.contains("Shall I install Hex?") && all.contains("mix local.hex --force"),
+            "{all}"
+        );
+        assert!(!all.contains("answered="), "{all}");
     }
 
     #[test]

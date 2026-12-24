@@ -214,6 +214,26 @@ fn dialyzer_doc_modules_follow_dialyxir_names() {
     assert_eq!(dialyzer::doc_module("Bad"), None);
 }
 
+/// ELS-10: Dialyzer refused to write a PLT (stderr as Dialyxir 1.4 prints it on OTP 29).
+/// The reason is Dialyzer's line with the way out, not Dialyxir's last line.
+#[test]
+fn an_unwritable_plt_folder_is_the_reason_given() {
+    let stderr = ":dialyzer.run error:     The PLT file priv/plts/dialyxir_erlang-29.2.plt is not writable\n\
+                  ** (Mix) Could not open priv/plts/dialyxir_erlang-29.2.plt: no such file or directory\n";
+    let why = dialyzer::failure(stderr).unwrap();
+    assert!(
+        why.starts_with("The PLT file priv/plts/dialyxir_erlang-29.2.plt is not writable."),
+        "{why}"
+    );
+    assert!(why.contains("plt_core_path"), "{why}");
+    assert_eq!(
+        dialyzer::failure(":dialyzer.run error: Old PLT file x.plt is not a valid PLT\n")
+            .as_deref(),
+        Some("Old PLT file x.plt is not a valid PLT")
+    );
+    assert_eq!(dialyzer::failure("** (Mix) something else\n"), None);
+}
+
 #[test]
 fn dialyzer_progress_follows_plt_steps() {
     let mut p = Progress::default();

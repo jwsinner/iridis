@@ -1403,6 +1403,31 @@ that fails, with the file's path and what Finder or `ls -l@e` shows.
 
 Remove `~/hh-dots`, `~/hh-x.ex` and the tag afterwards.
 
+## Mix, toolchain, processes and git (hardening L)
+
+Batch L checked how Mix, the toolchain, child processes and git behave (ADRs 1120–1129).
+Linux runs everything below in tests; these checks need a Mac. Report any that fails,
+with what the status bar or CHANGES said.
+
+1. **Dock launch with mise only.** Remove `asdf` and Homebrew's `elixir` from your PATH
+   setup, keep mise (`mise use -g elixir erlang`), quit Iridis and start it from the Dock.
+   The toolchain is found, with mise named as the source.
+2. **asdf's Mix home.** With asdf's Elixir plugin, run `mix local.hex --force` in a
+   terminal, then start Iridis from the Dock and run Compile on a project with Hex
+   dependencies. No "Shall I install Hex?" appears in the output.
+3. **Case-only rename.** In Files, rename `lib/<app>/école.ex` (create it first) to
+   `École.ex` with the file open, then rename it back. The tab follows both times, and no
+   "already exists" error appears. Then rename a tracked `Foo.ex` to `foo.ex` in Files.
+   CHANGES shows nothing, because git (with `core.ignorecase=true`) does not see a
+   case-only rename. Run `git mv Foo.ex foo.ex` in the terminal: CHANGES then shows the
+   rename, and Git: Commit commits it.
+4. **Killed IDE, Phoenix running.** Start the Phoenix server from Run, then
+   `kill -9 $(pgrep -x iridis)`. Within 15 s `lsof -i :4000` is empty and
+   `pgrep -f 'esbuild|tailwind|beam.smp'` lists nothing of the project's.
+5. **Stale lock.** With a project open, `touch .git/index.lock` in the terminal, wait 5 s,
+   then stage a file in CHANGES. The message names `index.lock`. Run **Git: Remove Stale
+   Index Lock** from the palette, then stage again: it works.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

@@ -386,8 +386,26 @@ impl GitCli {
         if out.success() {
             Ok(out)
         } else {
-            Err(GitError::new(failure_message(&out)))
+            Err(self.write_failure(access, &out))
         }
+    }
+
+    /// The error for a failed command: [`ErrorKind::IndexLocked`] when a write failed while
+    /// `index.lock` exists (git's message is in the user's language, the lock file is not),
+    /// else git's message.
+    pub(crate) fn write_failure(&self, access: Access, out: &Output) -> GitError {
+        let message = failure_message(out);
+        if access == Access::Write
+            && let Some(lock) = crate::lock::index_lock(&self.git_dir)
+        {
+            return lock.error(&message);
+        }
+        GitError::new(message)
+    }
+
+    /// The repository's `index.lock`, if it exists (reads the process table).
+    pub fn index_lock(&self) -> Option<crate::lock::IndexLock> {
+        crate::lock::index_lock(&self.git_dir)
     }
 
     /// The command line for a terminal (fetch, pull, push): the same program, overrides

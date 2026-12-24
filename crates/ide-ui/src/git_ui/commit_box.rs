@@ -35,11 +35,15 @@ impl ChangesPanel {
         cx.notify();
     }
 
-    /// A commit was made: the message and Amend clear.
-    pub fn committed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A commit with `message` was made: Amend clears, and so does the message unless it
+    /// was changed while the commit ran (a new draft typed during a slow hook is kept;
+    /// ZED-33, ADR 1125). Nothing is ever restored from `.git/COMMIT_EDITMSG`.
+    pub fn committed(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.amend = false;
         self.typed = None;
-        if let Some(m) = &self.message {
+        if let Some(m) = &self.message
+            && m.read(cx).value().as_ref() == message
+        {
             m.update(cx, |m, cx| m.set_value("", window, cx));
         }
         cx.notify();

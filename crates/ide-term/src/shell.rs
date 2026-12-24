@@ -106,8 +106,29 @@ pub fn windows_shell(find: &dyn Fn(&str) -> Option<PathBuf>) -> Shell {
 /// Sets what every process in an Iridis terminal gets: `TERM=xterm-256color`,
 /// `COLORTERM=truecolor`, `TERM_PROGRAM=Iridis` and its version; removes variables that
 /// belong to another terminal (`TERM_SESSION_ID`, `ITERM_SESSION_ID`, `VTE_VERSION`,
-/// `WT_SESSION`, `ALACRITTY_*`, `KITTY_WINDOW_ID`).
+/// `WT_SESSION`, `ALACRITTY_*`, `KITTY_WINDOW_ID`), and what the IDE inherited but a
+/// terminal's first shell must not see (ZED-36, ADR 1123): `SHLVL` (the shell in a tab is
+/// a top-level shell, as in a terminal emulator started from the desktop) and Iridis's own
+/// `IRIDIS_*` settings. A variable `spec` sets itself is kept.
 pub fn terminal_env(spec: CommandSpec, version: &str) -> CommandSpec {
+    let inherited: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
+    terminal_env_from(spec, version, &inherited)
+}
+
+/// [`terminal_env`] with the IDE's inherited variable names given.
+pub fn terminal_env_from(spec: CommandSpec, version: &str, inherited: &[OsString]) -> CommandSpec {
+    let mut spec = spec;
+    for name in inherited {
+        let Some(n) = name.to_str() else { continue };
+        let ide_own = n == "SHLVL" || n.starts_with("IRIDIS_");
+        if ide_own && spec.get_env(n).is_none() {
+            spec = spec.env_remove(name);
+        }
+    }
+    terminal_vars(spec, version)
+}
+
+fn terminal_vars(spec: CommandSpec, version: &str) -> CommandSpec {
     let mut spec = spec
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")

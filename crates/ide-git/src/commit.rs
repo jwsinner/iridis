@@ -89,7 +89,13 @@ pub fn commit(
         Err(e) => return Err(e),
     };
     if !out.success() {
-        return Err(classify(&out));
+        let e = classify(&out);
+        if e.kind() == ErrorKind::Other
+            && let Some(lock) = cli.index_lock()
+        {
+            return Err(lock.error(e.message()));
+        }
+        return Err(e);
     }
     let head = cli.run_ok(
         Access::Read,

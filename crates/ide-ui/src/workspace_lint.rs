@@ -894,7 +894,9 @@ fn parse_result(
             out.lines().for_each(|l| p.feed(l));
             if !matches!(p.phase, dialyzer::Phase::Done { .. }) && !outcome.success() {
                 return Parsed::Failed(
-                    last_line(&stderr, &stdout).unwrap_or_else(|| "Dialyzer did not finish".into()),
+                    dialyzer::failure(&String::from_utf8_lossy(&stderr))
+                        .or_else(|| last_line(&stderr, &stdout))
+                        .unwrap_or_else(|| "Dialyzer did not finish".into()),
                     dep_failed(),
                 );
             }

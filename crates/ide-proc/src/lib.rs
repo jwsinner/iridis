@@ -120,6 +120,14 @@ pub fn crash_cleanup_active() -> bool {
     sys::crash_cleanup_active()
 }
 
+/// The short executable names of every live process on this machine, owned or not
+/// (Linux `comm`, macOS `pbi_name`, Windows image name). For a "is any `git` running?"
+/// check before removing a lock a killed process left (JB-18, ADR 1124). One scan of the
+/// process table: milliseconds; call it off the UI thread.
+pub fn process_names() -> io::Result<Vec<String>> {
+    sys::process_names()
+}
+
 /// Options for [`OwnedProcess::stop`].
 #[derive(Clone, Copy, Debug)]
 pub struct StopOptions {

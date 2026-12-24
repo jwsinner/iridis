@@ -263,6 +263,84 @@ fn umbrella_fixture() {
     timing("umbrella test", &env, "test");
 }
 
+/// IEX-09: an umbrella whose root folder and one app share a name (`emqx/apps/emqx`), a
+/// sibling depending on it `in_umbrella`, and a path dependency whose options come in an
+/// unusual order and shape (`override:` first, `path:` built with `Path.expand/2`). The
+/// probe and the static read give two distinct apps, the right directories and the
+/// dependency's real path; the probe leaves the project untouched.
+#[test]
+#[ignore = "needs Elixir on PATH; run with IRIDIS_ELIXIR_TESTS=1"]
+fn umbrella_root_and_app_with_the_same_name() {
+    if !enabled() {
+        return;
+    }
+    let root = tmp("same-name").join("emqx");
+    let w = |rel: &str, text: &str| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    w(
+        "mix.exs",
+        "defmodule Emqx.Umbrella.MixProject do\n  use Mix.Project\n  def project, do: [apps_path: \"apps\", version: \"0.1.0\", deps: []]\nend\n",
+    );
+    w(
+        "apps/emqx/mix.exs",
+        "defmodule Emqx.MixProject do\n  use Mix.Project\n  def project do\n    [app: :emqx, version: \"0.1.0\", build_path: \"../../_build\", deps_path: \"../../deps\", lockfile: \"../../mix.lock\", deps: [{:foo, override: true, path: Path.expand(\"../../vendor/foo\", __DIR__)}]]\n  end\nend\n",
+    );
+    w("apps/emqx/lib/emqx.ex", "defmodule Emqx do\nend\n");
+    w(
+        "apps/emqx_web/mix.exs",
+        "defmodule EmqxWeb.MixProject do\n  use Mix.Project\n  def project do\n    [version: \"0.1.0\", app: :emqx_web, build_path: \"../../_build\", deps_path: \"../../deps\", lockfile: \"../../mix.lock\", deps: [{:emqx, in_umbrella: true}]]\n  end\nend\n",
+    );
+    w(
+        "apps/emqx_web/lib/emqx_web.ex",
+        "defmodule EmqxWeb do\nend\n",
+    );
+    w(
+        "vendor/foo/mix.exs",
+        "defmodule Foo.MixProject do\n  use Mix.Project\n  def project, do: [app: :foo, version: \"0.1.0\"]\nend\n",
+    );
+    let root = root.canonicalize().unwrap();
+    let env = trusted(&root);
+    let m = probe_clean(&env, &root, "dev").unwrap();
+    assert!(m.umbrella);
+    let apps: Vec<_> = m
+        .apps
+        .iter()
+        .map(|a| (a.name.as_str(), a.dir.clone()))
+        .collect();
+    assert_eq!(
+        apps,
+        [
+            ("emqx", root.join("apps/emqx")),
+            ("emqx_web", root.join("apps/emqx_web"))
+        ]
+    );
+    let foo = &m.apps[0].deps[0];
+    assert_eq!(foo.name, "foo");
+    assert!(foo.options.override_);
+    assert_eq!(
+        foo.options
+            .path
+            .as_deref()
+            .map(|p| Path::new(p).to_path_buf()),
+        Some(root.join("vendor/foo")),
+        "{foo:?}"
+    );
+    let web = &m.apps[1].deps[0];
+    assert_eq!((web.name.as_str(), web.options.in_umbrella), ("emqx", true));
+    // The static read: the same two apps; the built path is not guessed.
+    let prov = files::detect(&root);
+    let names: Vec<_> = prov
+        .apps
+        .iter()
+        .map(|a| (a.name.as_str(), a.dir.clone()))
+        .collect();
+    assert_eq!(names, apps);
+    assert!(prov.apps[1].deps[0].options.in_umbrella);
+}
+
 fn project(tag: &str, mix_exs: &str) -> PathBuf {
     let root = tmp(tag).join("p");
     std::fs::create_dir_all(&root).unwrap();

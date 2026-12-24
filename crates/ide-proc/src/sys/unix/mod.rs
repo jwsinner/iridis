@@ -17,6 +17,13 @@ use crate::{Priority, PtySize};
 pub(crate) use pty::{PtyMaster, PtyRead, PtyWrite};
 pub(crate) use reaper::active as crash_cleanup_active;
 
+/// Short names of every live process on the machine (a process-table scan).
+pub(crate) fn process_names() -> io::Result<Vec<String>> {
+    let mut out = Vec::new();
+    list::scan(|p| out.push(String::from_utf8_lossy(p.name.as_bytes()).into_owned()))?;
+    Ok(out)
+}
+
 /// The root process of an owned tree.
 pub(crate) struct Leader {
     child: Child,

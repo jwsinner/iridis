@@ -47,6 +47,8 @@ pub enum ErrorKind {
     Stale,
     /// An untrusted folder's own git config names a program Iridis cannot neutralise.
     Untrusted,
+    /// `index.lock` exists: another git is running, or a killed one left it (JB-18).
+    IndexLocked,
 }
 
 impl GitError {
@@ -399,6 +401,46 @@ impl Repo {
             .iter()
             .find(|e| e.stage_raw() == 0)
             .map(|e| (e.id, e.mode.bits())))
+    }
+
+    /// Working-tree bytes of `rel` in checkout form: git's clean conversion, then its
+    /// checkout conversion (`eol`, `core.autocrlf`, `ident`, `working-tree-encoding`).
+    /// Under an end-of-line conversion git treats a LF and a CRLF file alike, so a file a
+    /// tool rewrote with the other endings (`mix format` writes LF into a Windows CRLF
+    /// checkout) differs from its base only where git says it does (JB-24). `None`: the
+    /// bytes are already in that form, or a conversion failed (then they are used as read).
+    pub fn checkout_form(&self, rel: &BStr, bytes: &[u8]) -> Option<Vec<u8>> {
+        use gix::filter::plumbing::pipeline::convert::ToGitOutcome;
+        let repo = self.local();
+        let (mut pipeline, index) = repo.filter_pipeline(None).ok()?;
+        let path = gix::path::from_bstr(rel).ok()?.into_owned();
+        let clean: Vec<u8> = match pipeline.convert_to_git(bytes, &path, &index).ok()? {
+            ToGitOutcome::Unchanged(_) => bytes.to_vec(),
+            ToGitOutcome::Buffer(b) => b.to_vec(),
+            // Only with filter drivers allowed: leave the bytes alone.
+            ToGitOutcome::Process(_) => return None,
+        };
+        let out = pipeline
+            .convert_to_worktree(&clean, rel, Default::default())
+            .ok()?;
+        let form: Vec<u8> = match out {
+            gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome::Unchanged(b) => b.to_vec(),
+            gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome::Buffer(b) => b.to_vec(),
+            gix::filter::plumbing::pipeline::convert::ToWorktreeOutcome::Process(_) => return None,
+        };
+        (form != bytes).then_some(form)
+    }
+
+    /// Whether the stage-0 index blob of `rel` has a carriage return (git's
+    /// `has_crlf_in_index`, which turns off `text=auto`/`core.autocrlf` normalisation for the
+    /// file; JB-24). False when the path is not in the index or the blob cannot be read.
+    pub fn index_blob_has_cr(&self, rel: &BStr) -> bool {
+        let Ok(Some((id, _))) = self.index_entry(rel) else {
+            return false;
+        };
+        let repo = self.local();
+        repo.find_blob(id)
+            .is_ok_and(|b| memchr::memchr(b'\r', &b.data).is_some())
     }
 
     /// Whether `HEAD` points at a commit (false on a branch with no commits yet).

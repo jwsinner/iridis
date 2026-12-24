@@ -84,6 +84,8 @@ struct FakeLauncher {
     log: Arc<Mutex<Vec<Value>>>,
     /// The fake server's CPU time, for the watchdog.
     cpu: Option<Arc<dyn Fn() -> Option<Duration> + Send + Sync>>,
+    /// A real process tree the session owns beside the fake connection (stop tests).
+    process: Option<Arc<dyn Fn() -> ide_proc::OwnedProcess + Send + Sync>>,
 }
 
 impl Launch for FakeLauncher {
@@ -106,7 +108,7 @@ impl Launch for FakeLauncher {
             stdin: Box::new(cli_tx),
             stdout: Box::new(cli_rx),
             stderr: None,
-            process: None,
+            process: self.process.as_ref().map(|f| f()),
             cpu: self.cpu.as_ref().map(|f| {
                 let f = f.clone();
                 Box::new(move || f()) as crate::launch::CpuProbe
@@ -141,6 +143,7 @@ fn harness_cpu(
             launches: launches.clone(),
             log: log.clone(),
             cpu,
+            process: None,
         }),
         root.clone(),
         opts,
@@ -1247,5 +1250,86 @@ fn completion_and_hover_positions_after_non_ascii_are_utf16() {
                 end: TextPos::new(line, byte)
             })
         );
+    }
+}
+
+/// ZED-09: quitting while Expert never answers `shutdown` and its process ignores
+/// SIGTERM. The session gives up on the answer, kills the tree and finishes well inside the
+/// 5 s the app's quit waits (`ProjectServices`' `on_app_quit`), and nothing is left running.
+#[cfg(unix)]
+#[test]
+fn stop_is_bounded_when_the_server_ignores_shutdown_and_sigterm() {
+    let sup = ide_proc::Supervisor::new();
+    let pid = Arc::new(AtomicU32::new(0));
+    let (spawn_sup, spawn_pid) = (sup.clone(), pid.clone());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (mut session, events) = Session::start_with(
+        Box::new(FakeLauncher {
+            body: Arc::new(|mut c: Conn, _| {
+                c.handshake(json!({"textDocumentSync": 1}));
+                while c.recv().is_some() {} // never answers, not even shutdown
+            }),
+            launches: Arc::new(AtomicU32::new(0)),
+            log: log.clone(),
+            cpu: None,
+            process: Some(Arc::new(move || {
+                let spec = ide_proc::CommandSpec::new("/bin/sh").arg("-c").arg(
+                    "trap '' TERM HUP INT; sleep 120 & trap '' TERM; while :; do sleep 1; done",
+                );
+                let p = spawn_sup.spawn(&spec).unwrap();
+                spawn_pid.store(p.pid(), Ordering::SeqCst);
+                p
+            })),
+        }),
+        std::env::temp_dir().join("ide-lsp-fake"),
+        opts(),
+    )
+    .unwrap();
+    let root = std::env::temp_dir().join("ide-lsp-fake");
+    session.open(uri::normalize(&root.join("q.ex")), 1, TEXT);
+    let deadline = Instant::now() + T;
+    loop {
+        match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Event::Status(Status::Ready(_))) => break,
+            Ok(_) => {}
+            Err(_) => panic!("never ready"),
+        }
+    }
+    let pid = pid.load(Ordering::SeqCst);
+    assert!(pid > 0);
+    // Let the shell set its traps and start the background sleep.
+    thread::sleep(Duration::from_millis(200));
+    let t0 = Instant::now();
+    assert!(
+        session.stop_and_wait(Duration::from_secs(5)),
+        "the session did not finish"
+    );
+    let took = t0.elapsed();
+    eprintln!("stopped in {took:?}");
+    assert!(took < Duration::from_millis(4500), "{took:?}");
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|m| m["method"] == "shutdown"),
+        "shutdown was asked for"
+    );
+    // The root and its background sleep are gone: `kill -0` finds no one in its group.
+    let gone = Instant::now() + Duration::from_secs(2);
+    let group_alive = || {
+        std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("kill -0 -- -\"$1\" 2>/dev/null")
+            .arg("sh")
+            .arg(pid.to_string())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    while group_alive() {
+        assert!(
+            Instant::now() < gone,
+            "the server's process group is still alive"
+        );
+        thread::sleep(Duration::from_millis(20));
     }
 }

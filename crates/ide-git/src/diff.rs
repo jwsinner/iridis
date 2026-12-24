@@ -367,13 +367,35 @@ pub fn diff_file(
         return Ok(FileDiff::binary());
     };
     match new {
-        NewSide::Buffer(r) => Ok(FileDiff::compute_rope(&old_bytes, r, options)),
+        NewSide::Buffer(r) => {
+            let mut b = Vec::with_capacity(r.len());
+            for c in r.chunks() {
+                b.extend_from_slice(c.as_bytes());
+            }
+            // As for the file on disk: in checkout form when git converts its endings.
+            if let Some(rel) = repo.rel_path(abs)
+                && let Some(form) = repo.checkout_form(rel.as_ref(), &b)
+            {
+                b = form;
+            }
+            Ok(FileDiff::compute(&old_bytes, &b, options))
+        }
         NewSide::Worktree => {
+            // As for a base: past the size cap the file counts as binary and is not read,
+            // so an untracked 2 GB archive costs a stat, not 2 GB (ZED-30, ADR 1129).
+            if std::fs::metadata(abs).is_ok_and(|m| m.len() > crate::repo::MAX_BASE_BYTES) {
+                return Ok(FileDiff::binary());
+            }
             let mut b = match std::fs::read(abs) {
                 Ok(b) => b,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                 Err(e) => return Err(crate::GitError::new(e.to_string())),
             };
+            if let Some(rel) = repo.rel_path(abs)
+                && let Some(form) = repo.checkout_form(rel.as_ref(), &b)
+            {
+                b = form;
+            }
             if b.starts_with(b"\xEF\xBB\xBF") {
                 b.drain(..3);
             }

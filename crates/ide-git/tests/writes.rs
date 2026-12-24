@@ -838,3 +838,307 @@ fn the_service_sees_commands_run_through_ide_git() {
     }
     drop(svc);
 }
+
+/// JB-18: a git killed with SIGKILL leaves `.git/index.lock`; every later write fails.
+/// Iridis says so (`ErrorKind::IndexLocked`, the lock's path), and removes the lock only
+/// when no git runs on the machine (checked by `ide_git::lock`'s unit tests with an
+/// injected process list; here only when the machine really has no git running).
+#[test]
+fn a_stale_index_lock_is_reported_and_removable() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("jb18-lock");
+    let p = sb.repo("r", &[("lib/a.ex", "a\n")]);
+    write_file(&p, "lib/a.ex", "b\n");
+    let lock = p.join(".git/index.lock");
+    let f = std::fs::File::create(&lock).unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    drop(f);
+    let repo = open(&p);
+    let cli = sb.cli(&repo, true);
+    let cancel = Cancel::new();
+    let e = write::stage_paths(&cli, &["lib/a.ex".into()], &cancel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::IndexLocked, "{e}");
+    assert!(e.message().contains("index.lock"), "{e}");
+    let e = commit(&cli, &CommitRequest::new("x"), &cancel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::IndexLocked, "{e}");
+    let l = cli.index_lock().expect("the lock is seen");
+    assert_eq!(l.path, lock);
+    // Other tests run git in parallel: the removal may see one and keep the lock.
+    match ide_git::remove_stale_index_lock(repo.info().git_dir.as_path()) {
+        Ok(removed) => {
+            assert_eq!(removed, Some(lock.clone()));
+            write::stage_paths(&cli, &["lib/a.ex".into()], &cancel).unwrap();
+            commit(&cli, &CommitRequest::new("after the lock"), &cancel).unwrap();
+        }
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::IndexLocked);
+            eprintln!("a git process ran meanwhile: the lock was kept ({e})");
+            assert!(lock.exists());
+        }
+    }
+}
+
+/// JB-24: staging one hunk changes one line in the index, whatever git's end-of-line
+/// settings: `core.autocrlf` false, true or input, × `.gitattributes` none, `* text=auto`
+/// or `*.ex eol=crlf`, × a file with LF or CRLF endings. Plus the repositories that trip
+/// IDEs most: CRLF blobs committed before `autocrlf` or `text=auto` was turned on (git
+/// itself does not renormalise a file whose index blob has CRLF; neither may a hunk).
+#[test]
+fn one_hunk_stages_one_line_under_every_eol_setting() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("jb24-eol");
+    let cancel = Cancel::new();
+    let body = |eol: &str, edit: bool| -> String {
+        (1..=30)
+            .map(|i| {
+                let t = match (edit, i) {
+                    (true, 3) => "line three".to_owned(),
+                    (true, 25) => "line twenty-five".to_owned(),
+                    _ => format!("line {i}"),
+                };
+                format!("{t}{eol}")
+            })
+            .collect()
+    };
+    let mut cells = Vec::new();
+    for autocrlf in ["false", "true", "input"] {
+        for attrs in ["", "* text=auto\n", "*.ex eol=crlf\n"] {
+            for eol in ["\n", "\r\n"] {
+                cells.push((autocrlf, attrs, eol, false));
+            }
+        }
+    }
+    for late in ["true", "text=auto"] {
+        cells.push((late, "", "\r\n", true));
+    }
+    let mut failures = Vec::new();
+    for (n, (autocrlf, attrs, eol, late)) in cells.into_iter().enumerate() {
+        let p = sb.repo(&format!("r{n}"), &[]);
+        if late {
+            // CRLF blobs first, the setting after.
+            write_file(&p, "lib/a.ex", &body(eol, false));
+            sb.git(&p, &["add", "-A"]);
+            sb.git(&p, &["commit", "-q", "-m", "init"]);
+            if autocrlf == "text=auto" {
+                write_file(&p, ".gitattributes", "* text=auto\n");
+            } else {
+                sb.git(&p, &["config", "core.autocrlf", autocrlf]);
+            }
+        } else {
+            sb.git(&p, &["config", "core.autocrlf", autocrlf]);
+            if !attrs.is_empty() {
+                write_file(&p, ".gitattributes", attrs);
+            }
+            write_file(&p, "lib/a.ex", &body(eol, false));
+            sb.git(&p, &["add", "-A"]);
+            sb.git(&p, &["commit", "-q", "-m", "init"]);
+        }
+        write_file(&p, "lib/a.ex", &body(eol, true));
+        let repo = open(&p);
+        let cli = sb.cli(&repo, true);
+        let abs = p.join("lib/a.ex");
+        let diff = diff_file(
+            &repo,
+            &abs,
+            BaseSide::Index,
+            NewSide::Worktree,
+            Default::default(),
+        )
+        .unwrap();
+        let cell = format!(
+            "autocrlf={autocrlf} attrs={:?} eol={:?} late={late}",
+            attrs.trim(),
+            eol
+        );
+        if diff.hunks().len() != 2 {
+            failures.push(format!("{cell}: {} hunks in the diff", diff.hunks().len()));
+            continue;
+        }
+        write::stage_selection(
+            &cli,
+            &repo,
+            &abs,
+            &diff,
+            &LineSelection::hunks(&diff, &[0]),
+            &cancel,
+        )
+        .unwrap();
+        let stat = sb.git(&p, &["diff", "--cached", "--numstat", "--", "lib/a.ex"]);
+        if stat.trim() != "1\t1\tlib/a.ex" {
+            failures.push(format!("{cell}: staged {:?}", stat.trim()));
+            continue;
+        }
+        // Discarding the other hunk undoes one line, in the file's own endings.
+        let diff = diff_file(
+            &repo,
+            &abs,
+            BaseSide::Index,
+            NewSide::Worktree,
+            Default::default(),
+        )
+        .unwrap();
+        if let Err(e) = write::discard_selection(&repo, &abs, &diff, &LineSelection::all(&diff)) {
+            failures.push(format!("{cell}: discard: {e}"));
+            continue;
+        }
+        let want = body(eol, true).replace("line twenty-five", "line 25");
+        if std::fs::read_to_string(&abs).unwrap() != want {
+            failures.push(format!(
+                "{cell}: discard wrote {:?}",
+                std::fs::read_to_string(&abs).unwrap()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// VSC-18 and ZED-30: a repository whose folder ends in a space, a file with non-ASCII and
+/// a space in its name under `core.quotepath=true` (git's default, which quotes such names
+/// in plain output), opened at a subfolder (an umbrella app's `apps/web`). Status, the
+/// diff, staging one line, blame and an amend whose message keeps its paragraphs and `#`
+/// lines all see the real name. The repository's own locale may be `C`: names are bytes.
+#[test]
+fn odd_names_and_a_project_below_the_root_work_end_to_end() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("hl-odd");
+    let name = "apps/web/lib/naïve café.ex";
+    let p = sb.repo("repo ends in space ", &[(name, "one\ntwo\nthree\n")]);
+    sb.git(&p, &["config", "core.quotepath", "true"]);
+    write_file(&p, name, "one\nTWO\nthree\nfour\n");
+    let repo = open(&p.join("apps").join("web"));
+    assert_eq!(
+        repo.info().workdir.canonicalize().unwrap(),
+        p.canonicalize().unwrap()
+    );
+    assert_eq!(status(&repo), vec![(name.to_owned(), ".M".to_owned())]);
+    let cli = sb.cli(&repo, false);
+    let cancel = Cancel::new();
+    let abs = p.join(name);
+    let diff = diff_file(
+        &repo,
+        &abs,
+        BaseSide::Index,
+        NewSide::Worktree,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(!diff.hunks().is_empty(), "the diff is not empty");
+    let mut sel = LineSelection::new();
+    sel.add_new(4);
+    write::stage_selection(&cli, &repo, &abs, &diff, &sel, &cancel).unwrap();
+    assert_eq!(
+        sb.git(&p, &["show", &format!(":{name}")]),
+        "one\ntwo\nthree\nfour\n"
+    );
+    let b = blame(&cli, name.as_bytes().into(), None, &cancel).unwrap();
+    assert_eq!(b.lines.len(), 4);
+    commit(&cli, &CommitRequest::new("Add four"), &cancel).unwrap();
+    let msg = "Subject\n\n# not a comment: kept\n\n\nbody after blank lines\n";
+    let mut req = CommitRequest::new(msg);
+    req.amend = true;
+    commit(&cli, &req, &cancel).unwrap();
+    // `-F` means git's `whitespace` cleanup unless `commit.cleanup` says otherwise (ADR
+    // 0814): `#` lines stay, runs of blank lines become one, as from the command line.
+    assert_eq!(
+        sb.git(&p, &["log", "-1", "--format=%B"]),
+        "Subject\n\n# not a comment: kept\n\nbody after blank lines\n\n"
+    );
+    assert_eq!(status(&repo), vec![(name.to_owned(), ".M".to_owned())]);
+}
+
+/// ZED-30: the diff of an untracked 512 MB file (sparse, so the test writes nothing) is
+/// "binary" and the file is not read: peak memory rises by less than 64 MB.
+#[test]
+fn a_huge_untracked_file_is_not_read_for_its_diff() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("hl-huge");
+    let p = sb.repo("r", &[("a.txt", "a\n")]);
+    let big = p.join("dump.bin");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(512 << 20)
+        .unwrap();
+    let repo = open(&p);
+    let peak = || -> Option<u64> {
+        let s = std::fs::read_to_string("/proc/self/status").ok()?;
+        let l = s.lines().find(|l| l.starts_with("VmHWM:"))?;
+        l.split_whitespace().nth(1)?.parse().ok()
+    };
+    let before = peak();
+    let t0 = Instant::now();
+    let d = diff_file(
+        &repo,
+        &big,
+        BaseSide::Index,
+        NewSide::Worktree,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(d.is_binary());
+    eprintln!("diffed in {:?}", t0.elapsed());
+    // Status lists it without reading it either.
+    assert!(
+        status(&repo).iter().any(|(path, _)| path == "dump.bin"),
+        "{:?}",
+        status(&repo)
+    );
+    if let (Some(a), Some(b)) = (before, peak()) {
+        assert!(b.saturating_sub(a) < 64 << 10, "peak rose by {} kB", b - a);
+    }
+}
+
+/// JB-23: in a trusted folder a pre-commit hook that `git add`s a generated file has it in
+/// the commit (Iridis commits the index, no pathspec), and a case-only rename staged as
+/// its two paths commits as a rename. On a case-insensitive file system git (with
+/// `core.ignorecase`, set by `git init` there) does not see a case-only rename at all;
+/// that part is the founder's Mac step.
+#[cfg(unix)]
+#[test]
+fn hooks_that_stage_files_and_case_only_renames_commit() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("hl-hooks");
+    let p = sb.repo(
+        "r",
+        &[("a.txt", "a\n"), ("Foo.ex", "defmodule Foo do\nend\n")],
+    );
+    script(
+        &p.join(".git/hooks/pre-commit"),
+        "echo generated > generated.txt && git add generated.txt",
+    );
+    write_file(&p, "a.txt", "b\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, true);
+    let cancel = Cancel::new();
+    write::stage_paths(&cli, &["a.txt".into()], &cancel).unwrap();
+    commit(&cli, &CommitRequest::new("With the hook"), &cancel).unwrap();
+    let files = sb.git(&p, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files, "a.txt\ngenerated.txt\n");
+
+    let ignorecase = sb
+        .git_raw(&p, &["config", "--bool", "core.ignorecase"])
+        .stdout;
+    if String::from_utf8_lossy(&ignorecase).trim() == "true" {
+        eprintln!("case-insensitive file system: the rename part is the founder's Mac step");
+        return;
+    }
+    std::fs::remove_file(p.join(".git/hooks/pre-commit")).unwrap();
+    std::fs::rename(p.join("Foo.ex"), p.join("foo.ex")).unwrap();
+    let st = status(&repo);
+    assert!(st.iter().any(|(path, _)| path == "Foo.ex"), "{st:?}");
+    assert!(st.iter().any(|(path, _)| path == "foo.ex"), "{st:?}");
+    write::stage_paths(&cli, &["Foo.ex".into(), "foo.ex".into()], &cancel).unwrap();
+    commit(&cli, &CommitRequest::new("Rename"), &cancel).unwrap();
+    let changed = sb.git(&p, &["show", "-M", "--name-status", "--format=", "HEAD"]);
+    assert_eq!(changed, "R100\tFoo.ex\tfoo.ex\n");
+}

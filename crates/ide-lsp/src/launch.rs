@@ -75,6 +75,22 @@ impl Launch for ExpertLauncher {
             }
         };
         self.binary = Some(bin);
+        // Once per IDE process: what older Expert versions left in the cache (EXP-08).
+        static CLEANED: std::sync::Once = std::sync::Once::new();
+        CLEANED.call_once(|| {
+            let r = provision::clean_old_versions(&self.provision);
+            if !r.removed.is_empty() || !r.kept.is_empty() {
+                emit(Event::Log {
+                    level: crate::MessageLevel::Log,
+                    text: format!(
+                        "Iridis: removed {} old Expert download(s) from the cache ({} MB); kept {:?}",
+                        r.removed.len(),
+                        r.bytes >> 20,
+                        r.kept
+                    ),
+                });
+            }
+        });
         Ok(())
     }
 
