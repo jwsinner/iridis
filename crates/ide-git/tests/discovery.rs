@@ -178,3 +178,69 @@ fn filter_drivers_do_not_run() {
         .unwrap();
     assert!(marker.exists(), "the driver should run when allowed");
 }
+
+/// JB-25: a linked worktree kept in a hidden folder of the main checkout
+/// (`.worktrees/b`), opened at a subdirectory, is its own worktree, not the main one; and
+/// a submodule whose checked-out commit moved shows as modified in the parent, as git says.
+#[test]
+fn hidden_worktrees_and_edited_submodules() {
+    if !git_available() {
+        return;
+    }
+    let d = repo_with(
+        "hl-wt",
+        &[("apps/web/mix.exs", "x\n"), ("README.md", "r\n")],
+    );
+    let w = d.path().join(".worktrees").join("b");
+    git(
+        d.path(),
+        &["worktree", "add", "-q", "-b", "b", w.to_str().unwrap()],
+    );
+    let l = open(&w.join("apps").join("web"));
+    assert_eq!(l.info().kind, RepoKind::LinkedWorktree);
+    assert_eq!(
+        l.info().workdir.canonicalize().unwrap(),
+        w.canonicalize().unwrap()
+    );
+    assert_eq!(l.info().project_prefix, "apps/web/");
+    write(&w, "apps/web/mix.exs", "changed\n");
+    assert_eq!(our_status(&status(&l)), git_status(&w, &[]));
+    assert_eq!(our_status(&status(&l)).len(), 1);
+    // The main checkout is not confused by the worktree inside it. (Unignored, git
+    // collapses the folder holding only the worktree to `.worktrees/`, while the walk
+    // stops at the worktree itself, `.worktrees/b`: one entry either way; the usual setup
+    // ignores the folder, as here.)
+    let m = open(d.path());
+    assert_eq!(m.info().kind, RepoKind::Main);
+    let untracked: Vec<_> = our_status(&status(&m)).into_iter().map(|e| e.1).collect();
+    assert_eq!(untracked, [".worktrees/b"]);
+    std::fs::write(d.path().join(".git/info/exclude"), ".worktrees/\n").unwrap();
+    let m = open(d.path());
+    assert_eq!(our_status(&status(&m)), git_status(d.path(), &[]));
+    assert!(our_status(&status(&m)).is_empty());
+
+    let src = repo_with("hl-subsrc", &[("s.ex", "s\n")]);
+    git(
+        d.path(),
+        &[
+            "submodule",
+            "add",
+            "-q",
+            src.path().to_str().unwrap(),
+            "deps_sub",
+        ],
+    );
+    git(d.path(), &["commit", "-qm", "Add the submodule"]);
+    // Files edited inside it: not shown by design (ADR 0223, `diff.ignoreSubmodules=dirty`:
+    // no status run inside every submodule), as git with that setting.
+    let sub = d.path().join("deps_sub");
+    write(&sub, "s.ex", "edited\n");
+    let dirty = ["--ignore-submodules=dirty"];
+    assert_eq!(our_status(&status(&m)), git_status(d.path(), &dirty));
+    // Its checked-out commit moved (the pointer change): shown, as git shows it.
+    git(&sub, &["commit", "-qam", "Edit inside"]);
+    let st = our_status(&status(&m));
+    assert_eq!(st, git_status(d.path(), &dirty));
+    assert_eq!(st, git_status(d.path(), &[]));
+    assert!(st.iter().any(|(_, path, _)| path == "deps_sub"), "{st:?}");
+}

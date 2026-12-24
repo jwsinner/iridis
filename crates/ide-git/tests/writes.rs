@@ -1095,3 +1095,50 @@ fn a_huge_untracked_file_is_not_read_for_its_diff() {
         assert!(b.saturating_sub(a) < 64 << 10, "peak rose by {} kB", b - a);
     }
 }
+
+/// JB-23: in a trusted folder a pre-commit hook that `git add`s a generated file has it in
+/// the commit (Iridis commits the index, no pathspec), and a case-only rename staged as
+/// its two paths commits as a rename. On a case-insensitive file system git (with
+/// `core.ignorecase`, set by `git init` there) does not see a case-only rename at all;
+/// that part is the founder's Mac step.
+#[cfg(unix)]
+#[test]
+fn hooks_that_stage_files_and_case_only_renames_commit() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("hl-hooks");
+    let p = sb.repo(
+        "r",
+        &[("a.txt", "a\n"), ("Foo.ex", "defmodule Foo do\nend\n")],
+    );
+    script(
+        &p.join(".git/hooks/pre-commit"),
+        "echo generated > generated.txt && git add generated.txt",
+    );
+    write_file(&p, "a.txt", "b\n");
+    let repo = open(&p);
+    let cli = sb.cli(&repo, true);
+    let cancel = Cancel::new();
+    write::stage_paths(&cli, &["a.txt".into()], &cancel).unwrap();
+    commit(&cli, &CommitRequest::new("With the hook"), &cancel).unwrap();
+    let files = sb.git(&p, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files, "a.txt\ngenerated.txt\n");
+
+    let ignorecase = sb
+        .git_raw(&p, &["config", "--bool", "core.ignorecase"])
+        .stdout;
+    if String::from_utf8_lossy(&ignorecase).trim() == "true" {
+        eprintln!("case-insensitive file system: the rename part is the founder's Mac step");
+        return;
+    }
+    std::fs::remove_file(p.join(".git/hooks/pre-commit")).unwrap();
+    std::fs::rename(p.join("Foo.ex"), p.join("foo.ex")).unwrap();
+    let st = status(&repo);
+    assert!(st.iter().any(|(path, _)| path == "Foo.ex"), "{st:?}");
+    assert!(st.iter().any(|(path, _)| path == "foo.ex"), "{st:?}");
+    write::stage_paths(&cli, &["Foo.ex".into(), "foo.ex".into()], &cancel).unwrap();
+    commit(&cli, &CommitRequest::new("Rename"), &cancel).unwrap();
+    let changed = sb.git(&p, &["show", "-M", "--name-status", "--format=", "HEAD"]);
+    assert_eq!(changed, "R100\tFoo.ex\tfoo.ex\n");
+}
