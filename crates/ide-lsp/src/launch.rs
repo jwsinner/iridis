@@ -84,6 +84,13 @@ impl Launch for ExpertLauncher {
             .stdin(StdioMode::Piped)
             .stdout(StdioMode::Piped)
             .stderr(StdioMode::Piped);
+        // The IDE's Erlang flags, release and Mix build variables are about the user's own
+        // runtime and builds; they break or redirect Expert's (ADR 1081). The toolchain's
+        // variables, applied next, still win.
+        let inherited: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
+        for name in ide_mix::child_env::expert_removals(inherited.iter().map(OsString::as_os_str)) {
+            spec = spec.env_remove(name);
+        }
         for (k, v) in &self.env {
             spec = spec.env(k, v);
         }
@@ -108,6 +115,18 @@ impl Launch for ExpertLauncher {
         if cfg!(unix) {
             spec = spec.env_remove("SHELL");
         }
+        // Expert 0.2.6 runs `mix local.hex`, `local.rebar` and `deps.get` against the
+        // project's own `deps/` and `mix.lock` on every engine start when `hex.pm`
+        // resolves (expert-lsp/expert#1066). Its resolver is told to use the hosts file
+        // only, so the check fails and nothing is fetched or locked (ADR 1080).
+        match no_dns_inetrc(&self.provision) {
+            Ok(rc) => spec = spec.env("ERL_INETRC", rc),
+            Err(e) => {
+                return Err(io::Error::other(format!(
+                    "Expert not started: its resolver configuration could not be written: {e}"
+                )));
+            }
+        }
         let mut p = self.trust.spawn(&self.sup, &spec)?;
         let stdin = p
             .take_stdin()
@@ -127,6 +146,34 @@ impl Launch for ExpertLauncher {
     fn grant_consent(&mut self) {
         self.provision.consent = provision::DownloadConsent::Given;
     }
+}
+
+/// Erlang's resolver configuration for Expert's runtimes (ADR 1080): look names up in the
+/// hosts file only. `localhost` and `127.0.0.1` (Expert's node names) still resolve;
+/// `hex.pm` does not, so Expert 0.2.6 skips fetching and locking the project's
+/// dependencies.
+pub(crate) const NO_DNS_INETRC: &str =
+    "%% Written by Iridis (ADR 1080): no DNS for Expert.\n{lookup, [file]}.\n";
+
+/// Writes [`NO_DNS_INETRC`] into the Expert cache (once; rewritten if it differs) and
+/// returns its path.
+pub(crate) fn no_dns_inetrc(opts: &ProvisionOptions) -> io::Result<PathBuf> {
+    let root = opts
+        .cache_root
+        .clone()
+        .or_else(provision::default_cache_root)
+        .ok_or_else(|| io::Error::other("no cache directory"))?;
+    let path = root.join("iridis-inetrc");
+    if std::fs::read(&path).is_ok_and(|b| b == NO_DNS_INETRC.as_bytes()) {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(&root)?;
+    let tmp = root.join(format!("iridis-inetrc.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, NO_DNS_INETRC)?;
+    std::fs::rename(&tmp, &path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(path)
 }
 
 /// The OS family whose locale rules [`utf8_env`] applies.
@@ -278,6 +325,24 @@ mod locale_tests {
             HostOs::MacOs,
         ));
         assert_eq!(got[1], ("LC_CTYPE".into(), "en_US.UTF-8".into()));
+    }
+
+    #[test]
+    fn inetrc_is_written_once_into_the_cache() {
+        let dir = std::env::temp_dir().join(format!("ide-lsp-inetrc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let opts = ProvisionOptions {
+            cache_root: Some(dir.clone()),
+            ..ProvisionOptions::default()
+        };
+        let p = no_dns_inetrc(&opts).unwrap();
+        assert_eq!(p, dir.join("iridis-inetrc"));
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("{lookup, [file]}."), "{text}");
+        std::fs::write(&p, "{lookup, [dns]}.\n").unwrap();
+        assert_eq!(no_dns_inetrc(&opts).unwrap(), p);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), NO_DNS_INETRC);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

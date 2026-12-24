@@ -931,3 +931,186 @@ fn expert_quick_fixes() {
     assert_eq!(fix.edits[0].path, file);
     let _ = s.stop_and_wait(Duration::from_secs(10));
 }
+
+/// Writes `files` (relative path, text) under `dir`.
+fn write_tree(dir: &Path, files: &[(&str, &str)]) {
+    for (rel, text) in files {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+}
+
+/// A project whose `mix.exs` is ahead of its `mix.lock`: one git dependency (a bare repo in
+/// the test's temp folder, so `deps.get` needs no network) that the lock does not have.
+fn project_ahead_of_its_lock(tag: &str, sup: &Supervisor) -> PathBuf {
+    let base = std::env::var_os("IRIDIS_TEST_TMP")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("iridis-expert-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dep = base.join("hi_dep");
+    write_tree(
+        &dep,
+        &[
+            (
+                "mix.exs",
+                "defmodule HiDep.MixProject do\n  use Mix.Project\n  def project, do: [app: :hi_dep, version: \"0.1.0\"]\nend\n",
+            ),
+            (
+                "lib/hi_dep.ex",
+                "defmodule HiDep do\n  def hi, do: :hi\nend\n",
+            ),
+        ],
+    );
+    let git = |args: &[&str]| {
+        let mut argv = vec![
+            "git",
+            "-C",
+            dep.to_str().unwrap(),
+            "-c",
+            "user.name=t",
+            "-c",
+        ];
+        argv.extend(["user.email=t@example.invalid", "-c", "commit.gpgsign=false"]);
+        argv.extend(args);
+        assert!(run(sup, &argv), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "dep"]);
+    let bare = base.join("hi_dep.git");
+    assert!(run(
+        sup,
+        &[
+            "git",
+            "clone",
+            "-q",
+            "--bare",
+            dep.to_str().unwrap(),
+            bare.to_str().unwrap()
+        ]
+    ));
+    let root = base.join("app");
+    let mix_exs = format!(
+        "defmodule HiApp.MixProject do\n  use Mix.Project\n\n  def project do\n    [app: :hi_app, version: \"0.1.0\", deps: [{{:hi_dep, git: {:?}}}]]\n  end\nend\n",
+        bare.to_string_lossy().replace('\\', "/")
+    );
+    write_tree(
+        &root,
+        &[
+            ("mix.exs", &mix_exs),
+            ("mix.lock", "%{\n}\n"),
+            (
+                "lib/hi_app.ex",
+                "defmodule HiApp do\n  def hi, do: HiDep.hi()\nend\n",
+            ),
+        ],
+    );
+    root.canonicalize().unwrap()
+}
+
+/// EXP-01 (ADR 1080): Expert 0.2.6 runs `mix deps.get` against the project's own `deps/`
+/// and `mix.lock` on each engine start when `hex.pm` resolves (expert-lsp/expert#1066).
+/// Iridis starts it with a hosts-file-only resolver, so a project whose `mix.exs` is ahead
+/// of its lock keeps its lock byte for byte and gets no `deps/`. Offline: the dependency is
+/// a local git repo and `HEX_OFFLINE=1` is set; nothing is fetched from hex.pm either way.
+#[test]
+fn expert_leaves_deps_and_lock_alone() {
+    if !enabled() {
+        return;
+    }
+    let sup = Supervisor::new();
+    let root = project_ahead_of_its_lock("lock", &sup);
+    let lock = root.join("mix.lock");
+    let before = std::fs::read(&lock).unwrap();
+    let (mut s, mut ev, t0) = start(&sup, &root);
+    wait_ready(&mut ev);
+    // The engine's first build: Expert fetches (0.2.6) before it compiles, inside the
+    // "Building" progress.
+    ev.wait("the first build to end", LONG, |e| match e {
+        Event::Progress(p) if p.done && p.title.starts_with("Building") => Some(()),
+        _ => None,
+    });
+    eprintln!("first build ended {:?} after start", t0.elapsed());
+    std::thread::sleep(Duration::from_secs(2));
+    ev.drain();
+    assert!(s.stop_and_wait(Duration::from_secs(10)));
+    let after = std::fs::read(&lock).unwrap();
+    let deps = root.join("deps");
+    let listing: Vec<_> = std::fs::read_dir(&deps)
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    let log: String = std::fs::read_dir(root.join(".expert"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "log"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .collect();
+    let skipped = log.contains("dependencies will not be fetched");
+    eprintln!("Expert's log says it skipped fetching: {skipped}");
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        String::from_utf8_lossy(&before),
+        "Expert rewrote mix.lock"
+    );
+    assert!(listing.is_empty(), "Expert fetched into deps/: {listing:?}");
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
+}
+
+/// EXP-07 (ADR 1081): variables from the user's shell that redirect Erlang or Mix must not
+/// reach Expert. An inherited `ERL_ROOTDIR` makes the project's `erl` script exec another
+/// OTP's `erlexec` (Expert's engine and every Mix child failed to start), `ERL_LIBS` and
+/// `ERL_AFLAGS` apply to Expert's own runtime, `MIX_BUILD_PATH` would point Expert's builds
+/// at the user's `_build`. With them all set in the IDE's environment, Expert still answers
+/// definition, and nothing is built at `MIX_BUILD_PATH`.
+#[test]
+fn leaked_environment_does_not_reach_expert() {
+    if !enabled() {
+        return;
+    }
+    let sup = Supervisor::new();
+    let root = fixture_copy("leak");
+    let account = root.join("lib/sample_bank/account.ex");
+    let text = std::fs::read_to_string(&account).unwrap();
+    let leaked_build = root.join("_build/leaked");
+    let vars = [
+        ("ERL_ROOTDIR", "/nonexistent/erlang".to_owned()),
+        ("ERL_LIBS", "/nonexistent/erl_libs".to_owned()),
+        ("ERL_AFLAGS", "-kernel logger_level none".to_owned()),
+        ("MIX_OS_DEPS_COMPILE_PARTITION_COUNT", "4".to_owned()),
+        (
+            "MIX_BUILD_PATH",
+            leaked_build.to_string_lossy().into_owned(),
+        ),
+        ("RELEASE_ROOT", "/nonexistent/release".to_owned()),
+    ];
+    for (k, v) in &vars {
+        // SAFETY: the gated suite runs with --test-threads=1, and the variables are removed
+        // again before the test returns; nothing else reads the environment meanwhile.
+        unsafe { std::env::set_var(k, v) };
+    }
+    let result = std::panic::catch_unwind(|| {
+        let (mut s, mut ev, t0) = start(&sup, &root);
+        wait_ready(&mut ev);
+        s.open(&account, 1, text.clone());
+        let call = find(&text, "Ledger.record(", 0, "Ledger.".len() as u32);
+        let defs = poll_definition(&s, &account, 1, call, LONG);
+        assert!(defs[0].path.ends_with("ledger.ex"), "{defs:?}");
+        eprintln!(
+            "leaked environment: definition {:?} after start",
+            t0.elapsed()
+        );
+        assert!(s.stop_and_wait(Duration::from_secs(10)));
+    });
+    for (k, _) in &vars {
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(k) };
+    }
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+    assert!(!leaked_build.exists(), "Expert built into MIX_BUILD_PATH");
+    let _ = std::fs::remove_dir_all(&root);
+}
