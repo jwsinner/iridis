@@ -646,6 +646,38 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
         "Ac<C-o>ud<Esc>j.",
         "RX<C-o>uY<Esc>j.",
         "qaiz<C-o>xy<Esc>q",
+        // Hardening AH (ADRs 1350-1357): `<C-o>` commands that end at the line's end, `:` and
+        // `/` after `<C-o>` run and left, commands that start their own insert, a count on
+        // `R`, an input method's commit right after `<C-o>`'s command (`…⌨text`), and `.`
+        // and a macro after `<C-o>`.
+        "iq<C-o>D",
+        "aq<C-o>dw",
+        "i<C-o>x",
+        "A<C-o>$",
+        "iq<C-o>p",
+        "Aq<C-o>P",
+        "R<C-o>p",
+        "A<C-o>h",
+        "A<C-o>j",
+        "i<C-o>~",
+        "ia<C-o>:s/a/Q/<CR>x<Esc>",
+        "ia<C-o>/b<CR>x<Esc>",
+        "i<C-o>:<Esc>",
+        "R<C-o>/x<Esc>",
+        "ia<C-o>oz<Esc>",
+        "i<C-o>Az<Esc>",
+        "Ra<C-o>cwz<Esc>",
+        "3Rab<Esc>",
+        "2Rq<CR>z<Esc>",
+        "3Rx<C-o>l<Esc>j.",
+        "ia<C-o>l⌨é",
+        "R<C-o>h⌨🇩",
+        "iq<C-o>u⌨e\u{301}",
+        "i<C-o>.",
+        "i<C-o>@a",
+        "iX<C-o>3l<Esc>\".p",
+        "R",
+        "<C-o>",
     ];
     // An IDE edit (a format, a reload, a code action), in the file's own line ending as
     // those edits arrive.
@@ -721,11 +753,20 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
                     // `R`, then a lone regional indicator committed on its own (ADR 1293).
                     s.keys("R");
                     s.commit_text(if rest.is_empty() { "🇩" } else { rest });
+                } else if let Some((typed, text)) = k.split_once('⌨') {
+                    // Keys, then an input method's commit right after them (ADR 1352).
+                    s.keys(typed);
+                    s.commit_text(text);
                 } else {
                     s.keys(k);
                 }
                 if !s.bad_cursors.is_empty() {
                     return Err(format!("after key {i} {k:?}: {}", s.bad_cursors[0]));
+                }
+                // The badge says `(INSERT)` only while a `<C-o>` command runs, with the insert
+                // it goes back to (hardening AH, ADR 1353).
+                if s.vim.status().mode == "(INSERT)" && s.vim.insert.is_none() {
+                    return Err(format!("after key {i} {k:?}: (INSERT) with no insert"));
                 }
             }
             Ok(())

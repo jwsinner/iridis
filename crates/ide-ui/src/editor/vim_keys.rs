@@ -745,7 +745,10 @@ impl Editors {
 
     /// One undo step for a change that took several: undo back to `before`, then redo the
     /// whole change as one edit. If `before` is not reached in `cap` undos (something else
-    /// edited meanwhile), the undos are redone and the steps stay as they are.
+    /// edited meanwhile), the undos are redone and the steps stay as they are. A change that
+    /// ended where it began (text typed and all taken back, Replace mode's `<C-u>`) is no
+    /// step: its steps are undone, so `u` next takes back the change before it, not half of
+    /// what was typed and deleted (hardening AH, ADR 1356).
     fn vim_collapse(
         &mut self,
         ix: usize,
@@ -759,9 +762,10 @@ impl Editors {
             let s = state.read(cx);
             (s.text().clone(), s.cursor())
         };
-        if fin == before || self.tabs[ix].read_only {
+        if self.tabs[ix].read_only {
             return;
         }
+        let empty = fin == before;
         let fh = state.read(cx).focus_handle(cx);
         // `n` counts the undos that changed the text: each made an event. One that changed
         // nothing found no step left (the editor's history keeps 1,000), and made none
@@ -782,7 +786,10 @@ impl Editors {
                 break;
             }
         }
-        if *state.read(cx).text() == before {
+        if *state.read(cx).text() == before && empty {
+            self.vim.expect.skip(n);
+            state.update(cx, |st, cx| st.set_selected_range(cursor..cursor, cx));
+        } else if *state.read(cx).text() == before {
             let (s, ea, eb) = vim::diff(&before, &fin);
             let new = fin.slice(s..eb).to_string();
             self.vim.expect.skip(n + 1);

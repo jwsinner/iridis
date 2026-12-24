@@ -7,7 +7,7 @@
 use super::*;
 
 /// Runs `parts`: keys, `=text` (an input method's commit) or `@text` (a click).
-fn run_parts(s: &mut Sim, parts: &[&str]) {
+pub(super) fn run_parts(s: &mut Sim, parts: &[&str]) {
     for p in parts {
         if let Some(text) = p.strip_prefix('=') {
             s.commit_text(text);
@@ -24,7 +24,7 @@ fn run_parts(s: &mut Sim, parts: &[&str]) {
     }
 }
 
-type PartsCase = (
+pub(super) type PartsCase = (
     &'static str,
     &'static str,
     &'static [&'static str],
@@ -32,7 +32,7 @@ type PartsCase = (
 );
 
 /// Each case with native and engine typing, on LF text and on a CRLF copy.
-fn parts_failures(cases: &[PartsCase]) -> Vec<String> {
+pub(super) fn parts_failures(cases: &[PartsCase]) -> Vec<String> {
     let mut failures = Vec::new();
     for native in [false, true] {
         for crlf in [false, true] {
@@ -71,7 +71,7 @@ fn parts_failures(cases: &[PartsCase]) -> Vec<String> {
     failures
 }
 
-fn assert_none(failures: Vec<String>) {
+pub(super) fn assert_none(failures: Vec<String>) {
     assert!(
         failures.is_empty(),
         "{} failed:\n{}",

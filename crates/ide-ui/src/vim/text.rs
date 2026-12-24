@@ -217,7 +217,9 @@ impl<'a> Text<'a> {
 
     /// `b`, or the start of the cluster it is inside: the nearest place a cursor may rest.
     pub fn snap(&self, b: usize) -> usize {
-        let b = b.min(self.len());
+        // Inside a character: from its start, so the cluster it is in is the one found
+        // (hardening AH, ADR 1358).
+        let b = self.rope.floor_char_boundary(b.min(self.len()));
         if self.is_boundary(b) { b } else { self.prev(b) }
     }
 

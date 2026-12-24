@@ -7,7 +7,8 @@
 use ide_doc::Rope;
 
 use super::engine::{
-    BlockInsert, Ctx, Dot, Effect, Input, InsertRecord, InsertSession, Mode, Side, Typed, Vim,
+    BlockInsert, CtrlOEnd, Ctx, Dot, Effect, Input, InsertRecord, InsertSession, Mode, Side, Typed,
+    Vim,
 };
 use super::indent;
 use super::keys::{Code, Key};
@@ -24,6 +25,10 @@ pub(super) const MACRO_RECORD: Key = Key::special(Code::F(202));
 /// Internal: a running macro or `.` was interrupted; it ends what was in progress as Esc
 /// does, then says so (hardening R, ADR 1195).
 pub(super) const INTERRUPT: Key = Key::special(Code::F(203));
+
+/// Internal: the keys `<C-o>`'s command queued (a `.`, a macro) have run; the insert starts
+/// again after them (hardening AH, ADR 1357).
+pub(super) const CTRL_O_END: Key = Key::special(Code::F(204));
 
 /// The `<C-…>` keys insert mode takes from the editor.
 const INSERT_CTRL: &str = "orwutdnph[";
@@ -194,6 +199,32 @@ pub(super) fn new_clusters(t: &Text, at: usize, text: &str) -> usize {
     super::text::str_clusters(&joined).saturating_sub(1)
 }
 
+/// Where Replace mode's typing of `text` at `at` stops replacing (`:help R`): each cluster
+/// but a line break replaces one, from `at` to the line's end; a line break goes in, and the
+/// characters typed after it replace those after `at` still, which follow it then (`3Rab`,
+/// hardening AH, ADR 1354).
+fn replaced_end(t: &Text, at: usize, text: &str) -> usize {
+    let mut n = 0;
+    let mut pieces = text.split('\n').peekable();
+    while let Some(p) = pieces.next() {
+        let p = if pieces.peek().is_some() {
+            p.strip_suffix('\r').unwrap_or(p)
+        } else {
+            p
+        };
+        n += super::text::str_clusters(p);
+    }
+    let e = t.line_end(t.line_of(at));
+    let mut hi = at.min(e);
+    for _ in 0..n {
+        if hi >= e {
+            break;
+        }
+        hi = t.next(hi);
+    }
+    hi
+}
+
 /// An unmodified cursor key in insert mode: it starts a new undo step
 /// (`:help ins-special-special`; VIM-13, ADR 1136).
 pub(super) fn is_insert_arrow(k: Key) -> bool {
@@ -253,6 +284,26 @@ impl Vim {
         true
     }
 
+    /// `<C-o>`'s command queued keys at the front of the queue (`.`, `@a`), the next `n` of
+    /// it: the insert starts again once they have run, not before them, where they would be
+    /// typed as text (hardening AH, ADR 1357). Call before queueing them at the front, with
+    /// `at` 0, or after, with `at` the index past them.
+    pub(super) fn queue_ctrl_o_end(&mut self, at: usize) {
+        if !self.return_to_insert {
+            return;
+        }
+        self.queue.insert(
+            at.min(self.queue.len()),
+            Input {
+                key: CTRL_O_END,
+                remap: false,
+                replay: false,
+                mapped: false,
+                recorded: true,
+            },
+        );
+    }
+
     /// Enters insert mode at `at`; a count repeats what is typed (`3ifoo<Esc>`).
     pub(super) fn start_insert(&mut self, ctx: &Ctx, at: usize) {
         let count = self.pend.count().unwrap_or(1);
@@ -279,6 +330,8 @@ impl Vim {
             one_command: false,
             replace: false,
             restart: false,
+            restart_eol: CtrlOEnd::default(),
+            split: false,
             ctrl_r: false,
         });
         // Recording: the keys typed from here on are this session's (ADR 1131).
@@ -356,6 +409,7 @@ impl Vim {
         }
         keys.extend(dot.keys.iter().copied());
         keys.push(DOT_END);
+        self.queue_ctrl_o_end(0);
         self.dot_insert = dot.insert.clone();
         self.replaying_dot = true;
         for (i, k) in keys.into_iter().enumerate() {
@@ -429,6 +483,18 @@ impl Vim {
                     self.return_to_insert = true;
                     if let Some(s) = &mut self.insert {
                         s.one_command = true;
+                    }
+                    // Past the line's end, the command starts on the last character, `j` and
+                    // `k` keeping the column the insert had (`:help i_CTRL-O`; hardening AH,
+                    // ADR 1350).
+                    self.ctrl_o_end = CtrlOEnd::default();
+                    let c = self.cursor.min(t.len());
+                    let l = t.line_of(c);
+                    if c >= t.line_end(l) && t.line_end(l) > t.line_start(l) {
+                        let want = t.vcol(c);
+                        self.set_cursor(t.last_char(l), t.len());
+                        self.curswant = Some(want);
+                        self.ctrl_o_end.from_line = Some(l);
                     }
                     // The session is split: a replay types its keys (ADR 1131).
                     self.rec_session = None;
@@ -575,7 +641,8 @@ impl Vim {
         {
             let at_start = s.at_start.clone().unwrap_or_else(|| ctx.text.clone());
             let rec = record(&at_start, ctx.text, s.start);
-            if !rec.text.is_empty() || rec.back > 0 || rec.fwd > 0 {
+            let typed = !rec.text.is_empty() || rec.back > 0 || rec.fwd > 0;
+            if typed {
                 if let Some((keys, count)) = self.pending_dot.clone()
                     && !keys.is_empty()
                 {
@@ -586,6 +653,19 @@ impl Vim {
                         visual: None,
                     });
                 }
+                // The change so far is the last one (`:help '.`; ADR 1355).
+                let t = Text::new(ctx.text);
+                let c = self.cursor.min(t.len());
+                let at = if rec.text.is_empty() {
+                    c
+                } else {
+                    t.back_from_insert(c, c, "")
+                };
+                self.marks.insert((ctx.buffer, '.'), at);
+            }
+            // An insert started again after a move keeps `".` when it typed nothing; any
+            // other sets it, to nothing too, as Vim's does (ADR 1355).
+            if typed || !s.split {
                 self.registers.last_insert = rec.text;
             }
         }
@@ -605,6 +685,7 @@ impl Vim {
             s.block = None;
             s.replaced.clear();
             s.joined.clear();
+            s.split = true;
         }
         // Recording: a replay types this session's keys (ADR 1131).
         self.rec_session = None;
@@ -620,9 +701,11 @@ impl Vim {
         self.mode = if replace { Mode::Replace } else { Mode::Insert };
         let at = self.cursor;
         self.new_insert_point(at, replace);
+        let end = std::mem::take(&mut self.ctrl_o_end);
         if let Some(s) = &mut self.insert {
             s.one_command = false;
             s.restart = true;
+            s.restart_eol = end;
         }
     }
 
@@ -747,21 +830,31 @@ impl Vim {
         };
         if s < c && self.mode == Mode::Replace {
             // One Backspace at a time, each against the text the ones before it left: every
-            // edit is at or after `s`, so `s` stays where it is.
+            // edit is at or after `s` and before `c`, so `s` stays where it is and the text
+            // from `c` on is untouched. What they made goes in as one edit over `s..c`, one
+            // undo step: 600 characters taken back are not 600 steps of the editor's 1,000
+            // (hardening AH, ADR 1356).
             let mut now = ctx.text.clone();
-            while self.cursor > s {
+            let mut at = self.cursor;
+            while at > s {
+                self.cursor = at;
                 let t = Text::new(&now);
                 let (edit, to) = self.replace_back(&t);
                 if let Some((r, old)) = edit {
                     now.remove(r.clone());
                     now.insert(r.start, &old);
-                    self.edit(ctx, r, old);
                 }
-                if to >= self.cursor {
+                if to >= at {
                     break;
                 }
-                self.set_cursor(to, now.len());
+                at = to;
             }
+            let tail = ctx.text.len() - c;
+            let mid = now.slice(s..now.len() - tail).to_string();
+            if mid != t.slice(s..c) {
+                self.edit(ctx, s..c, mid);
+            }
+            self.set_cursor(at, now.len());
         } else if s < c {
             self.edit(ctx, s..c, String::new());
             self.cursor = s;
@@ -818,7 +911,7 @@ impl Vim {
         let mut cursor = self.cursor.min(t.len());
         // Esc's cursor: one cluster back from the end of what went in last.
         let mut back = None;
-        if s.count > 1 && !rec.text.is_empty() && !replace {
+        if s.count > 1 && !rec.text.is_empty() {
             let piece = format!("{}{}", s.repeat_prefix, rec.text);
             let copies = piece.repeat(s.count - 1);
             let at = if s.repeat_prefix.is_empty() {
@@ -832,9 +925,15 @@ impl Vim {
             } else {
                 t.line_end(t.line_of(cursor))
             };
-            self.edit(ctx, at..at, copies.clone());
+            // `3Rab`: the copies replace too, as typed (`:help R`; hardening AH, ADR 1354).
+            let hi = if replace {
+                replaced_end(&t, at, &copies)
+            } else {
+                at
+            };
+            self.edit(ctx, at..hi, copies.clone());
             cursor = at + copies.len();
-            back = Some(t.back_from_insert(at, at, &copies));
+            back = Some(t.back_from_insert(at, hi, &copies));
         }
         if let Some(b) = s.block
             && rec.back == 0
@@ -846,15 +945,19 @@ impl Vim {
             self.edit(ctx, span, new);
         }
         let back = back.unwrap_or_else(|| t.back_from_insert(cursor, cursor, ""));
-        self.end_insert(ctx, &t, cursor, back, s.block);
+        let changed = self
+            .change
+            .as_ref()
+            .is_some_and(|c| c.steps + c.observed > 0)
+            || !rec.text.is_empty();
+        // The last change's place: the last character put in, or where the insert stopped
+        // when it put in none; none when it changed nothing (`:help '.`; ADR 1355).
+        let mark = changed.then_some(if rec.text.is_empty() { cursor } else { back });
+        self.end_insert(ctx, &t, cursor, back, s.block, mark);
         if !self.replaying_dot
             && let Some((keys, count)) = self.pending_dot.take()
             && !keys.is_empty()
-            && (self
-                .change
-                .as_ref()
-                .is_some_and(|c| c.steps + c.observed > 0)
-                || !rec.text.is_empty())
+            && changed
         {
             self.dot = Some(Dot {
                 keys,
@@ -875,7 +978,10 @@ impl Vim {
                 record: rec.clone(),
             });
         }
-        self.registers.last_insert = rec.text;
+        // An insert started again after a move that typed nothing keeps `".` (ADR 1355).
+        if !rec.text.is_empty() || rec.back > 0 || rec.fwd > 0 || !s.split {
+            self.registers.last_insert = rec.text;
+        }
         self.end_change();
     }
 
@@ -888,10 +994,15 @@ impl Vim {
         cursor: usize,
         back: usize,
         block: Option<BlockInsert>,
+        mark: Option<usize>,
     ) {
         self.mode = Mode::Normal;
+        // A `<C-o>` command that started this insert is over with it (ADR 1353).
+        self.return_to_insert = false;
         self.marks.insert((ctx.buffer, '^'), cursor);
-        self.marks.insert((ctx.buffer, '.'), cursor);
+        if let Some(m) = mark {
+            self.marks.insert((ctx.buffer, '.'), m);
+        }
         let c = match block {
             Some(b) if !b.to_eol => t.at_col(
                 b.first,
@@ -928,9 +1039,14 @@ impl Vim {
             hi = t.next(hi);
         }
         let replace = self.mode == Mode::Replace;
-        let text = if s.count > 1 && !replace {
+        let text = if s.count > 1 {
+            let copies = format!("{}{}", s.repeat_prefix, rec.text).repeat(s.count - 1);
+            // `3R`: the copies replace what follows too (`:help R`; ADR 1354).
+            if replace {
+                hi = replaced_end(&t, hi, &copies);
+            }
             let mut x = rec.text.clone();
-            x.push_str(&format!("{}{}", s.repeat_prefix, rec.text).repeat(s.count - 1));
+            x.push_str(&copies);
             x
         } else {
             rec.text.clone()
@@ -938,13 +1054,14 @@ impl Vim {
         let simple_block = s.block.filter(|_| {
             rec.back == 0 && rec.fwd == 0 && !rec.text.is_empty() && !rec.text.contains('\n')
         });
+        let changed = !(lo..hi).is_empty() || !text.is_empty();
         let end = if let Some(b) = simple_block {
             if let Some((span, new)) = block_lines(&t, b, &text, false) {
                 self.edit(ctx, span, new);
             }
             c + text.len()
         } else {
-            if !(lo..hi).is_empty() || !text.is_empty() {
+            if changed {
                 self.edit(ctx, lo..hi, text.clone());
             }
             lo + text.len()
@@ -956,7 +1073,8 @@ impl Vim {
             Some(_) => t.back_from_insert(c, c, &text),
             None => t.back_from_insert(lo, hi, &text),
         };
-        self.end_insert(ctx, &t, end, back, simple_block);
+        let mark = changed.then_some(if text.is_empty() { end } else { back });
+        self.end_insert(ctx, &t, end, back, simple_block, mark);
         if for_macro {
             if !self.replaying_dot
                 && let Some((keys, count)) = self.pending_dot.take()

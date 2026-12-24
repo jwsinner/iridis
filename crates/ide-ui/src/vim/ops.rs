@@ -182,6 +182,8 @@ impl Vim {
                 let after = t.char_at(r.end);
                 let c = if (after.is_none() || t.at_line_break(r.end)) && r.start > t.line_start(l)
                 {
+                    // Vim's `<C-o>` lets the caret stay past the end (ADR 1350).
+                    self.ctrl_o_end.past |= self.return_to_insert;
                     t.prev(r.start)
                 } else {
                     r.start
@@ -454,7 +456,9 @@ impl Vim {
                 };
                 let text = reg.text.repeat(count);
                 self.edit(ctx, at..at, text.clone());
-                let c = if gp {
+                // After `<C-o>`, the insert goes on after the text, as `gp` leaves the caret
+                // (`:help i_CTRL-O`; hardening AH, ADR 1350).
+                let c = if gp || self.return_to_insert {
                     at + text.len()
                 } else if text.contains('\n') {
                     at
@@ -601,6 +605,7 @@ impl Vim {
         // Past the line's last character: stay on it (a whole cluster, ADR 1191).
         let new_e = e + len - r.len();
         let c = if end >= new_e && new_e > t.line_start(l) {
+            self.ctrl_o_end.past |= self.return_to_insert;
             last
         } else {
             end
