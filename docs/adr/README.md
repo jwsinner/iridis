@@ -689,3 +689,4 @@ decision and the Gate A record. Other decisions start at 0005.
 | [1186](1186-windows-hard-links-are-written-in-place.md) | Windows: a file with more than one hard link is written in place, its link count read from the handle | accepted |
 | [1187](1187-a-reload-never-replaces-text-typed-while-it-reads.md) | A reload never replaces text typed while it reads: the changed-on-disk banner asks again | accepted |
 | [1188](1188-app-data-read-modify-writes-take-the-settings-lock.md) | Every read-modify-write of `settings.txt` and `keymap.txt` (the key list, starting files, the Neovim import) takes `settings.lock` | accepted |
+| [1189](1189-two-documents-of-one-path-get-their-own-snapshot-keys.md) | Two open documents of one path (a kept tab and a new tab of a file made again) get their own recovery snapshot keys | accepted |

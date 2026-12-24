@@ -124,9 +124,23 @@ impl DocStore {
 
     fn install(&mut self, mut doc: Document) -> DocId {
         let id = doc.id();
-        doc.recovery.key = match doc.path() {
+        let key = match doc.path() {
             Some(p) => recovery::key_for_path(p),
             None => recovery::key_for_untitled(id),
+        };
+        // Two open documents of one path (a tab kept after Move to Trash, and a new tab of a
+        // file made again at that path) must not share a snapshot file: each would overwrite
+        // the other's text, and closing one would delete the other's snapshot. The second
+        // gets a key of its own; triage reads the path from the snapshot, not its name.
+        let taken = self
+            .slots
+            .iter()
+            .filter_map(|s| s.doc.as_ref())
+            .any(|d| d.recovery.key == key);
+        doc.recovery.key = if taken {
+            recovery::key_for_untitled(id)
+        } else {
+            key
         };
         let s = &mut self.slots[id.index as usize];
         s.doc = Some(doc);

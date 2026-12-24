@@ -174,6 +174,47 @@ fn close_keeping_keeps_the_unsaved_text() {
     assert_eq!(recovery::scan(&held).unwrap().len(), 1);
 }
 
+/// Two open documents of one path (a tab kept after Move to Trash, and a tab of a file made
+/// again at that path, which the editor opens as a document of its own) each keep their own
+/// snapshot. They used to share one file: the latest write won, so a crash lost the other's
+/// text, and closing the kept one deleted the open tab's snapshot.
+#[test]
+fn two_documents_of_one_path_keep_their_own_snapshots() {
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("rec");
+    let held = tmp.path().join("held");
+    let file = tmp.path().join("a.ex");
+    fs::write(&file, "defmodule A do\nend\n").unwrap();
+    let mut s = DocStore::with_recovery(&dir).unwrap();
+    let kept = s.open(&file).unwrap();
+    s.get_mut(kept).unwrap().insert(0, "# kept tab\n").unwrap();
+    let open = s.open_file(ide_doc::LoadedFile::read(&file).unwrap());
+    s.get_mut(open).unwrap().insert(0, "# open tab\n").unwrap();
+    assert!(s.snapshot_all(WAIT));
+    let mut texts: Vec<String> = recovery::scan(&dir)
+        .unwrap()
+        .into_iter()
+        .map(|(_, r)| r.unwrap().text)
+        .collect();
+    texts.sort();
+    assert_eq!(
+        texts,
+        ["# kept tab\ndefmodule A do\nend\n", "# open tab\ndefmodule A do\nend\n"],
+        "one snapshot overwrote the other"
+    );
+    // The kept tab's Undo ends: the open tab's snapshot stays.
+    s.close_keeping(kept, held.join("kept-1.snap")).unwrap();
+    // Dropping the store waits for the snapshot writer; the open tab is still unsaved.
+    drop(s);
+    let left = recovery::scan(&dir).unwrap();
+    assert_eq!(left.len(), 1, "closing the kept tab deleted the open tab's snapshot");
+    assert_eq!(
+        left[0].1.as_ref().unwrap().text,
+        "# open tab\ndefmodule A do\nend\n"
+    );
+    assert_eq!(recovery::scan(&held).unwrap().len(), 1);
+}
+
 #[test]
 fn close_deletes_snapshot_and_snapshot_all() {
     let tmp = common::TempDir::new();

@@ -3599,3 +3599,8 @@ Running log of ticket work, decisions and deviations, newest first.
   - On Windows a file that cannot be opened to read its link count counts as one link, as before.
   - Open finding, not batch Q's (its code is untouched here): under heavy load a killed Credo run can still leave `erl_crash.dump` in the project. It looks like the reaper's ordering (ADR 0210): the VM's `erl_child_setup` goes before the VM. Seen once in four `mid-credo` runs.
   - Upstream, worth filing (not filed): GPUI's fallback prompt on Linux has no accessible labels or keys, so neither a test driver nor a screen reader can answer it.
+
+## 2026-12-24 — Lead: batch Q merged (b1c2b97), and a snapshot-key clash fixed at the merge (ADR 1189)
+
+- **Merge review:** I read the recovery changes (claim and triage locking, `hold`/`place`, `close_keeping`, quit and shutdown). The claim/triage race has no order in which both win. A held snapshot is never replaced. Shutdown's `drop(store)` waits for the kept-text writes.
+- **Found at the review, fixed (ADR 1189):** a snapshot's name is its path's hash, and the editor opens every tab as a new document. A tab kept after Move to Trash and a new tab of a file made again at that path shared one snapshot file: a crash kept one text, and closing the kept tab (Q's `close_keeping`, or `close` before) deleted the open tab's snapshot. A document whose path key is taken now gets a unique key. `ide-doc/tests/recovery.rs::two_documents_of_one_path_keep_their_own_snapshots` fails without the fix ("one snapshot overwrote the other") and passes with it.
