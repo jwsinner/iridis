@@ -10,6 +10,26 @@ percentile = 95
 unit = "frames"
 threshold = 1.0
 
+# Typing at the end of a 1 MB line in the 10k-line file (ADR 1114, VSC-07, JB-07, ZED-07):
+# IRIDIS_PERF_EDIT=<out> IRIDIS_PERF_EDIT_LINES=10000 IRIDIS_PERF_EDIT_LONG=1000000,
+# `files[0].input_work_frames_p95`. Measured 2026-12-24, llvmpipe: 0.97-1.01 at load 1.3-3.0.
+# The cost is linear in the line's length and lies in gpui-base's re-index of the line.
+[[budget]]
+metric = "edit.input"
+fixture = "long-line-1mb"
+percentile = 95
+unit = "frames"
+threshold = 1.5
+
+# The same run's Compare with Disk, `files[0].compare.max_stall_ms`: 17.6 ms after the
+# view's long-line cap (903 ms before). JB-07: the UI thread is never blocked over 100 ms.
+[[budget]]
+metric = "diff.open_stall"
+fixture = "long-line-1mb"
+percentile = 100
+unit = "ms"
+threshold = 100.0
+
 [[budget]]
 metric = "edit.open"
 fixture = "large-file-10k"

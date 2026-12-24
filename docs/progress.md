@@ -3211,3 +3211,4 @@ Running log of ticket work, decisions and deviations, newest first.
   - Journeys 17/17 and crash cases 11/11, redaction passing in both.
 - check-macos and Windows clippy are the two batches' own runs. The code they touched does not overlap.
 - The first K1 commit, `1ddd11b`, keeps its "WIP hardening K1" title, and it builds. It holds the reload, ide-doc, Vim and editor line-ending work.
+- **Lead: long-line budgets applied** (ADR 1114's proposal): `edit.input` on `long-line-1mb` at 1.5 frames and `diff.open_stall` on `long-line-1mb` at 100 ms. Budgets are now 48. The fixture entry is kind `harness` because the benchmark builds it in memory. xtask tests: 81 passed.

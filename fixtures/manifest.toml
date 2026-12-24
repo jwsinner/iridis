@@ -151,6 +151,15 @@ budgets = ["edit.open", "format.time"]
 produced_by = "cargo xtask fixtures fetch large-file-10k (or elixir_gen::generate in memory)"
 
 [[fixture]]
+name = "long-line-1mb"
+kind = "harness"
+spec = "ADR 1114: VSC-07, JB-07, ZED-07"
+description = "large-file-10k (elixir_gen v1, seed 10000) with a 1 MB list literal as line 5,000, built in memory by the edit benchmark (perf_edit with_long_line v1)"
+licence = "LicenseRef-Proprietary (Iridis)"
+budgets = ["edit.input", "diff.open_stall"]
+produced_by = "IRIDIS_PERF_EDIT=<out> IRIDIS_PERF_EDIT_LINES=10000 IRIDIS_PERF_EDIT_LONG=1000000 (in memory; no file to fetch)"
+
+[[fixture]]
 name = "large-file"
 kind = "generated"
 generator = "elixir_gen v1"

@@ -1,6 +1,6 @@
 # 1114 — Long lines: measured; the diff view shows lines over 10,000 characters shortened; a perf scenario proposed
 
-**Status:** accepted (the budget and fixture entries below are proposals for the lead)
+**Status:** accepted. Lead note, 2026-12-24: both budgets were applied to `perf/budgets.toml` as proposed. `long-line-1mb` was added to `fixtures/manifest.toml` as kind `harness`, not `generated`: the edit benchmark builds it in memory, and `generated` entries must be elixir_gen specs with a pinned sha256.
 **Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch K1, under spec §13.0 · **Tickets:** hardening K1; VSC-07 (im1), JB-07 (im3), ZED-07 and VIM-14 (im2) · **Related:** ADRs 0153, 0430, 0684, 1100
 
 ## Context
