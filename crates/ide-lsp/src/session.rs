@@ -120,6 +120,10 @@ pub struct SessionConfig {
     pub waker: Option<Waker>,
     /// When a server that is still running counts as stuck ([`crate::Event::Stuck`]).
     pub watchdog: crate::WatchdogPolicy,
+    /// Take Expert's engine lock around each start, so two sessions on one cache folder
+    /// build and start their engines in turn (ADR 1232). On by default; the gated race
+    /// test turns it off to show the race.
+    pub engine_lock: bool,
 }
 
 impl SessionConfig {
@@ -136,6 +140,7 @@ impl SessionConfig {
             initialize_timeout: Duration::from_secs(120),
             waker: None,
             watchdog: crate::WatchdogPolicy::default(),
+            engine_lock: true,
         }
     }
 }

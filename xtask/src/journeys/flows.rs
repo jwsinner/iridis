@@ -460,7 +460,11 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
     let home = std::fs::canonicalize(&home).map_err(|e| e.to_string())?;
     let app_dir = home.join("f03a_app");
-    let spec = env.spec("new-project", vec![s(&home)], &home);
+    let mut spec = env.spec("new-project", vec![s(&home)], &home);
+    // Go to File over the fetch panel: the focus check after the panel closes runs once
+    // the file is active and before it is drawn, the order a loaded host gave it (ADR 1231).
+    spec.env
+        .push(("IRIDIS_JOURNEY_LATE_FOCUS_CHECK".into(), "1".into()));
     let mut a = App::start(&spec, 0)?;
     let r = (|| -> Res<()> {
         // An untrusted folder: the trust dialog, answered "Open in Restricted Mode".
@@ -619,6 +623,7 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
             Ok(st) => notes.push(format!("git item: {}", st["status"]["git"])),
             Err(e) => return Err(format!("after the commit: {e}")),
         }
+        refresh_asks_first(&mut a, &app_dir, notes)?;
         Ok(())
     })();
     let r = r.and_then(|()| quit_clean(&mut a, notes));
@@ -627,6 +632,83 @@ fn new_project(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) 
     }
     keep_steps(&a, steps);
     r
+}
+
+/// How many terminal tabs there are.
+fn terminal_tabs(st: &Value) -> usize {
+    st["terminal"]["tabs"].as_array().map_or(0, Vec::len)
+}
+
+/// Refresh Project while the terminal runs a command asks first, naming what ends (ADR
+/// 1230): Cancel keeps the shell and its command, Refresh ends them, and with nothing
+/// running it refreshes without asking.
+fn refresh_asks_first(a: &mut App, app_dir: &Path, notes: &mut Vec<String>) -> Res<()> {
+    a.step("refresh project while the terminal runs a command");
+    a.wait_state("one terminal tab", MIN, |st| terminal_tabs(st) == 1)?;
+    a.ok("type sleep 600")?;
+    a.key("enter")?;
+    std::thread::sleep(Duration::from_secs(1));
+    let opens = a.log_count("opening folder");
+    a.palette("Refresh Project")?;
+    let st = a.wait_state("Refresh Project asks first", MIN, |st| {
+        st["shown"]["refresh_answer"] == ""
+            && st["shown"]["refresh_question"].is_string()
+            && st["dialog"] == Value::Bool(true)
+    })?;
+    let q = st["shown"]["refresh_question"].as_str().unwrap_or_default();
+    if q != "Refresh Project ends 1 terminal." {
+        return Err(format!("the question: {q:?}"));
+    }
+    notes.push(format!("refresh asked: {q}"));
+    a.wait_find("id:refresh-cancel", MIN)?;
+    a.click_id("refresh-cancel")?;
+    a.wait_state("Cancel answered", MIN, |st| {
+        st["shown"]["refresh_answer"] == "Cancel" && st["dialog"] == Value::Bool(false)
+    })?;
+    std::thread::sleep(Duration::from_secs(1));
+    let st = a.state().unwrap_or_default();
+    if a.log_count("opening folder") != opens || terminal_tabs(&st) != 1 {
+        return Err(format!(
+            "Cancel refreshed anyway: terminal {}",
+            st["terminal"]
+        ));
+    }
+    a.palette("Refresh Project")?;
+    a.wait_state("Refresh Project asks again", MIN, |st| {
+        st["shown"]["refresh_answer"] == ""
+    })?;
+    a.wait_find("id:refresh-confirm", MIN)?;
+    a.click_id("refresh-confirm")?;
+    let root = s(app_dir);
+    a.wait_state(
+        "the project refreshed, its terminal ended",
+        MIN,
+        move |st| {
+            st["shown"]["refresh_answer"] == "Refresh"
+                && st["root"].as_str() == Some(root.as_str())
+                && terminal_tabs(st) == 0
+        },
+    )?;
+    if a.log_count("opening folder") != opens + 1 {
+        return Err("Refresh did not reopen the folder once".into());
+    }
+    // Nothing running now: no question.
+    a.palette("Refresh Project")?;
+    let deadline = std::time::Instant::now() + MIN;
+    while a.log_count("opening folder") < opens + 2 {
+        if std::time::Instant::now() > deadline {
+            return Err("an idle Refresh Project did not refresh".into());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let st = a.state().unwrap_or_default();
+    if st["shown"]["refresh_answer"] != "Refresh" {
+        return Err(format!(
+            "an idle Refresh Project asked: {}",
+            st["shown"]["refresh_question"]
+        ));
+    }
+    Ok(())
 }
 
 /// phoenix-with-deps (hex.pm's own app, 1,488 source files and 156 deps): trust from the

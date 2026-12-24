@@ -173,6 +173,8 @@ fn start_with(
     };
     let mut cfg = SessionConfig::new(root, tc, expert);
     cfg.settings = settings;
+    // ADR 1232: main's way, for two_experts_build_one_engine_cache_in_turn.
+    cfg.engine_lock = std::env::var_os("IRIDIS_EXPERT_RACE_UNLOCKED").is_none();
     let t0 = Instant::now();
     let (s, rx) = Session::start(sup, cfg).unwrap();
     (
@@ -1113,4 +1115,158 @@ fn leaked_environment_does_not_reach_expert() {
     }
     assert!(!leaked_build.exists(), "Expert built into MIX_BUILD_PATH");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Expert's log lines that say its engine was not built (ADR 1232): the build script
+/// failed, or Expert gave up on its dependencies.
+fn engine_failure_in(log: &str) -> Option<&str> {
+    log.lines().find(|l| {
+        l.contains("Engine build script exited")
+            || l.contains("Engine build failed for")
+            || l.contains("Build failed due to dependency errors")
+            || l.contains("Failed to start project node")
+    })
+}
+
+/// One round of [`two_experts_build_one_engine_cache_in_turn`]: the projects start
+/// `stagger` apart on the fresh cache folder in `XDG_CACHE_HOME`. The failures, if any.
+fn race_round(sup: &Supervisor, roots: &[PathBuf], stagger: Duration) -> Vec<String> {
+    let t0 = Instant::now();
+    let mut started = Vec::new();
+    for (i, r) in roots.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(stagger);
+        }
+        started.push(start(sup, r));
+    }
+    let mut failures = Vec::new();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = started
+            .iter_mut()
+            .zip(roots)
+            .map(|((s, ev, _), root)| {
+                scope.spawn(move || {
+                    wait_ready(ev);
+                    let account = root.join("lib/sample_bank/account.ex");
+                    let text = std::fs::read_to_string(&account).unwrap();
+                    s.open(&account, 1, text.clone());
+                    let call = find(&text, "Ledger.record(", 0, "Ledger.".len() as u32);
+                    let defs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        poll_definition(s, &account, 1, call, Duration::from_secs(180))
+                    }));
+                    ev.drain();
+                    let reported = ev.seen.iter().any(|l| l.starts_with("EngineFailed"));
+                    let engine: Vec<String> = ev
+                        .seen
+                        .iter()
+                        .filter(|l| {
+                            l.contains("Preparing engine")
+                                || l.contains("Engine build")
+                                || l.contains("engine lock")
+                                || l.starts_with("EngineWaiting")
+                                || (defs.is_err() && !l.contains("before engine"))
+                        })
+                        .cloned()
+                        .collect();
+                    (defs.is_ok(), t0.elapsed(), engine, reported)
+                })
+            })
+            .collect();
+        for (h, root) in handles.into_iter().zip(roots) {
+            let (answered, at, engine, reported) = h.join().unwrap();
+            let log: String = std::fs::read_dir(root.join(".expert"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "log"))
+                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                .collect();
+            let failed = engine_failure_in(&log).map(str::to_owned);
+            let name = root.file_name().unwrap().to_string_lossy().into_owned();
+            if failed.is_some() {
+                for l in log.lines().filter(|l| l.contains("[error]")).take(20) {
+                    eprintln!(
+                        "    expert log: {}",
+                        l.chars().take(400).collect::<String>()
+                    );
+                }
+            }
+            eprintln!(
+                "  {name}: definition {answered} at {at:.1?}; engine failure: {failed:?}; \
+                 reported to the client: {reported}"
+            );
+            for l in &engine {
+                eprintln!("    {}", l.chars().take(400).collect::<String>());
+            }
+            if !answered || failed.is_some() {
+                failures.push(format!(
+                    "{name}: answered {answered}, log: {failed:?}, reported: {reported}"
+                ));
+            }
+            // A failed engine must never be left looking ready (ADR 1232).
+            if failed.is_some() && !reported {
+                failures.push(format!(
+                    "{name}: the engine failed and the session did not say so"
+                ));
+            }
+        }
+    });
+    for (s, _, _) in &mut started {
+        assert!(s.stop_and_wait(Duration::from_secs(10)));
+    }
+    failures
+}
+
+/// Hardening V (ADR 1232; batch P's finding): two Experts building their engine in one
+/// cache folder at once raced, and one build failed ("could not read file stats
+/// …/consolidated/Elixir.Enumerable.beam"). Each round starts two projects on a fresh
+/// cache folder (`XDG_CACHE_HOME`, so Linux only: Expert takes the folder from
+/// `filename:basedir(user_cache, "expert")`), the second 0, 4, 8… s after the first
+/// (`IRIDIS_EXPERT_RACE_ROUNDS`, default 4). Both must answer definition, and neither log
+/// may report a failed engine build. `IRIDIS_EXPERT_RACE_UNLOCKED=1` starts them main's
+/// way, without Iridis's engine lock.
+#[test]
+fn two_experts_build_one_engine_cache_in_turn() {
+    if !enabled() || !cfg!(target_os = "linux") {
+        return;
+    }
+    let rounds: u64 = std::env::var("IRIDIS_EXPERT_RACE_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4);
+    let base = std::env::var_os("IRIDIS_TEST_TMP")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let old = std::env::var_os("XDG_CACHE_HOME");
+    let sup = Supervisor::new();
+    let mut failures = Vec::new();
+    for round in 0..rounds {
+        let cache = base.join(format!("iridis-expert-xdg-{}-{round}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(&cache).unwrap();
+        // SAFETY: the gated suite runs with --test-threads=1; restored below.
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &cache) };
+        let roots = [fixture_copy("race-a"), fixture_copy("race-b")];
+        let stagger = Duration::from_secs(4 * round);
+        eprintln!("round {round}: the second Expert {stagger:?} after the first");
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            race_round(&sup, &roots, stagger)
+        }));
+        for r in &roots {
+            let _ = std::fs::remove_dir_all(r);
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+        match r {
+            Ok(f) => failures.extend(f.into_iter().map(|f| format!("round {round}: {f}"))),
+            Err(e) => failures.push(format!("round {round} panicked: {e:?}")),
+        }
+    }
+    // SAFETY: as above.
+    unsafe {
+        match old {
+            Some(v) => std::env::set_var("XDG_CACHE_HOME", v),
+            None => std::env::remove_var("XDG_CACHE_HOME"),
+        }
+    }
+    assert!(failures.is_empty(), "engine builds raced: {failures:#?}");
 }

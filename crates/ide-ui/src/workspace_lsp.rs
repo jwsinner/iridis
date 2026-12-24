@@ -105,6 +105,9 @@ impl Workspace {
                 let why = match state {
                     ExpertState::Off(why) => Some(format!("Expert is off: {why}.").into()),
                     ExpertState::Failed(why) => Some(format!("Expert failed: {why}").into()),
+                    ExpertState::NoEngine(_) => {
+                        Some("Expert's engine did not start: restart Expert.".into())
+                    }
                     _ => None,
                 };
                 self.lsp_ui
@@ -414,6 +417,16 @@ impl Workspace {
                     format!("Expert stopped unexpectedly ({reason}).").into()
                 }
                 ExpertState::Failed(why) => why.clone(),
+                ExpertState::WaitingForEngine => "Another Iridis window is building or \
+                                                  starting Expert's engine in the same cache \
+                                                  folder. This one starts when it is done."
+                    .into(),
+                ExpertState::NoEngine(why) => format!(
+                    "Expert is running, but its engine did not start, so definitions, \
+                     completion and diagnostics will not come. Restart Expert to build it \
+                     again; editing works either way. Expert said: {why}"
+                )
+                .into(),
             };
             let crash_box = crash.clone().map(|(reason, stderr)| {
                 div()

@@ -260,6 +260,15 @@ pub enum Event {
     },
     /// The condition behind the last [`Event::Stuck`] cleared.
     Unstuck,
+    /// Another session on the same Expert cache folder is building or starting its engine:
+    /// this one starts once it is done (ADR 1232). [`Status::Starting`] follows.
+    EngineWaiting,
+    /// Expert runs, but its engine did not build or start (its log said so): definitions,
+    /// completion and diagnostics will not come until it is restarted (ADR 1232).
+    EngineFailed {
+        /// Expert's line, for the status item's dialog.
+        reason: String,
+    },
     /// The first definition request with a non-empty answer since this server process
     /// started: semantic navigation works (TTW stage 3). Sent once per server process.
     SemanticReady {
