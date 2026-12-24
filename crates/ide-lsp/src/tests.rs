@@ -1183,3 +1183,69 @@ fn formatting_from_a_drifted_copy_is_discarded_and_the_document_resent() {
         Some("defmodule A do\n  def f(x) do\n    x + 1\n  end\nend\n")
     );
 }
+
+/// EXP-02: Expert 0.2.6 answers completion and hover wrongly after non-ASCII text on the
+/// line (expert-lsp/expert#1068, #1021). The client's side is right: with UTF-16
+/// negotiated, the request's column counts `é` as one unit and an emoji as two, and the
+/// ranges in the answers convert back to the byte columns of the same text.
+#[test]
+fn completion_and_hover_positions_after_non_ascii_are_utf16() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}, "completionProvider": {}, "hoverProvider": true}));
+        let r = |l: u32, c0: u32, c1: u32| json!({"start": {"line": l, "character": c0}, "end": {"line": l, "character": c1}});
+        while let Some(m) = c.recv() {
+            let pos = m["params"]["position"].clone();
+            let (l, ch) = (
+                pos["line"].as_u64().unwrap_or(0) as u32,
+                pos["character"].as_u64().unwrap_or(0) as u32,
+            );
+            match m["method"].as_str() {
+                // Echo the position back as the range of the word before it (`ra`).
+                Some("textDocument/completion") => c.reply(&m, json!({"isIncomplete": false, "items": [
+                    {"label": "random/0", "textEdit": {"range": r(l, ch - 2, ch), "newText": "random()"},
+                     "detail": format!("{l}:{ch}")}]})),
+                Some("textDocument/hover") => c.reply(&m, json!({"contents": {"kind": "markdown", "value": format!("{l}:{ch}")},
+                    "range": r(l, ch - 2, ch)})),
+                _ => {}
+            }
+        }
+    });
+    let p = h.path("u.ex");
+    // Byte columns at the end of each line: 19 and 21; UTF-16 columns: 18 and 19.
+    let text = "x = \"é\" <> Enum.ra\ny = \"😀\" <> Enum.ra\n";
+    h.session.open(&p, 1, text);
+    assert_eq!(h.wait_ready().position_encoding, PositionEncoding::Utf16);
+    for (line, byte, utf16) in [(0, 19, 18), (1, 21, 19)] {
+        let c = h
+            .session
+            .completion(&p, 1, TextPos::new(line, byte), CompletionTrigger::Invoked)
+            .wait(T)
+            .unwrap();
+        let item = &c.items[0];
+        assert_eq!(
+            item.detail.as_deref(),
+            Some(format!("{line}:{utf16}").as_str())
+        );
+        assert_eq!(
+            item.replace,
+            Some(TextRange {
+                start: TextPos::new(line, byte - 2),
+                end: TextPos::new(line, byte)
+            })
+        );
+        let hover = h
+            .session
+            .hover(&p, 1, TextPos::new(line, byte))
+            .wait(T)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hover.markdown, format!("{line}:{utf16}"));
+        assert_eq!(
+            hover.range,
+            Some(TextRange {
+                start: TextPos::new(line, byte - 2),
+                end: TextPos::new(line, byte)
+            })
+        );
+    }
+}
