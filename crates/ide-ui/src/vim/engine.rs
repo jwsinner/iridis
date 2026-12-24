@@ -96,6 +96,9 @@ pub struct Ctx<'a> {
     pub dirty: bool,
     /// An Elixir buffer: `?` and `!` are word characters.
     pub elixir: bool,
+    /// A `.heex` template: `gc` comments with `<%!-- --%>` (as it does inside an Elixir
+    /// buffer's `~H` sigils; ZED-06, ADR 1137).
+    pub heex: bool,
     /// File names for `:e` completion, given what was typed.
     pub paths: &'a dyn Fn(&str) -> Vec<String>,
 }
@@ -388,6 +391,9 @@ pub(super) struct Input {
     pub replay: bool,
     /// From a mapping's right-hand side (not recorded in a macro again).
     pub mapped: bool,
+    /// Already recorded in the macro being recorded (a held key run again after its
+    /// mapping did not complete).
+    pub recorded: bool,
 }
 
 /// The visual selection.
@@ -553,6 +559,44 @@ pub struct Vim {
     pub(super) pending_dot: Option<(Vec<Key>, Option<usize>)>,
     /// `.` is running: it does not replace itself.
     pub(super) replaying_dot: bool,
+    /// The key just run failed (a motion that cannot move, a search with no match, an
+    /// error): the rest of a macro, `.` or mapping is dropped (VIM-02, ADR 1130).
+    pub(super) failed: bool,
+    /// A macro run in progress: its changes become one undo step (VIM-01, ADR 1130).
+    pub(super) macro_group: Option<MacroGroup>,
+    /// What each planned insert of a macro run puts in, in the order the replay reaches
+    /// them (VIM-07, ADR 1131).
+    pub(super) macro_records: VecDeque<InsertRecord>,
+    /// While recording: where the insert session being typed began in the recorded keys
+    /// (`None`: not one a replay can take from its record).
+    pub(super) rec_session: Option<usize>,
+    /// While recording: the insert sessions typed so far (their keys and what they put in).
+    pub(super) rec_plan: Vec<PlannedInsert>,
+    /// Per register: the keys recorded and the inserts they made (ADR 1131).
+    pub(super) macro_plans: HashMap<char, (Vec<Key>, Vec<PlannedInsert>)>,
+    /// Ctrl keys the user's keymap binds to IDE actions: Vim leaves them alone (VIM-12,
+    /// ADR 1134).
+    pub(super) ide_ctrl: Vec<char>,
+    /// The buffer's word characters beyond letters, digits and `_`, for `\<` and `\>` in
+    /// searches (set each step; ADR 1139).
+    pub(super) word_extra: &'static str,
+}
+
+/// A macro run's changes so far (ADR 1130).
+pub(super) struct MacroGroup {
+    /// The text before the run.
+    pub before: Rope,
+    /// Editor undo steps since `before` or the last collapse, counted high (every edit
+    /// before its own change collapsed it).
+    pub steps: usize,
+}
+
+/// An insert session typed while recording a macro: the recorded keys `keys` typed it,
+/// and it put in `record` (ADR 1131).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PlannedInsert {
+    pub keys: Range<usize>,
+    pub record: InsertRecord,
 }
 
 impl Default for Vim {
@@ -569,6 +613,16 @@ pub(super) const NORMAL_CTRL: &str = "dufbeyrvoiaxwg[";
 
 /// The deepest recursion of mappings (Vim's `maxmapdepth`).
 const MAX_MAP_DEPTH: usize = 1000;
+
+/// A macro run collapses its changes so far into its one undo step at least this often, so
+/// the editor's undo (1000 transactions, gpui-base's `MAX_UNDO_TRANSACTIONS`) still holds
+/// the text before the run (VIM-01, ADR 1130).
+const MACRO_CHUNK: usize = 400;
+
+/// Keys the engine reads as the start of a command of its own (`gg`, `zz`, `[d`): a mapping
+/// that starts with one waits for the next key instead of timing out, as the built-in
+/// prefix would (ADR 1134).
+const ENGINE_PREFIXES: &str = "gz[]Z";
 
 impl Vim {
     pub fn new() -> Self {
@@ -615,6 +669,14 @@ impl Vim {
             map_depth: 0,
             pending_dot: None,
             replaying_dot: false,
+            failed: false,
+            macro_group: None,
+            macro_records: VecDeque::new(),
+            rec_session: None,
+            rec_plan: Vec::new(),
+            macro_plans: HashMap::new(),
+            ide_ctrl: Vec::new(),
+            word_extra: "",
         }
     }
 
@@ -638,6 +700,13 @@ impl Vim {
         &self.mappings
     }
 
+    /// Ctrl keys the user's keymap binds to IDE actions (`ctrl-w CloseTab` in keymap.txt):
+    /// Vim leaves them to the IDE in every mode, unless a Vim mapping takes them (VIM-12,
+    /// ADR 1134).
+    pub fn set_ide_ctrl(&mut self, keys: Vec<char>) {
+        self.ide_ctrl = keys;
+    }
+
     /// Queues a key typed by the user.
     pub fn feed(&mut self, key: Key) {
         self.queue.push_back(Input {
@@ -645,7 +714,26 @@ impl Vim {
             remap: true,
             replay: false,
             mapped: false,
+            recorded: false,
         });
+    }
+
+    /// Text the platform typed outside insert mode (a dead key's or an input method's
+    /// commit) is keys, as Vim reads it (VIM-04, ADR 1133). Line breaks and tabs are Enter
+    /// and Tab; other control characters are dropped. Returns whether any key was queued.
+    pub fn feed_text(&mut self, text: &str) -> bool {
+        let mut any = false;
+        for c in text.chars() {
+            let k = match c {
+                '\n' | '\r' => Key::ENTER,
+                '\t' => Key::special(Code::Tab),
+                c if c.is_control() => continue,
+                c => Key::ch(c),
+            };
+            self.feed(k);
+            any = true;
+        }
+        any
     }
 
     /// Whether the engine takes this key in the mode it is in. Keys it leaves alone go to
@@ -685,7 +773,9 @@ impl Vim {
                 }
                 match k.code {
                     Code::F(_) | Code::Insert | Code::Delete => false,
-                    Code::Char(c) if k.ctrl => NORMAL_CTRL.contains(c),
+                    Code::Char(c) if k.ctrl => {
+                        NORMAL_CTRL.contains(c) && !self.ide_ctrl.contains(&c)
+                    }
                     _ => true,
                 }
             }
@@ -780,6 +870,9 @@ impl Vim {
             observed: 0,
         });
         ch.steps += 1;
+        if let Some(g) = &mut self.macro_group {
+            g.steps += 1;
+        }
         self.emit(Effect::Edit { range, text });
     }
 
@@ -811,6 +904,23 @@ impl Vim {
         }
     }
 
+    /// Ends the change in progress as its own undo step, also when it is one step of the
+    /// editor's typing, which the editor would otherwise join to the typing that follows
+    /// (an arrow key in insert mode; VIM-13, ADR 1136).
+    pub(super) fn seal_change(&mut self) {
+        if let Some(ch) = self.change.take()
+            && (ch.steps > 1 || ch.observed > 0)
+        {
+            self.emit(Effect::Collapse {
+                before: ch.before,
+                cap: ch.steps + ch.observed + 1,
+            });
+            let c = self.cursor;
+            self.expected = Some(c);
+            self.emit(Effect::Cursor(c));
+        }
+    }
+
     /// The editor reports an edit (typed, an IDE action, an undo, or one of ours: `ours`):
     /// marks move with it, and a change in progress counts the edits it did not make
     /// itself (the editor's typing), to bound the collapse's undo.
@@ -824,6 +934,9 @@ impl Vim {
     ) {
         if !ours && let Some(ch) = &mut self.change {
             ch.observed += 1;
+        }
+        if !ours && let Some(g) = &mut self.macro_group {
+            g.steps += 1;
         }
         let delta = new_end as isize - old_end as isize;
         for ((b, _), pos) in self.marks.iter_mut() {
@@ -848,7 +961,61 @@ impl Vim {
     }
 
     pub(super) fn error(&mut self, m: impl Into<String>) {
+        self.failed = true;
         self.emit(Effect::Error(m.into()));
+    }
+
+    /// The command failed (Vim beeps): a macro, `.` or mapping stops here.
+    pub(super) fn fail(&mut self) {
+        self.failed = true;
+    }
+
+    /// After a failed command: the keys a macro, `.` or a mapping queued are dropped, as
+    /// Vim drops the rest of an executed register or mapping at an error or beep
+    /// (`:help map-error`). Keys the user typed ahead stay.
+    fn flush_replay(&mut self) {
+        self.failed = false;
+        self.queue.retain(|i| !i.replay && !i.mapped);
+        self.held.retain(|i| !i.replay && !i.mapped);
+        self.macro_records.clear();
+        if self.replaying_dot {
+            self.replaying_dot = false;
+            self.dot_insert = None;
+        }
+    }
+
+    /// A macro run's changes become one undo step: when the run is over, and every
+    /// [`MACRO_CHUNK`] steps on the way so the editor's undo still reaches the text before
+    /// it (VIM-01, ADR 1130). Only between changes.
+    fn macro_group_check(&mut self) {
+        let Some(g) = &self.macro_group else {
+            return;
+        };
+        if self.change.is_some() {
+            return;
+        }
+        let running = self.queue.iter().any(|i| i.replay);
+        if running && g.steps < MACRO_CHUNK {
+            return;
+        }
+        let Some(g) = self.macro_group.take() else {
+            return;
+        };
+        if g.steps > 1 {
+            self.emit(Effect::Collapse {
+                before: g.before.clone(),
+                cap: g.steps + 1,
+            });
+            let c = self.cursor;
+            self.expected = Some(c);
+            self.emit(Effect::Cursor(c));
+        }
+        if running {
+            self.macro_group = Some(MacroGroup {
+                before: g.before,
+                steps: 1,
+            });
+        }
     }
 
     /// Resets the command being typed.
@@ -931,6 +1098,11 @@ impl Vim {
         self.expected = None;
         self.return_to_insert = false;
         self.cmdline = Cmdline::default();
+        self.failed = false;
+        self.macro_group = None;
+        self.macro_records.clear();
+        self.replaying_dot = false;
+        self.dot_insert = None;
     }
 
     /// The mapping timeout passed: what is held runs as the keys it is (or as the mapping
@@ -1001,6 +1173,7 @@ impl Vim {
                             remap: !noremap,
                             replay: first.replay,
                             mapped: true,
+                            recorded: false,
                         },
                     );
                 }
@@ -1011,17 +1184,21 @@ impl Vim {
     /// Processes the next queued key. `None` when nothing is queued.
     pub fn step(&mut self, ctx: &Ctx) -> Option<Vec<Effect>> {
         self.snapshot(ctx.text);
+        self.word_extra = Self::extra(ctx);
         let inp = self.queue.pop_front()?;
         if self.queue.is_empty() && !inp.mapped {
             self.map_depth = 0;
         }
         self.adopt(ctx);
-        // Macro recording takes the keys as typed.
+        // Macro recording takes the keys as typed, once.
+        let mut inp = inp;
         if !inp.replay
             && !inp.mapped
+            && !inp.recorded
             && let Some((_, keys)) = &mut self.recording
         {
             keys.push(inp.key);
+            inp.recorded = true;
         }
         let digit_count = matches!(self.mode, Mode::Normal | Mode::Visual(_))
             && inp.key.char().is_some_and(|c| {
@@ -1070,20 +1247,29 @@ impl Vim {
         self.replaying = inp.replay;
         self.key(inp.key, ctx);
         self.replaying = false;
+        if self.failed {
+            self.flush_replay();
+        }
+        self.macro_group_check();
         Some(std::mem::take(&mut self.out))
     }
 
-    /// Whether the held keys need the timeout (insert and command-line mode, or a mapping
-    /// that has longer ones). A normal-mode prefix with no mapping of its own waits, as
-    /// LazyVim's leader does.
+    /// Whether the held keys need the timeout: after `timeoutlen` they run as the keys
+    /// they are (`:help 'timeout'`), so with `vmap jk <Esc>` a lone `j` still moves and with
+    /// `nmap xx dd` a lone `x` deletes (VIM-06, ADR 1134). Two kinds of prefix wait for the
+    /// next key instead: the leader (LazyVim's which-key waits, ADR 0678), and the engine's
+    /// own prefixes (`g`, `z`, `[`, `]`, `Z`), which Vim also reads without a timeout once
+    /// the mapping's has passed, so a slow `gd` or `]d` still works.
     pub fn needs_timeout(&self) -> bool {
-        if self.held.is_empty() {
+        let Some(first) = self.held.first() else {
             return false;
-        }
-        let keys: Vec<Key> = self.held.iter().map(|i| i.key).collect();
+        };
         match self.map_mode() {
             Some(MapMode::Insert | MapMode::Cmdline) => true,
-            Some(m) => matches!(self.mappings.lookup(m, &keys), Lookup::Exact(_, _)),
+            Some(_) => {
+                let k = first.key;
+                k != self.leader && !k.char().is_some_and(|c| ENGINE_PREFIXES.contains(c))
+            }
             None => false,
         }
     }
@@ -1093,6 +1279,11 @@ impl Vim {
         if k == super::insert::DOT_END {
             self.replaying_dot = false;
             self.dot_insert = None;
+            return;
+        }
+        if k == super::insert::MACRO_RECORD && !matches!(self.mode, Mode::Insert | Mode::Replace) {
+            // The command that should have started the insert did not: its record goes.
+            self.macro_records.pop_front();
             return;
         }
         match self.mode {
@@ -1323,6 +1514,8 @@ impl Vim {
             Arg::Record => {
                 if c.is_ascii_alphanumeric() || c == '"' {
                     self.recording = Some((c, Vec::new()));
+                    self.rec_plan.clear();
+                    self.rec_session = None;
                 }
                 self.reset_pending();
             }
@@ -1352,6 +1545,15 @@ impl Vim {
             self.error("E748: No previously used register");
             return;
         };
+        // The run's changes are one undo step (`:help undo-blocks`; VIM-01, ADR 1130). A
+        // run inside a run (`@a` in a macro, a recursive macro) joins the outer one; a run
+        // from insert mode's `<C-o>` stays part of the insert's change.
+        if self.macro_group.is_none() && self.change.is_none() {
+            self.macro_group = Some(MacroGroup {
+                before: ctx.text.clone(),
+                steps: 0,
+            });
+        }
         let text = match r {
             ':' => {
                 let cmd = self.registers.last_cmd.clone();
@@ -1360,13 +1562,13 @@ impl Vim {
                 keys.push(Key::ENTER);
                 self.last_macro = Some(r);
                 for _ in 0..count {
-                    for (i, k) in keys.iter().enumerate() {
-                        let _ = i;
+                    for k in &keys {
                         self.queue.push_back(Input {
                             key: *k,
                             remap: false,
                             replay: true,
                             mapped: true,
+                            recorded: false,
                         });
                     }
                 }
@@ -1380,9 +1582,16 @@ impl Vim {
         };
         self.last_macro = Some(r);
         let keys = super::keys::parse(&text, self.leader).unwrap_or_default();
-        let mut all = Vec::with_capacity(keys.len() * count);
+        // Inserts typed while recording put in what the editor made of them (auto-pairs,
+        // indentation, an accepted completion); the replay puts in the same (ADR 1131).
+        // Only while the register still holds exactly what was recorded.
+        let (once, records) = match self.macro_plans.get(&r) {
+            Some((recorded, plan)) if *recorded == keys => planned_keys(&keys, plan),
+            _ => (keys, Vec::new()),
+        };
+        let mut all = Vec::with_capacity(once.len() * count);
         for _ in 0..count {
-            all.extend(keys.iter().copied());
+            all.extend(once.iter().copied());
         }
         for (i, k) in all.into_iter().enumerate() {
             self.queue.insert(
@@ -1392,8 +1601,13 @@ impl Vim {
                     remap: true,
                     replay: true,
                     mapped: true,
+                    recorded: false,
                 },
             );
+        }
+        // This run's records come before those of the run that called it.
+        for rec in std::iter::repeat_n(records, count).flatten().rev() {
+            self.macro_records.push_front(rec);
         }
     }
 
@@ -1563,6 +1777,18 @@ impl Vim {
                     keys.pop(); // this `q`
                     let text = super::keys::to_notation(&keys);
                     self.registers.set_named(r, text);
+                    // What the recorded inserts put in, for the replay (ADR 1131). `qA`
+                    // appends to `a`: the plan no longer matches, so `a` has none.
+                    let plan = std::mem::take(&mut self.rec_plan);
+                    self.rec_session = None;
+                    let lower = r.to_ascii_lowercase();
+                    if r.is_ascii_uppercase() {
+                        self.macro_plans.remove(&lower);
+                    } else if plan.is_empty() {
+                        self.macro_plans.remove(&r);
+                    } else {
+                        self.macro_plans.insert(r, (keys, plan));
+                    }
                     self.reset_pending();
                 } else {
                     self.pend.arg = Some(Arg::Record);
@@ -1791,9 +2017,31 @@ impl Vim {
             self.cursor
         };
         let Some(mut target) = self.target(&m, count, ctx, from, op.is_some()) else {
+            // Vim beeps: a macro stops here (VIM-02).
+            self.fail();
             self.reset_pending();
             return;
         };
+        // A move that cannot move fails too (`j` on the last line, `l` on the last
+        // character, `w` at the end), as Vim beeps for it.
+        if op.is_none()
+            && target.pos == from
+            && matches!(
+                m,
+                Mot::Left
+                    | Mot::Right
+                    | Mot::Up
+                    | Mot::Down
+                    | Mot::LeftWrap
+                    | Mot::RightWrap
+                    | Mot::WordF(_)
+                    | Mot::WordB(_)
+                    | Mot::WordE(_)
+                    | Mot::WordGe(_)
+            )
+        {
+            self.fail();
+        }
         if target.jump {
             self.push_jump(ctx.buffer, from);
         }
@@ -1857,10 +2105,12 @@ impl Vim {
     }
 
     fn line_col_target(&mut self, t: &Text, l: usize, from: usize) -> usize {
+        // The screen column, so a line of wide characters or tabs lines up as drawn
+        // (`:help 'curswant'`; VIM-11, ADR 1135).
         let want = match self.curswant {
             Some(w) => w,
             None => {
-                let c = t.col(from);
+                let c = t.vcol(from);
                 self.curswant = Some(c);
                 c
             }
@@ -1868,7 +2118,7 @@ impl Vim {
         if want == usize::MAX {
             return t.last_char(l);
         }
-        t.at_col(l, want).min(t.last_char(l).max(t.line_start(l)))
+        t.at_vcol(l, want).min(t.last_char(l).max(t.line_start(l)))
     }
 
     /// Where motion `m` lands from `from`.
@@ -2145,8 +2395,9 @@ impl Vim {
                 };
                 self.last_search = Some((pat.clone(), *back));
                 self.registers.last_search = pat.clone();
-                let start = if *back { s } else { from };
-                let b = self.search_from(ctx, &pat, start, *back, n)?;
+                // From the keyword's start, so a keyword after the cursor is not found
+                // again (`:help star`: the next occurrence).
+                let b = self.search_from(ctx, &pat, s, *back, n)?;
                 self.hl_on = true;
                 self.emit_highlight(&pat);
                 Target::excl(b).jump()
@@ -2249,7 +2500,7 @@ impl Vim {
         back: bool,
         n: usize,
     ) -> Option<usize> {
-        let Some(p) = search::compile(pat, self.case_rules()) else {
+        let Some(p) = search::compile_in(pat, self.case_rules(), self.word_extra) else {
             self.error(format!("E486: Pattern not found: {pat}"));
             return None;
         };
@@ -2282,7 +2533,7 @@ impl Vim {
         if !self.options.hlsearch {
             return;
         }
-        if let Some(p) = search::compile(pat, self.case_rules()) {
+        if let Some(p) = search::compile_in(pat, self.case_rules(), self.word_extra) {
             self.emit(Effect::Highlight(Some(Highlight {
                 pattern: p,
                 within: None,
@@ -2361,6 +2612,7 @@ impl Vim {
         let obj = loop {
             let Some(o) = textobj::select(t, at, kind, around, n, Self::extra(ctx), ctx.syntax)
             else {
+                self.fail();
                 self.reset_pending();
                 return;
             };
@@ -2705,6 +2957,26 @@ impl Vim {
 }
 
 /// Escapes text for a Vim pattern.
+/// A recorded macro's keys with each planned insert's typed keys replaced by one
+/// [`super::insert::MACRO_RECORD`] key, and the records those keys stand for, in order.
+fn planned_keys(keys: &[Key], plan: &[PlannedInsert]) -> (Vec<Key>, Vec<InsertRecord>) {
+    let mut out = Vec::with_capacity(keys.len());
+    let mut records = Vec::with_capacity(plan.len());
+    let mut at = 0;
+    for p in plan {
+        if p.keys.start < at || p.keys.end > keys.len() || p.keys.start > p.keys.end {
+            // Not as recorded: replay the keys as they are.
+            return (keys.to_vec(), Vec::new());
+        }
+        out.extend_from_slice(&keys[at..p.keys.start]);
+        out.push(super::insert::MACRO_RECORD);
+        records.push(p.record.clone());
+        at = p.keys.end;
+    }
+    out.extend_from_slice(&keys[at..]);
+    (out, records)
+}
+
 pub(super) fn escape_vim(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

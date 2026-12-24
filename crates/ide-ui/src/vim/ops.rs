@@ -46,12 +46,34 @@ fn lines_text(t: &Text, l1: usize, l2: usize) -> String {
 fn change_case(s: &str, op: Op) -> String {
     s.chars()
         .map(|c| match op {
-            Op::Upper => c.to_uppercase().collect::<String>(),
-            Op::Lower => c.to_lowercase().collect::<String>(),
-            _ if c.is_uppercase() => c.to_lowercase().collect::<String>(),
-            _ => c.to_uppercase().collect::<String>(),
+            Op::Upper => upper(c),
+            Op::Lower => lower(c),
+            _ if c.is_uppercase() => lower(c),
+            _ => upper(c),
         })
         .collect()
+}
+
+/// A character's lower case as Vim makes it: one character, Unicode's simple case mapping.
+/// `İ` is `i` (Rust's full mapping adds a combining dot, so `~` made two characters; VIM-11,
+/// ADR 1135). `İ` is the only character whose full lower case is longer than one.
+fn lower(c: char) -> String {
+    let mut it = c.to_lowercase();
+    match (it.next(), it.next()) {
+        (Some(l), None) => l.to_string(),
+        (Some(l), Some(_)) => l.to_string(),
+        _ => c.to_string(),
+    }
+}
+
+/// A character's upper case as one character, or the character itself when only a longer
+/// one exists (`ß` stays `ß` rather than becoming the two characters `SS`).
+fn upper(c: char) -> String {
+    let mut it = c.to_uppercase();
+    match (it.next(), it.next()) {
+        (Some(u), None) => u.to_string(),
+        _ => c.to_string(),
+    }
 }
 
 impl Vim {
@@ -315,8 +337,17 @@ impl Vim {
             }
             Op::Reindent => indent::reindent(t, l1, l2, sw).join("\n"),
             Op::Comment => {
+                // Markup takes `<%!-- --%>`: a `.heex` file, or lines inside `~H` (ZED-06).
+                let style = if ctx.elixir || ctx.heex {
+                    let first = t.line_text(l1);
+                    let lead = first.len() - first.trim_start_matches([' ', '\t']).len();
+                    let src = super::search::flat(ctx.text);
+                    ide_index::comment_style_at(&src, span.start + lead, ctx.heex)
+                } else {
+                    ide_index::CommentStyle::Hash
+                };
                 let mut out = String::new();
-                ide_index::toggle_line_comments(&old, &mut out);
+                ide_index::toggle_comments(&old, style, &mut out);
                 out
             }
             _ => old.clone(),

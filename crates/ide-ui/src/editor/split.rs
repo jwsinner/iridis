@@ -1746,6 +1746,8 @@ impl Editors {
                 .children(self.debug_overlay(cx))
                 .children(self.live_overlay(cx))
                 .children(self.test_menu_overlay(cx))
+                // Painted after the editor: outside insert mode its text is Vim's keys.
+                .children(self.vim_input_overlay(&state, cx))
                 .when(dragging, |d| d.children(self.drop_zones(gid, cx)));
             div()
                 .flex_1()

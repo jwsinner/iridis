@@ -35,6 +35,10 @@ async-channel = "2"
 ide-index = { path = "../ide-index" }
 ide-doc = { path = "../ide-doc" }
 regex = "1"
+# Vim motions step over grapheme clusters and keep the screen column (VIM-11, ADR 1135).
+# Both already in the tree through gpui; no new download.
+unicode-segmentation = "1"
+unicode-width = "0.2"
 ide-search = { path = "../ide-search" }
 ide-mix = { path = "../ide-mix" }
 ide-refactor = { path = "../ide-refactor" }

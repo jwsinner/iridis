@@ -34,6 +34,11 @@ impl Lang {
     pub fn is_elixir(&self) -> bool {
         self.id == "elixir"
     }
+
+    /// A HEEx template (`.heex`).
+    pub fn is_heex(&self) -> bool {
+        self.id == "heex"
+    }
 }
 
 const ELIXIR: Lang = Lang {

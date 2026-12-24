@@ -5054,6 +5054,8 @@ dependencies = [
  "regex",
  "serde_json",
  "tree-sitter-heex",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

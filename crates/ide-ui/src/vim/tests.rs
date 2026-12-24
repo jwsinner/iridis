@@ -18,6 +18,11 @@ use super::textobj::Syntax;
 
 const CUR: char = '¦';
 
+/// The editor's undo keeps this many steps (gpui-base's `MAX_UNDO_TRANSACTIONS`).
+const UNDO_CAP: usize = 1000;
+/// The steps one keystroke may take in the app (`vim_keys::MAX_STEPS`).
+const MAX_STEPS: usize = 200_000;
+
 fn split(s: &str) -> (String, usize) {
     let i = s.find(CUR).unwrap_or_else(|| panic!("no cursor in {s:?}"));
     (s.replacen(CUR, "", 1), i)
@@ -36,6 +41,8 @@ struct Sim {
     /// Insert-mode keys go to the "editor" (as in the app) instead of the engine.
     native: bool,
     elixir: bool,
+    /// A `.heex` template.
+    heex: bool,
     /// Give the engine the tree-sitter parse (otherwise the keyword scanner is used).
     parse: bool,
     dirty: bool,
@@ -49,6 +56,12 @@ struct Sim {
     /// The file is CRLF: after each step, line breaks the step inserted take `\r\n`, as
     /// the editor's line-ending check does after an edit (ADR 1112).
     crlf: bool,
+    /// The editor's auto-pairs: typing `(` types `()`, typing `)` before a `)` steps over it.
+    autopair: bool,
+    /// The editor's completion: Tab after the first text accepts the second.
+    complete: Option<(&'static str, &'static str)>,
+    /// Steps the last key took (a runaway macro stops at [`MAX_STEPS`]).
+    steps: usize,
 }
 
 impl Sim {
@@ -64,6 +77,7 @@ impl Sim {
             clip: RefCell::new(None),
             native: false,
             elixir: false,
+            heex: false,
             parse: false,
             dirty: false,
             actions: Vec::new(),
@@ -74,7 +88,29 @@ impl Sim {
             completion: Vec::new(),
             failed_collapses: 0,
             crlf: false,
+            autopair: false,
+            complete: None,
+            steps: 0,
         }
+    }
+
+    fn autopair(mut self) -> Self {
+        self.autopair = true;
+        self
+    }
+
+    fn completing(mut self, typed: &'static str, full: &'static str) -> Self {
+        self.complete = Some((typed, full));
+        self
+    }
+
+    /// One undo step, kept to the editor's cap.
+    fn push_undo(&mut self) {
+        self.undo.push((self.text.clone(), self.cursor));
+        if self.undo.len() > UNDO_CAP {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
     }
 
     fn crlf(mut self) -> Self {
@@ -103,6 +139,11 @@ impl Sim {
 
     fn native(mut self) -> Self {
         self.native = true;
+        self
+    }
+
+    fn heex(mut self) -> Self {
+        self.heex = true;
         self
     }
 
@@ -157,7 +198,12 @@ impl Sim {
     }
 
     fn run(&mut self) {
+        self.steps = 0;
         loop {
+            self.steps += 1;
+            if self.steps > MAX_STEPS {
+                break;
+            }
             let effects = {
                 let parsed = self
                     .parse
@@ -182,6 +228,7 @@ impl Sim {
                     buffer: 1,
                     dirty: self.dirty,
                     elixir: self.elixir,
+                    heex: self.heex,
                     paths: &paths,
                 };
                 self.vim.step(&ctx)
@@ -209,6 +256,7 @@ impl Sim {
             buffer: 1,
             dirty: self.dirty,
             elixir: self.elixir,
+            heex: self.heex,
             paths: &paths,
         };
         let effects = self.vim.sync(&ctx);
@@ -233,8 +281,7 @@ impl Sim {
     fn apply(&mut self, e: Effect) {
         match e {
             Effect::Edit { range, text } => {
-                self.undo.push((self.text.clone(), self.cursor));
-                self.redo.clear();
+                self.push_undo();
                 self.typing = false;
                 let (s, old_end, new_end) = (range.start, range.end, range.start + text.len());
                 self.replace(range, &text);
@@ -271,8 +318,7 @@ impl Sim {
                 if self.text == before {
                     let (s, ea, eb) = diff(&before, &fin);
                     let new = fin.to_string()[s..eb].to_owned();
-                    self.undo.push((self.text.clone(), self.cursor));
-                    self.redo.clear();
+                    self.push_undo();
                     self.replace(s..ea, &new);
                     self.cursor = fin_cursor;
                 } else {
@@ -331,7 +377,28 @@ impl Sim {
 
     /// The editor typing a key (coalescing into one undo step, as the editor does).
     fn type_native(&mut self, k: Key) {
+        let next = self.text.to_string()[self.cursor..].chars().next();
         let (range, text) = match k.code {
+            keys::Code::Char(')') if self.autopair && next == Some(')') => {
+                // Over the closing bracket auto-pairs typed.
+                self.cursor += 1;
+                return;
+            }
+            keys::Code::Char('(') if self.autopair => {
+                let at = self.cursor;
+                self.type_text_native(at..at, "()");
+                self.cursor = at + 1;
+                return;
+            }
+            keys::Code::Tab if self.complete.is_some() => {
+                let (typed, full) = self.complete.unwrap_or_default();
+                let s = self.text.to_string();
+                if !s[..self.cursor].ends_with(typed) {
+                    self.natives.push(k);
+                    return;
+                }
+                (self.cursor - typed.len()..self.cursor, full.to_owned())
+            }
             keys::Code::Char(c) if !k.ctrl && !k.alt && !k.cmd => {
                 (self.cursor..self.cursor, c.to_string())
             }
@@ -349,13 +416,17 @@ impl Sim {
                 return;
             }
         };
+        self.type_text_native(range, &text);
+    }
+
+    /// The editor's typing edit (one coalesced undo step).
+    fn type_text_native(&mut self, range: std::ops::Range<usize>, text: &str) {
         if !self.typing {
-            self.undo.push((self.text.clone(), self.cursor));
-            self.redo.clear();
+            self.push_undo();
             self.typing = true;
         }
         let (s, oe, ne) = (range.start, range.end, range.start + text.len());
-        self.replace(range, &text);
+        self.replace(range, text);
         self.vim.observed_edit(1, s, oe, ne, false);
     }
 
@@ -1579,3 +1650,6 @@ fn crlf_files_keep_their_line_endings() {
         failures.join("\n")
     );
 }
+
+/// Hardening batch K2 (ADRs 1130-1139).
+mod k2;

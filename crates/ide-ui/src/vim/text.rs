@@ -11,6 +11,12 @@ use ide_doc::ropey::LineType;
 
 const LT: LineType = LineType::LF;
 
+/// How wide the editor draws a tab (gpui-base's `TabSize` default, which Iridis keeps).
+pub const TAB_WIDTH: usize = 2;
+
+/// A grapheme cluster longer than this is cut there (no real text has one).
+const GRAPHEME_WINDOW: usize = 128;
+
 /// A read-only view of the text with Vim's line rules.
 #[derive(Clone, Copy)]
 pub struct Text<'a> {
@@ -123,23 +129,111 @@ impl<'a> Text<'a> {
         (b < self.len()).then(|| self.rope.char(b))
     }
 
-    /// The boundary after the character at `b`.
+    /// The boundary after the character at `b`: after its whole grapheme cluster, so a
+    /// letter and its combining marks, an emoji with its modifiers or a ZWJ sequence are
+    /// one character, as Vim treats composing characters (`:help mbyte-combining`; VIM-11,
+    /// ADR 1135). `\r` and `\n` stay characters of their own (ADR 1112).
     pub fn next(&self, b: usize) -> usize {
-        match self.char_at(b) {
-            Some(c) => b + c.len_utf8(),
-            None => self.len(),
+        let Some(c) = self.char_at(b) else {
+            return self.len();
+        };
+        let n = b + c.len_utf8();
+        // ASCII is never extended by an ASCII character: the common case is one look.
+        if c == '\r' || c == '\n' || (c.is_ascii() && self.char_at(n).is_none_or(|d| d.is_ascii()))
+        {
+            return n;
         }
+        let end = self.snap_forward((b + GRAPHEME_WINDOW).min(self.len()));
+        let s = self.slice(b..end);
+        let g = unicode_segmentation::UnicodeSegmentation::graphemes(s.as_str(), true)
+            .next()
+            .map_or(c.len_utf8(), str::len);
+        // A grapheme never crosses a line break here.
+        let g = s[..g].find(['\r', '\n']).map_or(g, |i| i.max(c.len_utf8()));
+        b + g
     }
 
-    /// The boundary before `b`.
+    /// The boundary before `b`: the start of the grapheme cluster that ends there.
     pub fn prev(&self, b: usize) -> usize {
         if b == 0 {
             return 0;
         }
         let b = b.min(self.len());
-        match self.rope.chars_at(b).prev() {
-            Some(c) => b - c.len_utf8(),
-            None => 0,
+        let Some(p) = self.rope.chars_at(b).prev() else {
+            return 0;
+        };
+        let pb = b - p.len_utf8();
+        if p.is_ascii() {
+            return pb;
+        }
+        let start = self.snap_back(b.saturating_sub(GRAPHEME_WINDOW));
+        let s = self.slice(start..b);
+        let last = unicode_segmentation::UnicodeSegmentation::graphemes(s.as_str(), true)
+            .next_back()
+            .map_or(p.len_utf8(), str::len);
+        // Not back over a line break.
+        let tail = &s[s.len() - last..];
+        let last = tail
+            .rfind(['\r', '\n'])
+            .map_or(last, |i| (tail.len() - i - 1).max(p.len_utf8()));
+        b - last
+    }
+
+    /// `b`, or the next character boundary after it.
+    fn snap_forward(&self, mut b: usize) -> usize {
+        while b < self.len() && !self.rope.is_char_boundary(b) {
+            b += 1;
+        }
+        b
+    }
+
+    /// `b`, or the character boundary before it.
+    fn snap_back(&self, mut b: usize) -> usize {
+        while b > 0 && !self.rope.is_char_boundary(b) {
+            b -= 1;
+        }
+        b
+    }
+
+    /// The screen column of `b` on its line: the width of the characters before it, wide
+    /// (CJK, most emoji) ones two cells, combining marks none, tabs to the next
+    /// [`TAB_WIDTH`] stop. `j` and `k` keep it (`:help 'curswant'`; VIM-11, ADR 1135).
+    pub fn vcol(&self, b: usize) -> usize {
+        let l = self.line_of(b);
+        let mut at = self.line_start(l);
+        let b = b.min(self.line_end(l));
+        let mut col = 0;
+        while at < b {
+            let n = self.next(at);
+            col += self.cell_width(at, n, col);
+            at = n;
+        }
+        col
+    }
+
+    /// The character of line `l` at screen column `vcol` (the one covering it when it is
+    /// wide or a tab), or the line's end when the line is shorter.
+    pub fn at_vcol(&self, l: usize, vcol: usize) -> usize {
+        let (mut at, e) = (self.line_start(l), self.line_end(l));
+        let mut col = 0;
+        while at < e {
+            let n = self.next(at);
+            let w = self.cell_width(at, n, col);
+            if vcol < col + w.max(1) {
+                return at;
+            }
+            col += w;
+            at = n;
+        }
+        e
+    }
+
+    /// The cells the character `at..n` takes at screen column `col`.
+    fn cell_width(&self, at: usize, n: usize, col: usize) -> usize {
+        match self.char_at(at) {
+            Some('\t') => TAB_WIDTH - col % TAB_WIDTH,
+            Some(c) if c.is_ascii() => 1,
+            _ => unicode_width::UnicodeWidthStr::width(self.slice(at..n).as_str()),
         }
     }
 
@@ -246,5 +340,30 @@ mod tests {
         assert!(t.line_empty(1));
         assert_eq!(t.col(4), 4);
         assert_eq!(t.at_col(0, 4), 4);
+    }
+
+    /// VIM-11 (ADR 1135): grapheme clusters are one character, line breaks stay apart.
+    #[test]
+    fn graphemes_and_screen_columns() {
+        let r = Rope::from_str("e\u{301}x\r\n👍🏽漢\tz");
+        let t = Text::new(&r);
+        assert_eq!(t.next(0), 3, "e and its combining acute");
+        assert_eq!(t.prev(3), 0);
+        assert_eq!(t.next(4), 5, "\\r alone");
+        let thumb = 6;
+        assert_eq!(t.next(thumb), thumb + 8, "the emoji and its skin tone");
+        assert_eq!(t.prev(thumb + 8), thumb);
+        assert_eq!(t.vcol(thumb + 8), 2, "an emoji is two cells");
+        assert_eq!(t.vcol(thumb + 11), 4, "a CJK character is two cells");
+        assert_eq!(t.vcol(thumb + 12), 6, "a tab to the next stop");
+        assert_eq!(
+            t.at_vcol(1, 3),
+            thumb + 8,
+            "column 3 is in the CJK character"
+        );
+        assert_eq!(t.at_vcol(1, 9), t.line_end(1));
+        let r = Rope::from_str("👨\u{200d}👩\u{200d}👧x");
+        let t = Text::new(&r);
+        assert_eq!(t.next(0), r.len() - 1, "a ZWJ family is one");
     }
 }

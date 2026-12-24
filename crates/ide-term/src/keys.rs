@@ -17,11 +17,48 @@ pub struct Mods {
     pub platform: bool,
 }
 
+/// The character a keyboard layout composed with a modifier, when the keystroke is one:
+/// Alt is held (macOS Option, or Windows AltGr, which GPUI reports as Ctrl+Alt), Cmd is
+/// not, and the typed character `key_char` is a single printable one that is not the
+/// key's own. Alt used as Meta gives the key's own character (Alt+b on Linux and Windows
+/// is key "b" with `key_char` "b"), so it stays Meta. Linux reports AltGr as no modifier,
+/// so its characters are plain already (ZED-05, JB-09, VIM-03; ADR 1132).
+pub fn composed_char(key: &str, key_char: Option<&str>, m: Mods) -> Option<char> {
+    if !m.alt || m.platform {
+        return None;
+    }
+    let mut typed = key_char?.chars();
+    let c = typed.next()?;
+    if typed.next().is_some() || c.is_control() || c == ' ' {
+        return None;
+    }
+    let mut base = key.chars();
+    let b = base.next()?;
+    if base.next().is_some() {
+        // A named key (`space`, `enter`, `f5`) never composes.
+        return None;
+    }
+    let own = if m.shift {
+        b.to_uppercase().next().unwrap_or(b)
+    } else {
+        b
+    };
+    (c != own && c != b).then_some(c)
+}
+
 /// The bytes a terminal sends for a key (`key` and `key_char` as GPUI reports them), or
 /// `None` when the key sends nothing (modifier alone, platform shortcuts).
+///
+/// A character the layout composed with Option or AltGr (`{` is Option+8 on a German Mac,
+/// `@` AltGr+Q on a German PC) is sent as that character, with no ESC prefix and no control
+/// code, as Terminal.app and iTerm2 do by default ([`composed_char`]).
 pub fn encode_key(key: &str, key_char: Option<&str>, m: Mods, app_cursor: bool) -> Option<Vec<u8>> {
     if m.platform {
         return None;
+    }
+    if let Some(c) = composed_char(key, key_char, m) {
+        let mut b = [0u8; 4];
+        return Some(c.encode_utf8(&mut b).as_bytes().to_vec());
     }
     let csi_or_ss3 = |c: u8| -> Vec<u8> {
         if m.ctrl || m.alt || m.shift {
@@ -339,6 +376,93 @@ mod tests {
         assert_eq!(encode_key("v", Some("v"), cmd, false), None);
         assert_eq!(encode_key("shift", None, Mods::default(), false), None);
         assert_eq!(k("é", Some("é")), "é".as_bytes());
+    }
+
+    /// ZED-05, JB-09 (ADR 1132): characters typed with Option (macOS) or AltGr (Windows,
+    /// reported as Ctrl+Alt) reach the program as those characters, so `%{a: [1 | 2]}`,
+    /// `~r//` and `\\` can be typed in IEx on German, French, Swiss and Polish layouts. The
+    /// events are as GPUI's platform code builds them: macOS gives the base key and the
+    /// composed `key_char` with `alt`; Windows gives the base key, the `key_char` and
+    /// `ctrl` + `alt`; Linux reports AltGr as no modifier.
+    #[test]
+    fn option_and_altgr_characters_are_sent_as_typed() {
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        let alt_shift = Mods { shift: true, ..alt };
+        let altgr = Mods {
+            ctrl: true,
+            alt: true,
+            ..Mods::default()
+        };
+        let altgr_shift = Mods {
+            shift: true,
+            ..altgr
+        };
+        let cases: &[(&str, &str, Option<&str>, Mods, &str)] = &[
+            // macOS German: Option+8 { Option+9 } Option+5 [ Option+6 ] Option+7 |
+            // Option+Shift+7 \ (GPUI gives the shifted key "/") Option+L @ Option+N ~.
+            ("mac de {", "8", Some("{"), alt, "{"),
+            ("mac de }", "9", Some("}"), alt, "}"),
+            ("mac de [", "5", Some("["), alt, "["),
+            ("mac de ]", "6", Some("]"), alt, "]"),
+            ("mac de |", "7", Some("|"), alt, "|"),
+            ("mac de \\", "/", Some("\\"), alt, "\\"),
+            ("mac de @", "l", Some("@"), alt, "@"),
+            ("mac de ~", "n", Some("~"), alt, "~"),
+            // macOS French AZERTY: Option+( { and Option+Shift+( [ ; Option+Shift+L |.
+            ("mac fr {", "(", Some("{"), alt, "{"),
+            ("mac fr [", "(", Some("["), alt_shift, "["),
+            ("mac fr |", "l", Some("|"), alt_shift, "|"),
+            // macOS ABC Extended: Option+letters give letters with marks.
+            ("mac abc-ext", "a", Some("ā"), alt, "ā"),
+            // Windows German AltGr: Q @, 7 {, 8 [, 9 ], 0 }, ß \, + ~, < |.
+            ("win de @", "q", Some("@"), altgr, "@"),
+            ("win de {", "7", Some("{"), altgr, "{"),
+            ("win de [", "8", Some("["), altgr, "["),
+            ("win de ]", "9", Some("]"), altgr, "]"),
+            ("win de }", "0", Some("}"), altgr, "}"),
+            ("win de \\", "ß", Some("\\"), altgr, "\\"),
+            ("win de ~", "+", Some("~"), altgr, "~"),
+            ("win de |", "<", Some("|"), altgr, "|"),
+            // Windows French AZERTY: AltGr+é ~, AltGr+' {, AltGr+à @, AltGr+- |.
+            ("win fr ~", "é", Some("~"), altgr, "~"),
+            ("win fr {", "'", Some("{"), altgr, "{"),
+            ("win fr @", "à", Some("@"), altgr, "@"),
+            ("win fr |", "-", Some("|"), altgr, "|"),
+            // Windows Swiss German: AltGr+2 @, AltGr+ü [, AltGr+7 |; Polish: AltGr+a ą.
+            ("win ch @", "2", Some("@"), altgr, "@"),
+            ("win ch [", "ü", Some("["), altgr, "["),
+            ("win ch |", "7", Some("|"), altgr, "|"),
+            ("win pl ą", "a", Some("ą"), altgr, "ą"),
+            ("win pl Ą", "a", Some("Ą"), altgr_shift, "Ą"),
+            // Linux: AltGr is no modifier at all.
+            ("linux de @", "@", Some("@"), Mods::default(), "@"),
+            ("linux de {", "{", Some("{"), Mods::default(), "{"),
+        ];
+        for (name, key, key_char, m, want) in cases {
+            assert_eq!(
+                encode_key(key, *key_char, *m, false).as_deref(),
+                Some(want.as_bytes()),
+                "{name}"
+            );
+        }
+        // Alt as Meta stays Meta: Linux and Windows Alt+b, Alt+Shift+B, Alt+8.
+        assert_eq!(encode_key("b", Some("b"), alt, false).unwrap(), b"\x1bb");
+        assert_eq!(
+            encode_key("b", Some("B"), alt_shift, false).unwrap(),
+            b"\x1bB"
+        );
+        assert_eq!(encode_key("8", Some("8"), alt, false).unwrap(), b"\x1b8");
+        // A real Ctrl+Alt chord has no character (Windows gives none): a control code.
+        assert_eq!(encode_key("q", None, altgr, false).unwrap(), [0x1b, 0x11]);
+        // Cmd is never sent.
+        let cmd_alt = Mods {
+            platform: true,
+            ..alt
+        };
+        assert_eq!(encode_key("8", Some("{"), cmd_alt, false), None);
     }
 
     #[test]
