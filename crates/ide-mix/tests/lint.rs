@@ -497,12 +497,14 @@ fn dialyzer_run_gated(
     t0: Instant,
 ) -> (Progress, Vec<String>, [Duration; 3]) {
     let mut lock = None;
-    while locked {
-        if let Some(l) = PltLock::try_take(locks).unwrap() {
-            lock = Some(l);
-            break;
+    if locked {
+        loop {
+            if let Some(l) = PltLock::try_take(locks).unwrap() {
+                lock = Some(l);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-        std::thread::sleep(Duration::from_millis(250));
     }
     let started = t0.elapsed();
     let req = dialyzer_request(e.linters.dialyzer.as_ref().unwrap())
