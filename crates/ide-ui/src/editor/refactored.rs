@@ -34,6 +34,8 @@ impl Editors {
         tab.display_path = display;
         tab.path = to;
         tab.deleted = false;
+        // A rename pending for the old name is done with (ADR 1282).
+        tab.disk_read.moved = None;
         self.lsp_open_tab(ix);
         cx.emit(EditorsEvent::ActiveChanged);
         cx.notify();

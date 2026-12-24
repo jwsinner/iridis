@@ -187,8 +187,8 @@ impl Watch {
     }
 }
 
-/// CPU time (user + system) of the processes `pids`, from `/proc` (Linux); `None` elsewhere
-/// or when nothing could be read.
+/// CPU time (user + system, with their reaped children's) of the processes `pids`, from
+/// `/proc` (Linux); `None` elsewhere or when nothing could be read.
 pub(crate) fn cpu_time(pids: &[u32]) -> Option<Duration> {
     if !cfg!(target_os = "linux") {
         return None;
@@ -201,21 +201,31 @@ pub(crate) fn cpu_time(pids: &[u32]) -> Option<Duration> {
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             continue;
         };
-        // After the command name (which may hold spaces), fields 3.. follow.
-        let Some(rest) = stat.rfind(')').map(|i| &stat[i + 1..]) else {
-            continue;
-        };
-        let f: Vec<&str> = rest.split_ascii_whitespace().collect();
-        // utime and stime are fields 14 and 15 overall: 12 and 13 after the name.
-        if let (Some(u), Some(s)) = (
-            f.get(11).and_then(|v| v.parse::<u64>().ok()),
-            f.get(12).and_then(|v| v.parse::<u64>().ok()),
-        ) {
-            ticks += u + s;
+        if let Some(t) = stat_ticks(&stat) {
+            ticks += t;
             any = true;
         }
     }
     any.then(|| Duration::from_secs_f64(ticks as f64 * TICK))
+}
+
+/// The CPU ticks in one `/proc/<pid>/stat` line: the process's own (`utime`, `stime`) and
+/// those of its children it has reaped (`cutime`, `cstime`), so a worker that ended between
+/// two samples stays in the sum through its parent (ADR 1281).
+fn stat_ticks(stat: &str) -> Option<u64> {
+    // After the command name (which may hold spaces), fields 3.. follow.
+    let rest = stat.rfind(')').map(|i| &stat[i + 1..])?;
+    let f: Vec<&str> = rest.split_ascii_whitespace().collect();
+    // utime and stime are fields 14 and 15 overall: 12 and 13 after the name.
+    let u = f.get(11)?.parse::<u64>().ok()?;
+    let s = f.get(12)?.parse::<u64>().ok()?;
+    // cutime and cstime (16 and 17) are signed; a kernel without them gives none.
+    let child = |i: usize| {
+        f.get(i)
+            .and_then(|v| v.parse::<i64>().ok())
+            .map_or(0, |t| t.max(0) as u64)
+    };
+    Some(u + s + child(13) + child(14))
 }
 
 #[cfg(test)]
@@ -282,6 +292,21 @@ mod tests {
             w.cpu_sample(at(s), Duration::from_millis(s * 100));
         }
         assert_eq!(w.verdict(at(31), false), None);
+    }
+
+    /// ADR 1281: a process's CPU time counts the children it has reaped (`cutime`,
+    /// `cstime`), so a worker that ended between two samples still counts.
+    #[test]
+    fn stat_ticks_count_reaped_children() {
+        // pid (comm with ") " in it) state ppid … utime stime cutime cstime …
+        let stat = "4242 (beam.smp) x) S 1 4242 4242 0 -1 4194560 100 0 0 0 \
+                    250 50 1200 300 20 0 30 0 123456 0 0";
+        assert_eq!(stat_ticks(stat), Some(250 + 50 + 1200 + 300));
+        // A negative child time (a signed field) counts as none.
+        let stat = "7 (sh) S 1 7 7 0 -1 0 0 0 0 0 5 6 -1 -1 20 0 1 0 1 0 0";
+        assert_eq!(stat_ticks(stat), Some(11));
+        assert_eq!(stat_ticks("7 (sh) S 1 7"), None);
+        assert_eq!(stat_ticks("garbage"), None);
     }
 
     #[test]

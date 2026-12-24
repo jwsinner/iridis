@@ -221,8 +221,12 @@ impl Workspace {
         let Some(root) = self.root.clone() else {
             return;
         };
+        let Some(token) = self.leave_begin("refresh project", window, cx) else {
+            return;
+        };
         self.with_live_work(window, cx, move |this, work, window, cx| {
             let Some(question) = work.question(Leaving::Refresh) else {
+                this.leave.end(token);
                 this.refresh_now(root, window, cx);
                 return;
             };
@@ -230,6 +234,7 @@ impl Workspace {
             let then: Then =
                 Rc::new(move |this, window, cx| this.refresh_now(root.clone(), window, cx));
             this.ask_before_leaving(
+                token,
                 &REFRESH_ASK,
                 question,
                 work.detail(),
@@ -262,13 +267,18 @@ impl Workspace {
             open(self, window, cx);
             return;
         }
+        let Some(token) = self.leave_begin("open folder", window, cx) else {
+            return;
+        };
         self.with_live_work(window, cx, move |this, work, window, cx| {
             let Some(question) = work.question(Leaving::OpenFolder) else {
+                this.leave.end(token);
                 open(this, window, cx);
                 return;
             };
             log::info!("open folder: asking first ({question})");
             this.ask_before_leaving(
+                token,
                 &OPEN_FOLDER_ASK,
                 question,
                 work.detail(),
@@ -285,6 +295,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     fn ask_before_leaving(
         &mut self,
+        token: u64,
         ask: &'static Ask,
         question: String,
         detail: Option<String>,
@@ -295,12 +306,21 @@ impl Workspace {
     ) {
         crate::journey::shown(ask.question_key, &question);
         crate::journey::shown(ask.answer_key, "");
+        self.leave
+            .stage(token, super::leave_flow::LeaveStage::Asking);
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog: Dialog, _, cx| {
             let p = *crate::design::colors(cx);
             let (this, then, cancelled) = (this.clone(), then.clone(), cancelled.clone());
             let this_cancel = this.clone();
+            let this_closed = this.clone();
             dialog
+                // Esc, Enter or a click outside: as Cancel (ADR 1283).
+                .on_close(move |_, _, cx| {
+                    this_closed
+                        .update(cx, |this, _| this.leave_stay(token))
+                        .ok();
+                })
                 .title(ask.title)
                 .w(crate::design::size::DIALOG_SM)
                 .child(
@@ -322,6 +342,9 @@ impl Workspace {
                                 .on_click(move |_, window, cx| {
                                     log::info!("{}: cancelled", ask.title);
                                     crate::journey::shown(ask.answer_key, "Cancel");
+                                    this_cancel
+                                        .update(cx, |this, _| this.leave_stay(token))
+                                        .ok();
                                     window.close_dialog(cx);
                                     if let Some(n) = cancelled.clone() {
                                         this_cancel
@@ -338,6 +361,7 @@ impl Workspace {
                                 .danger()
                                 .on_click(move |_, window, cx| {
                                     crate::journey::shown(ask.answer_key, ask.confirm);
+                                    this.update(cx, |this, _| this.leave.end(token)).ok();
                                     window.close_dialog(cx);
                                     let then = then.clone();
                                     this.update(cx, |_, cx| {

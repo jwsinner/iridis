@@ -42,6 +42,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | X: the other ways of leaving a folder, and two findings of the review of W and V | No catalogued class (data loss on leaving a folder) | Merged (ADRs 1250–1252); verdicts below; Mac and Windows checks in the demo READMEs |
 | Y: review of batches W and V (the Expert engine lock, engine failed, settings writes, focus on an undrawn view, `/proc` reads) | No catalogued class: five review findings and the lead's `new-project` failure | Merged (ADRs 1260–1264); verdicts below; Mac and Windows checks in the demo READMEs |
 | Z: review of batch U (Replace mode and clusters, own/skipped edit order, IME commit placement, input during sliced runs, Replace composition) | VIM-11, VIM-04, VIM-02 reopened by the review (5 findings), and one more its tests found | Merged (ADRs 1270–1274); verdicts below; Mac and Windows checks in the demo READMEs |
+| AA: review of batches X and Y (a quit from outside Iridis on macOS, a rename renamed again during a read, a retaken engine lock after a second failure, the CPU signal with short-lived workers, stacked leave questions, wrapped shells) | No catalogued class: six review findings | Merged (ADRs 1280–1284); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -292,6 +293,19 @@ the test needs this branch's hooks: the `open-folder` driver command) and passes
 | Open Recent | Immune: Iridis has no recent-folders command | the command list (`actions.rs`) and the macOS menu (`macos.rs`) have no recent-folders command; the only "recent" is Git Log's alias |
 | A background job, `exec cmd` or a shell without job control reads as idle (review finding 1) | Exposed, fixed (ADR 1251) | `ide-proc/tests/unix.rs::pty_counts_background_exec_and_no_job_control_commands` (main: "not counted as running a command: [\"background job\", \"exec\", \"no job control\"]") |
 | A rename reported while a tab's read is in flight is dropped; the tab says deleted and a save recreates the old name (review finding 2) | Exposed, fixed (ADR 1252) | journey `rename-during-read` (main: "the tab follows the rename: not reached within 60 s", the tab on `account.ex`, deleted on disk) |
+
+### Batch AA verdicts (review of batches X and Y)
+Each finding was verified first. "Main" is main's code (7104cd3) with only this branch's
+test additions (the journeys' new steps, the tests' shortened engine times).
+
+| Finding | Verdict after batch AA | Test (how it failed on main) |
+|---|---|---|
+| AA-1 (macOS: Quit from the Dock, logout, restart and a quit Apple event skip the question) | Exposed by reading (gpui-fast-macos 0.1.23's delegate has no `applicationShouldTerminate:`), fixed (ADR 1280): the method is added at startup and answers `NSTerminateLater` for a quit Apple event only; Mac check. Windows (`WM_QUERYENDSESSION` answered TRUE by GPUI) and Linux (no session-manager protocol, no `SIGTERM` handler) have the same gap: recorded, not changed | `cargo xtask check-macos` (type-checks and clippies it); founder steps "Review of batches X and Y (hardening AA)" in `docs/demo/README-macos.md` |
+| AA-2 (a rename followed after a held read lands on a name that no longer exists; a save makes a stray file) | Exposed, fixed (ADR 1282) | journey `rename-during-read`, second part (main: "the tab follows both renames: not reached within 60 s", the tab on `account_b.ex`, "deleted on disk false") |
+| AA-3 (a retaken engine lock is kept when the restarted engine fails too) | Exposed, fixed (ADR 1281) | `ide-lsp` `tests::a_second_failed_engine_start_lets_the_retaken_lock_go` (main: "timed out waiting for ready") |
+| AA-4 (the CPU signal reads a busy multi-process build as idle when a worker ends between samples) | Exposed, fixed (ADR 1281): reaped children's times counted, a falling total is busy | `engine::tests::a_falling_cpu_total_is_busy` (main: failed at "a worker ended between samples"); `watchdog::tests::stat_ticks_count_reaped_children` (main's sum: `Some(300)` for `Some(1800)`) |
+| AA-5 (a second Quit, ×, or Open Folder while a leave question is open stacks another question and writes the session again) | Exposed, fixed (ADR 1283) | journey `leave-asks-first` part 3 (main: "2 more question(s) while the quit question was open"); `workspace_leave::tests::one_way_of_leaving_at_a_time` |
+| AA-6 (false "busy": prompt helpers, wrapped shells, `/bin/sh` → `dash`) | Partly exposed. A Nix `.<shell>-wrapped` root: fixed (ADR 1284). `/bin/sh` → `dash`: not on Linux (`comm` is `sh`, checked); on macOS `/bin/sh` `exec`s bash, not done. Prompt helpers (`gitstatusd` under zsh subshells, zsh-async workers): kept busy, as telling them from a real background job would guess | `ide-proc/tests/unix.rs::pty_a_wrapped_shell_at_its_prompt_is_idle` (main: "the wrapped shell at its prompt counted as running a command") |
 
 ### Batch M verdicts
 | Class | Verdict after batch M | Test |

@@ -1774,6 +1774,36 @@ and a screenshot.
    where you clicked, and that line gets no `!`. Scrolling with the trackpad during a run
    does not stop it.
 
+## Review of batches X and Y (hardening AA)
+
+Batch AA fixed a review of batches X and Y (ADRs 1280–1284). Linux runs the in-app parts
+in tests and the `leave-asks-first` and `rename-during-read` journeys; the quit from
+outside Iridis exists only on a Mac and is built for it unseen (`check-macos` type-checks
+it). Report any step that fails, with a screenshot and Iridis's log (Help → Open Log
+Folder).
+
+1. **Quit from the Dock asks first.** Type in a file without saving and run `sleep 600` in
+   a terminal. Right-click Iridis in the Dock → Quit. The same "Quit Iridis?" dialog as ⌘Q
+   names "You have 1 unsaved file." and "Quitting ends 1 terminal." Cancel: Iridis stays,
+   the text and `sleep` are kept, and Iridis still answers clicks and keys (menus work).
+   Dock → Quit again, Save All: the file is saved and Iridis quits.
+2. **An idle Iridis quits at once.** Nothing unsaved, no terminal running anything: Dock →
+   Quit quits with no question, as before. The same with `osascript -e 'quit app "Iridis"'`
+   from Terminal.
+3. **Log out with work running.** With `sleep 600` in a terminal, Apple menu → Log Out,
+   confirm. Iridis shows its question in front. Cancel: the logout stops and macOS says
+   Iridis cancelled it. Log out again and choose Quit: Iridis quits and the logout goes on.
+   Then leave the question unanswered: after macOS's own wait the logout is cancelled and
+   the Mac keeps working (it does not hang); the question is still there and answers.
+4. **Log out with an idle Iridis.** Nothing running, nothing unsaved: the logout is not held
+   up by Iridis.
+5. **One question at a time.** With `sleep 600` running, press ⌘Q, then click the red close
+   button and press ⌘O: only the one "Quit Iridis?" dialog shows. Cancel, then ⌘Q again
+   asks once more (the first question did not block later ones).
+6. **Two renames while a file reloads** (Linux runs it; a Mac check of the watcher): with
+   a clean file open, in Terminal `mv a.ex b.ex; sleep 2; mv b.ex c.ex` in its folder. The
+   tab ends on `c.ex`; ⌘S saves `c.ex` and creates no `b.ex`.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

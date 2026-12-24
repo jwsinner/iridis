@@ -82,6 +82,9 @@ ide-diag = { path = "../ide-diag" }
 libc = "0.2.191"
 # Only to forward `macos-runtime-shaders`; already in the tree through gpui-kit.
 gpui_platform = { version = "=0.3.0", default-features = false }
+# A quit from the Dock or a logout asks first (ADR 1280): `applicationShouldTerminate:`
+# added to GPUI's app delegate; already in the tree through gpui-kit.
+objc2 = "0.6.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # glibc's malloc_trim after a folder's open, and mallinfo2 for the journey probe's live-heap

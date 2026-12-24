@@ -586,6 +586,52 @@ fn pty_counts_background_exec_and_no_job_control_commands() {
     );
 }
 
+/// A shell started through a Nix-style wrapper (`makeWrapper`: the `sh` on the path is a
+/// script that `exec`s `.sh-wrapped`) is not running a command at its prompt (ADR 1284);
+/// a command `exec`ed in its place still is. Before, the wrapped name read as an `exec`ed
+/// program, and every quit asked about an idle terminal.
+#[test]
+fn pty_a_wrapped_shell_at_its_prompt_is_idle() {
+    let dir = std::env::temp_dir().join(format!("ide-proc-wrapped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", dir.join(".sh-wrapped")).unwrap();
+    let wrapper = dir.join("sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexec {} \"$@\"\n",
+            dir.join(".sh-wrapped").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &wrapper,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let sup = Supervisor::new();
+    let spec = CommandSpec::new(wrapper.to_str().unwrap())
+        .arg("-i")
+        .env("PS1", "$ ");
+    let mut pty = sup.spawn_pty(&spec, PtySize::default()).unwrap();
+    let mut out = Collector::new(pty.take_reader().unwrap());
+    let mut w = pty.writer().unwrap();
+    w.write_all(b"echo shell-up\n").unwrap();
+    out.wait_for("shell-up", LONG);
+    let idle = eventually(LONG, || !pty.runs_a_command().unwrap());
+    w.write_all(b"exec sleep 100\n").unwrap();
+    let exec = eventually(Duration::from_secs(3), || pty.runs_a_command().unwrap());
+    pty.stop(StopOptions::with_grace(Duration::from_secs(2)))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        idle,
+        "the wrapped shell at its prompt counted as running a command"
+    );
+    assert!(exec, "exec sleep in the wrapped shell was not counted");
+}
+
 /// Child half of `pty_ctrl_c_works_when_ide_ignores_sigint`: runs with SIGINT ignored, as
 /// an IDE started by `nohup` or `cmd &` from a script does, and checks that Ctrl+C still
 /// ends `sleep` in a PTY shell and a bare PTY `sleep`. Does nothing unless started by that
