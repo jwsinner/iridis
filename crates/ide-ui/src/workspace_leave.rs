@@ -198,21 +198,28 @@ impl Workspace {
     }
 
     /// The system ends Iridis (ADR 1300): the fast part of quitting, nothing asked. The
-    /// session and the window's place are written, a save in flight finishes, every dirty
-    /// file's text goes to its recovery snapshot and is kept for the next start. Returns
-    /// how many files' text is kept and whether the snapshots were written in time.
+    /// session and the window's place are written, and every dirty file's text goes to its
+    /// recovery snapshot and is kept for the next start, by `deadline` (shared by every
+    /// window, ADR 1333). A save in flight is settled afterwards
+    /// ([`settle_saves_for_system_end`](Self::settle_saves_for_system_end)), so a hung one
+    /// cannot keep the text from being kept.
     pub(crate) fn keep_for_system_end(
         &mut self,
-        snapshots: std::time::Duration,
+        deadline: std::time::Instant,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (usize, bool) {
+    ) -> crate::editor::KeptForSystemEnd {
         self.write_session(true, cx);
         crate::window_fit::save(window.window_bounds());
-        self.editors.update(cx, |e, cx| {
-            e.settle_saves_blocking(cx);
-            e.keep_for_system_end(snapshots)
-        })
+        self.editors
+            .update(cx, |e, _| e.keep_for_system_end(deadline))
+    }
+
+    /// The system ends Iridis, last step: a save in flight finishes (its file is not left
+    /// half-written). Its text was kept before; the next start drops a snapshot whose text
+    /// is the file's (ADR 0152).
+    pub(crate) fn settle_saves_for_system_end(&mut self, cx: &mut Context<Self>) {
+        self.editors.update(cx, |e, cx| e.settle_saves_blocking(cx));
     }
 
     /// Starts a way of leaving (`what` names it in the log); `None` when another is under

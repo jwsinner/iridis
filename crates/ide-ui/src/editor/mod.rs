@@ -496,6 +496,17 @@ struct DiskCheck {
     nth: u64,
 }
 
+/// What [`Editors::keep_for_system_end`] kept.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct KeptForSystemEnd {
+    /// Files whose unsaved text is on disk for the next start (kept tabs' included).
+    pub kept: usize,
+    /// Dirty files whose snapshot was not written by the deadline, or failed.
+    pub unwritten: usize,
+    /// The snapshot writer finished and was joined (its deletes done).
+    pub joined: bool,
+}
+
 impl EventEmitter<EditorsEvent> for Editors {}
 
 impl Editors {
@@ -2873,11 +2884,13 @@ impl Editors {
     /// The system ends Iridis (ADR 1300): nobody can be asked, so nothing is dropped. Every
     /// dirty document's text is written to its recovery snapshot now (not at the next tick)
     /// and kept, for the next start to offer; clean documents close, and their snapshots
-    /// go; tabs kept after a Move to Trash keep their text in `held/` (ADR 1180). Returns
-    /// how many files' unsaved text is kept, and whether every snapshot was written within
-    /// `timeout` (if not, the writer is left to go on until the process exits: the older
-    /// snapshot of a file stays whole, the writes go through a temporary name).
-    pub fn keep_for_system_end(&mut self, timeout: Duration) -> (usize, bool) {
+    /// go; tabs kept after a Move to Trash keep their text in `held/` (ADR 1180). The writes
+    /// wait until `deadline`, which every window shares (ADR 1333); if they are not all
+    /// done by then the writer is left to go on until the process exits (the older
+    /// snapshot of a file stays whole: the writes go through a temporary name). The
+    /// instance folder is not released here: other windows' stores write to it too (ADR
+    /// 1332); `system_end` releases it once, after every window.
+    pub fn keep_for_system_end(&mut self, deadline: Instant) -> KeptForSystemEnd {
         let mut store = std::mem::take(&mut self.store);
         let recovery = store.recovery_dir().is_some();
         let mut dirty: Vec<DocId> = Vec::new();
@@ -2891,30 +2904,34 @@ impl Editors {
                 store.close(t.doc);
             }
         }
-        let mut kept = 0;
+        let mut out = KeptForSystemEnd::default();
         for doc in self.parked.docs() {
             if parked::close_keeping(&mut store, doc) {
-                kept += 1;
+                out.kept += 1;
             }
         }
-        if recovery {
-            kept += dirty.len();
-        } else if !dirty.is_empty() {
-            log::warn!(
-                "system end: {} unsaved file(s) lost: recovery snapshots are off",
-                dirty.len()
-            );
+        if !recovery {
+            if !dirty.is_empty() {
+                log::warn!(
+                    "system end: {} unsaved file(s) lost: recovery snapshots are off",
+                    dirty.len()
+                );
+            }
+            out.joined = true;
+            return out;
         }
-        let written = store.snapshot_all(timeout);
-        if written {
+        let w = store.snapshot_all_by(deadline);
+        out.kept += w.written;
+        out.unwritten = w.dirty - w.written;
+        if w.all() {
             // Joins the writer: the deletes and kept texts queued behind are done too.
             drop(store);
-            crate::recovery::release_instance_dir();
+            out.joined = true;
         } else {
             // Joining could wait past the budget (a hung disk): the process exits soon.
             std::mem::forget(store);
         }
-        (kept, written)
+        out
     }
 
     /// Perf driver: whether `path`'s tab has its whole-file parse (or is not Elixir).
