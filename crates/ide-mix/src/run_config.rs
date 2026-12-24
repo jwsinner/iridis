@@ -542,6 +542,17 @@ pub fn command_spec(
         }
     };
     spec = spec.cwd(&cwd);
+    Ok(with_config_env(spec, cfg, secrets))
+}
+
+/// `cfg`'s variables set on `spec`, each value exactly as typed: `=`, `;`, quotes, spaces
+/// and an empty value are kept, and `$NAME` is not expanded (the program gets the text;
+/// JB-22, ADR 1127). Secrets take this session's value.
+fn with_config_env(
+    mut spec: CommandSpec,
+    cfg: &RunConfig,
+    secrets: &SessionSecrets,
+) -> CommandSpec {
     for e in &cfg.env {
         let v = match &e.value {
             EnvValue::Plain(v) => v.as_str(),
@@ -549,7 +560,7 @@ pub fn command_spec(
         };
         spec = spec.env(&e.name, v);
     }
-    Ok(spec)
+    spec
 }
 
 /// `program`: a path (relative to `cwd` when it has a separator), or a name on the
@@ -840,6 +851,69 @@ mod tests {
         };
         assert_eq!(job_for(&iex).unwrap().0.task(), "run");
         assert_eq!(mix_env_of(&cfg()), Some("dev"));
+    }
+
+    /// JB-22: values with `=`, `;`, newlines, quotes, JSON, `$NAME`, spaces at either end,
+    /// non-ASCII and the empty value survive a save and a load byte for byte, and reach
+    /// the program exactly (`env` prints what it got).
+    #[cfg(unix)]
+    #[test]
+    fn environment_values_survive_save_load_and_spawn() {
+        let values = [
+            ("A_EQ", "a=b=c"),
+            ("A_SEMI", "x;y;z"),
+            ("A_NL", "line1\nline2"),
+            ("A_JSON", r#"{"k": "v=1", "q": "\"quoted\""}"#),
+            ("A_DOLLAR", "$HOME and ${PATH} and %APPDATA%"),
+            ("A_SPACES", "  padded  "),
+            ("A_QUOTES", r#"'single' "double" `back`"#),
+            ("A_UNICODE", "é ✓ 日本"),
+            ("A_EMPTY", ""),
+        ];
+        let dir = std::env::temp_dir().join(format!("iridis-runenv-{}", std::process::id()));
+        let root = dir.join("proj");
+        let file = file_for(&dir, &root);
+        let c = RunConfig {
+            name: "Env".into(),
+            command: Command::Custom {
+                program: "/usr/bin/env".into(),
+                args: vec![],
+            },
+            cwd: None,
+            env: values
+                .iter()
+                .map(|(n, v)| EnvVar {
+                    name: (*n).into(),
+                    value: EnvValue::Plain((*v).into()),
+                })
+                .collect(),
+        };
+        let mut cs = RunConfigs::default();
+        cs.upsert(None, c);
+        cs.save(&file, &root).unwrap();
+        let back = RunConfigs::load(&file, &root).unwrap();
+        assert_eq!(back, cs);
+        let spec = with_config_env(
+            CommandSpec::new("/usr/bin/env")
+                .arg("-0")
+                .stdout(ide_proc::StdioMode::Piped),
+            &back.configs[0],
+            &SessionSecrets::default(),
+        );
+        let sup = ide_proc::Supervisor::new();
+        let mut p = sup.spawn(&spec).unwrap();
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut p.take_stdout().unwrap(), &mut out).unwrap();
+        p.wait_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let got: Vec<String> = out
+            .split(|b| *b == 0)
+            .map(|e| String::from_utf8_lossy(e).into_owned())
+            .collect();
+        for (n, v) in values {
+            let want = format!("{n}={v}");
+            assert!(got.contains(&want), "{want:?} not in what env got");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
