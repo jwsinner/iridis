@@ -383,6 +383,13 @@ impl App {
         self.wait_exit(timeout)
     }
 
+    /// Clicks element `id` whose answer quits the app: the reply may never come.
+    pub fn click_to_exit(&mut self, id: &str) {
+        super::track_descendants(self.pid, &mut self.seen);
+        self.step(&format!("click {id} (the app exits)"));
+        let _ = self.cmd_within(&format!("click id:{id}"), Duration::from_secs(10));
+    }
+
     /// Waits for the process to exit.
     pub fn wait_exit(&mut self, timeout: Duration) -> Res<ExitStatus> {
         let deadline = Instant::now() + timeout;

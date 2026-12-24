@@ -78,6 +78,8 @@ mod journey_flow;
 /// Apply Suggested Fix and Keys for This View (N-01).
 #[path = "learn_ui/workspace_glue.rs"]
 mod learn_flow;
+#[path = "workspace_leave.rs"]
+mod leave_flow;
 /// Evaluate and trace in the running app (C-20).
 #[path = "workspace_lint.rs"]
 mod lint_flow;
@@ -455,7 +457,9 @@ impl Workspace {
                     OutlineEvent::Jump(path, line) => {
                         this.open_file(path.clone(), Some(*line), window, cx)
                     }
-                    OutlineEvent::OpenFolder(path) => this.open_folder(path.clone(), window, cx),
+                    OutlineEvent::OpenFolder(path) => {
+                        this.open_folder_asking(path.clone(), None, None, window, cx)
+                    }
                     OutlineEvent::RetryProbe => this.services.update(cx, |s, cx| s.reprobe_now(cx)),
                     OutlineEvent::ProbeDetails(message, detail) => {
                         this.show_probe_details(message.clone(), detail.clone(), window, cx)
@@ -771,7 +775,7 @@ impl Workspace {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
-                this.open_folder(crate::paths::canonical(&path), window, cx)
+                this.open_folder_asking(crate::paths::canonical(&path), None, None, window, cx)
             })
             .ok();
         })
@@ -1653,7 +1657,9 @@ impl Workspace {
         window.set_window_title(&title);
     }
 
-    /// Ask about unsaved files before closing. Returns whether the window may close now.
+    /// Ask about unsaved files, and about work that would end (ADR 1250), before closing.
+    /// Returns whether the window may close now; otherwise it closes, or Iridis quits
+    /// (`then_quit`), once the question is answered.
     pub(crate) fn confirm_close(
         &mut self,
         then_quit: bool,
@@ -1667,6 +1673,29 @@ impl Workspace {
         // Ctrl+S then quit: the save in flight finishes and is recorded first, so its file
         // is not left half-done and is not counted as unsaved (VSC-01).
         self.editors.update(cx, |e, cx| e.settle_saves_blocking(cx));
+        let (work, sessions) = self.live_work(cx);
+        if sessions.is_empty() {
+            return self.close_question(then_quit, work, window, cx);
+        }
+        // Terminals are open: which of them run a command is looked at off the UI thread,
+        // then the window closes or the question is asked.
+        self.count_terminals_then(work, sessions, window, cx, move |this, work, window, cx| {
+            if this.close_question(then_quit, work, window, cx) {
+                this.close_now(then_quit, window, cx);
+            }
+        });
+        false
+    }
+
+    /// Asks one question about unsaved files and the work that would end, if there is
+    /// anything to ask; `true` when there is not (close now).
+    fn close_question(
+        &mut self,
+        then_quit: bool,
+        work: refresh_flow::LiveWork,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let dirty = self.editors.update(cx, |e, _| e.dirty_count());
         // Tabs closed by a Move to Trash with unsaved text: never saved (that would bring
         // the file back), never dropped either: shutdown keeps their text for the next start
@@ -1674,7 +1703,13 @@ impl Workspace {
         let parked = self.editors.update(cx, |e, _| e.parked_dirty());
         // With recovery off their text cannot be kept: they are asked about like the rest.
         let can_keep = self.editors.read(cx).can_keep();
-        if dirty == 0 && (parked.is_empty() || can_keep) {
+        let leaving = if then_quit {
+            refresh_flow::Leaving::Quit
+        } else {
+            refresh_flow::Leaving::Close
+        };
+        let running = work.question(leaving);
+        if dirty == 0 && (parked.is_empty() || can_keep) && running.is_none() {
             // Nothing unsaved in the tabs: drop the (clean) documents' snapshots, if any;
             // kept tabs' unsaved text is held, so there is nothing to ask.
             if !parked.is_empty() {
@@ -1683,37 +1718,19 @@ impl Workspace {
                     parked.len()
                 );
             }
-            self.editors.update(cx, |e, _| e.shutdown());
-            crate::settings::flush(SETTINGS_FLUSH);
+            self.shut_down(cx);
             return true;
         }
-        let total = dirty + parked.len();
-        let msg = if total == 1 {
-            "You have 1 unsaved file.".to_owned()
-        } else {
-            format!("You have {total} unsaved files.")
-        };
-        let trash = ide_fs::delete::Trash::display_name();
-        let detail = match parked.as_slice() {
-            [] => "Save them before closing?".to_owned(),
-            [one] if !can_keep => format!(
-                "Save them before closing? {one} was moved to the {trash}: its unsaved text is \
-                 lost when Iridis closes, because recovery snapshots are off."
-            ),
-            more if !can_keep => format!(
-                "Save them before closing? {} files were moved to the {trash}: their unsaved \
-                 text is lost when Iridis closes, because recovery snapshots are off.",
-                more.len()
-            ),
-            [one] => format!(
-                "Save them before closing? {one} was moved to the {trash}: its unsaved text is \
-                 kept and offered when Iridis next starts."
-            ),
-            more => format!(
-                "Save them before closing? {} files were moved to the {trash}: their unsaved \
-                 text is kept and offered when Iridis next starts.",
-                more.len()
-            ),
+        let unsaved = (dirty > 0 || (!parked.is_empty() && !can_keep))
+            .then(|| leave_flow::unsaved_text(dirty, &parked, can_keep));
+        if let Some(running) = running {
+            // One question for both (never two in a row).
+            self.ask_close(then_quit, running, work.detail(), unsaved, window, cx);
+            return false;
+        }
+        let Some((msg, detail)) = unsaved else {
+            self.shut_down(cx);
+            return true;
         };
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -1724,43 +1741,52 @@ impl Workspace {
         );
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else { return };
-            this.update_in(cx, |this, window, cx| {
-                let close = match choice {
-                    0 => {
-                        let failed = this.editors.update(cx, |e, cx| e.save_all_blocking(cx));
-                        if failed.is_empty() {
-                            true
-                        } else {
-                            let detail = failed.join("\n");
-                            drop(window.prompt(
-                                PromptLevel::Critical,
-                                "Some files were not saved.",
-                                Some(&detail),
-                                &["OK"],
-                                cx,
-                            ));
-                            false
-                        }
-                    }
-                    1 => true,
-                    _ => false,
-                };
-                if close {
-                    // Saved, or the user chose to drop the tabs' edits: no recovery for
-                    // them next start (kept tabs' text is held, ADR 1180).
-                    this.editors.update(cx, |e, _| e.shutdown());
-                    crate::settings::flush(SETTINGS_FLUSH);
-                    if then_quit {
-                        cx.quit();
-                    } else {
-                        window.remove_window();
-                    }
+            this.update_in(cx, |this, window, cx| match choice {
+                0 => this.save_all_and_close(then_quit, window, cx),
+                1 => {
+                    this.shut_down(cx);
+                    this.close_now(then_quit, window, cx);
                 }
+                _ => {}
             })
             .ok();
         })
         .detach();
         false
+    }
+
+    /// Save All, then close; a file that fails to save keeps the window open.
+    fn save_all_and_close(&mut self, then_quit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let failed = self.editors.update(cx, |e, cx| e.save_all_blocking(cx));
+        if failed.is_empty() {
+            self.shut_down(cx);
+            self.close_now(then_quit, window, cx);
+        } else {
+            let detail = failed.join("\n");
+            drop(window.prompt(
+                PromptLevel::Critical,
+                "Some files were not saved.",
+                Some(&detail),
+                &["OK"],
+                cx,
+            ));
+        }
+    }
+
+    /// Saved, or the user chose to drop the tabs' edits: no recovery for them next start
+    /// (kept tabs' text is held, ADR 1180); settings changes still queued are written.
+    fn shut_down(&mut self, cx: &mut Context<Self>) {
+        self.editors.update(cx, |e, _| e.shutdown());
+        crate::settings::flush(SETTINGS_FLUSH);
+    }
+
+    /// Quits, or closes the window (the last one: Iridis quits too).
+    fn close_now(&mut self, then_quit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if then_quit {
+            cx.quit();
+        } else {
+            window.remove_window();
+        }
     }
 
     fn open_picker(&mut self, mode: PickerMode, window: &mut Window, cx: &mut Context<Self>) {
