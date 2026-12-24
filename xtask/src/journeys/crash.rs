@@ -735,6 +735,15 @@ fn mid_commit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -
     r?;
     // The hook is quick now; the commit is made after the restart.
     std::fs::write(&hook, "#!/bin/sh\nexit 0\n").map_err(|e| e.to_string())?;
+    // JB-18: what a git killed with SIGKILL elsewhere (a crashed terminal, the OOM killer)
+    // leaves: an old `.git/index.lock`. The commit says the repository is locked and keeps
+    // the message; Git: Remove Stale Index Lock removes it (no git runs); then it commits.
+    let lock = project.join(".git/index.lock");
+    if !lock.exists() {
+        let f = std::fs::File::create(&lock).map_err(|e| e.to_string())?;
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+            .map_err(|e| e.to_string())?;
+    }
     let mut b = App::start(&spec, 1)?;
     let r = (|| -> Res<()> {
         wait_ready(&mut b, &project)?;
@@ -752,9 +761,53 @@ fn mid_commit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -
             st["changes"]["message"] == "hb: commit after the crash"
         })?;
         b.key("secondary-enter")?;
-        let st = b.wait_state("the commit's outcome", MIN, |st| {
+        let st = b.wait_state("the locked commit's outcome", MIN, |st| {
             !st["changes"]["outcome"].is_null() && st["changes"]["busy"].is_null()
         })?;
+        let text = st["changes"]["outcome"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        notes.push(format!("with a stale lock: {text}"));
+        if st["changes"]["outcome"]["ok"] != Value::Bool(false) || !text.contains("locked") {
+            return Err(format!(
+                "the commit under a stale lock: {}",
+                st["changes"]["outcome"]
+            ));
+        }
+        if st["changes"]["message"] != "hb: commit after the crash" {
+            return Err(format!(
+                "the failed commit lost the message: {}",
+                st["changes"]["message"]
+            ));
+        }
+        b.palette("Git: Remove Stale Index Lock")?;
+        let st = b.wait_state("the lock is handled", MIN, |st| {
+            st["changes"]["busy"].is_null()
+        })?;
+        std::thread::sleep(Duration::from_millis(300));
+        if lock.exists() {
+            // Only where another git runs on the machine (outside a container): Iridis
+            // keeps the lock then, by design.
+            notes.push(format!(
+                "the lock was kept (another git runs here): {}",
+                st["changes"]["outcome"]
+            ));
+            std::fs::remove_file(&lock).map_err(|e| e.to_string())?;
+        } else {
+            notes.push("Git: Remove Stale Index Lock removed it".into());
+        }
+        b.palette("Git: Commit")?;
+        let st = b.wait_state("the commit's outcome", MIN, |st| {
+            st["changes"]["outcome"]["ok"] == Value::Bool(true) && st["changes"]["busy"].is_null()
+        })?;
+        // ZED-33: the committed message does not stay in the box.
+        let st = if st["changes"]["message"] == "" {
+            st
+        } else {
+            b.wait_state("the message box is empty after the commit", MIN, |st| {
+                st["changes"]["message"] == ""
+            })?
+        };
         notes.push(format!("after the restart: {}", st["changes"]["outcome"]));
         if st["changes"]["outcome"]["ok"] != Value::Bool(true) {
             return Err(format!(

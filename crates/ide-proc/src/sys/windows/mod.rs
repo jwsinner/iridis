@@ -498,6 +498,33 @@ fn image(h: &Handle) -> Option<(String, bool)> {
     Some((name, is_console_host(path)))
 }
 
+/// Executable names of every live process on the machine (a Toolhelp snapshot).
+pub(crate) fn process_names() -> io::Result<Vec<String>> {
+    // SAFETY: plain call.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snap = Handle(snap);
+    // SAFETY: zeroed is valid for PROCESSENTRY32W; dwSize set as required.
+    let mut pe: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    pe.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut out = Vec::new();
+    // SAFETY: valid snapshot handle and entry pointer.
+    let mut more = unsafe { Process32FirstW(snap.raw(), &mut pe) } != 0;
+    while more {
+        let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(260);
+        out.push(
+            OsString::from_wide(&pe.szExeFile[..len])
+                .to_string_lossy()
+                .into_owned(),
+        );
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap.raw(), &mut pe) } != 0;
+    }
+    Ok(out)
+}
+
 /// Fallback for members whose image could not be queried: the executable name from a
 /// Toolhelp process snapshot (no handle to the process needed). Without a full path the
 /// console host is recognized by file name alone.

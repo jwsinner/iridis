@@ -185,6 +185,9 @@ pub(super) fn on_actions(el: Stateful<Div>, cx: &mut Context<Workspace>) -> Stat
             .changes
             .update(cx, |c, cx| c.focus_message(window, cx));
     }))
+    .on_action(cx.listener(|this, _: &GitRemoveStaleLock, window, cx| {
+        this.git_remove_stale_lock(window, cx)
+    }))
     .on_action(cx.listener(|this, _: &ToggleBlame, window, cx| this.git_toggle_blame(window, cx)))
     .on_action(cx.listener(|this, _: &BlameLine, window, cx| this.git_blame_line(window, cx)))
     .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.git_branches(window, cx)))
@@ -874,11 +877,17 @@ impl Workspace {
                 let Some((path, diff, sel, rope)) = args.borrow_mut().take() else {
                     return;
                 };
+                let current = rope.to_string();
                 let merged = write::merge(&diff, &sel, true);
+                // The diff is in checkout form; the buffer keeps its own line endings.
+                let merged = if diff.new_text() == current.as_bytes() {
+                    merged
+                } else {
+                    write::same_endings_as(&merged, current.as_bytes()).unwrap_or(merged)
+                };
                 let Ok(merged) = String::from_utf8(merged) else {
                     return;
                 };
-                let current = rope.to_string();
                 let (range, text) = minimal_edit(&current, &merged);
                 weak.update(cx, |this, cx| {
                     let ok = this.editors.update(cx, |e, cx| {
@@ -977,6 +986,26 @@ impl Workspace {
         });
     }
 
+    /// Git: Remove Stale Index Lock (JB-18, ADR 1124): removes `index.lock` only when no git
+    /// runs on the machine and the lock is not new; otherwise says why it was kept.
+    fn git_remove_stale_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git_write(
+            "Removing the stale lock",
+            |_, repo, _| ide_git::remove_stale_index_lock(&repo.info().git_dir),
+            |this, r, _, cx| match r {
+                Ok(Some(p)) => {
+                    log::info!("git: removed the stale lock {}", p.display());
+                    this.git_notice("Git: removed the stale index.lock", cx);
+                    this.git.changes.update(cx, |c, cx| c.set_outcome(None, cx));
+                }
+                Ok(None) => this.git_notice("Git: the repository is not locked", cx),
+                Err(e) => this.git_failed(&e, cx),
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Amend ticked: fill in the last commit's message (read off the UI thread).
     pub(super) fn git_amend_toggled(
         &mut self,
@@ -1027,10 +1056,13 @@ impl Workspace {
             } else {
                 "Committing…"
             },
-            move |cli, _, cancel| {
-                let mut req = ide_git::CommitRequest::new(&message);
-                req.amend = amend;
-                ide_git::commit::commit(cli, &req, cancel)
+            {
+                let message = message.clone();
+                move |cli, _, cancel| {
+                    let mut req = ide_git::CommitRequest::new(&message);
+                    req.amend = amend;
+                    ide_git::commit::commit(cli, &req, cancel)
+                }
             },
             move |this, r, window, cx| match r {
                 Ok(c) => {
@@ -1048,7 +1080,7 @@ impl Workspace {
                         (!c.output.trim().is_empty()).then(|| c.output.trim().to_owned().into());
                     this.git_notice(text.clone(), cx);
                     this.git.changes.update(cx, |p, cx| {
-                        p.committed(window, cx);
+                        p.committed(&message, window, cx);
                         p.set_outcome(
                             Some(Outcome {
                                 ok: true,

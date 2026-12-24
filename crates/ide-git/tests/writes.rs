@@ -838,3 +838,161 @@ fn the_service_sees_commands_run_through_ide_git() {
     }
     drop(svc);
 }
+
+/// JB-18: a git killed with SIGKILL leaves `.git/index.lock`; every later write fails.
+/// Iridis says so (`ErrorKind::IndexLocked`, the lock's path), and removes the lock only
+/// when no git runs on the machine (checked by `ide_git::lock`'s unit tests with an
+/// injected process list; here only when the machine really has no git running).
+#[test]
+fn a_stale_index_lock_is_reported_and_removable() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("jb18-lock");
+    let p = sb.repo("r", &[("lib/a.ex", "a\n")]);
+    write_file(&p, "lib/a.ex", "b\n");
+    let lock = p.join(".git/index.lock");
+    let f = std::fs::File::create(&lock).unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    drop(f);
+    let repo = open(&p);
+    let cli = sb.cli(&repo, true);
+    let cancel = Cancel::new();
+    let e = write::stage_paths(&cli, &["lib/a.ex".into()], &cancel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::IndexLocked, "{e}");
+    assert!(e.message().contains("index.lock"), "{e}");
+    let e = commit(&cli, &CommitRequest::new("x"), &cancel).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::IndexLocked, "{e}");
+    let l = cli.index_lock().expect("the lock is seen");
+    assert_eq!(l.path, lock);
+    // Other tests run git in parallel: the removal may see one and keep the lock.
+    match ide_git::remove_stale_index_lock(repo.info().git_dir.as_path()) {
+        Ok(removed) => {
+            assert_eq!(removed, Some(lock.clone()));
+            write::stage_paths(&cli, &["lib/a.ex".into()], &cancel).unwrap();
+            commit(&cli, &CommitRequest::new("after the lock"), &cancel).unwrap();
+        }
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::IndexLocked);
+            eprintln!("a git process ran meanwhile: the lock was kept ({e})");
+            assert!(lock.exists());
+        }
+    }
+}
+
+/// JB-24: staging one hunk changes one line in the index, whatever git's end-of-line
+/// settings: `core.autocrlf` false, true or input, × `.gitattributes` none, `* text=auto`
+/// or `*.ex eol=crlf`, × a file with LF or CRLF endings. Plus the repositories that trip
+/// IDEs most: CRLF blobs committed before `autocrlf` or `text=auto` was turned on (git
+/// itself does not renormalise a file whose index blob has CRLF; neither may a hunk).
+#[test]
+fn one_hunk_stages_one_line_under_every_eol_setting() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("jb24-eol");
+    let cancel = Cancel::new();
+    let body = |eol: &str, edit: bool| -> String {
+        (1..=30)
+            .map(|i| {
+                let t = match (edit, i) {
+                    (true, 3) => "line three".to_owned(),
+                    (true, 25) => "line twenty-five".to_owned(),
+                    _ => format!("line {i}"),
+                };
+                format!("{t}{eol}")
+            })
+            .collect()
+    };
+    let mut cells = Vec::new();
+    for autocrlf in ["false", "true", "input"] {
+        for attrs in ["", "* text=auto\n", "*.ex eol=crlf\n"] {
+            for eol in ["\n", "\r\n"] {
+                cells.push((autocrlf, attrs, eol, false));
+            }
+        }
+    }
+    for late in ["true", "text=auto"] {
+        cells.push((late, "", "\r\n", true));
+    }
+    let mut failures = Vec::new();
+    for (n, (autocrlf, attrs, eol, late)) in cells.into_iter().enumerate() {
+        let p = sb.repo(&format!("r{n}"), &[]);
+        if late {
+            // CRLF blobs first, the setting after.
+            write_file(&p, "lib/a.ex", &body(eol, false));
+            sb.git(&p, &["add", "-A"]);
+            sb.git(&p, &["commit", "-q", "-m", "init"]);
+            if autocrlf == "text=auto" {
+                write_file(&p, ".gitattributes", "* text=auto\n");
+            } else {
+                sb.git(&p, &["config", "core.autocrlf", autocrlf]);
+            }
+        } else {
+            sb.git(&p, &["config", "core.autocrlf", autocrlf]);
+            if !attrs.is_empty() {
+                write_file(&p, ".gitattributes", attrs);
+            }
+            write_file(&p, "lib/a.ex", &body(eol, false));
+            sb.git(&p, &["add", "-A"]);
+            sb.git(&p, &["commit", "-q", "-m", "init"]);
+        }
+        write_file(&p, "lib/a.ex", &body(eol, true));
+        let repo = open(&p);
+        let cli = sb.cli(&repo, true);
+        let abs = p.join("lib/a.ex");
+        let diff = diff_file(
+            &repo,
+            &abs,
+            BaseSide::Index,
+            NewSide::Worktree,
+            Default::default(),
+        )
+        .unwrap();
+        let cell = format!(
+            "autocrlf={autocrlf} attrs={:?} eol={:?} late={late}",
+            attrs.trim(),
+            eol
+        );
+        if diff.hunks().len() != 2 {
+            failures.push(format!("{cell}: {} hunks in the diff", diff.hunks().len()));
+            continue;
+        }
+        write::stage_selection(
+            &cli,
+            &repo,
+            &abs,
+            &diff,
+            &LineSelection::hunks(&diff, &[0]),
+            &cancel,
+        )
+        .unwrap();
+        let stat = sb.git(&p, &["diff", "--cached", "--numstat", "--", "lib/a.ex"]);
+        if stat.trim() != "1\t1\tlib/a.ex" {
+            failures.push(format!("{cell}: staged {:?}", stat.trim()));
+            continue;
+        }
+        // Discarding the other hunk undoes one line, in the file's own endings.
+        let diff = diff_file(
+            &repo,
+            &abs,
+            BaseSide::Index,
+            NewSide::Worktree,
+            Default::default(),
+        )
+        .unwrap();
+        if let Err(e) = write::discard_selection(&repo, &abs, &diff, &LineSelection::all(&diff)) {
+            failures.push(format!("{cell}: discard: {e}"));
+            continue;
+        }
+        let want = body(eol, true).replace("line twenty-five", "line 25");
+        if std::fs::read_to_string(&abs).unwrap() != want {
+            failures.push(format!(
+                "{cell}: discard wrote {:?}",
+                std::fs::read_to_string(&abs).unwrap()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

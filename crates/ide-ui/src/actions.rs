@@ -168,6 +168,7 @@ actions!(
         UnstageAll,
         GitCommit,
         GitAmend,
+        GitRemoveStaleLock,
         ToggleBlame,
         BlameLine,
         SwitchBranch,
@@ -923,6 +924,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         aliases: "commit --amend fix last message",
         shortcut: "",
         action: || Box::new(GitAmend),
+    },
+    CommandSpec {
+        name: "Git: Remove Stale Index Lock",
+        aliases: "index.lock locked unable to create file exists killed git jb-18",
+        shortcut: "",
+        action: || Box::new(GitRemoveStaleLock),
     },
     CommandSpec {
         name: "Git: Toggle Blame",

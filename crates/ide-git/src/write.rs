@@ -298,7 +298,7 @@ pub fn stage_selection(
         Some((_, m)) => m,
         None => worktree_mode(abs),
     };
-    write_index_blob(cli, rel.as_bstr(), mode, &text, cancel)
+    write_index_blob(cli, repo, rel.as_bstr(), mode, &text, cancel)
 }
 
 /// Unstages the chosen lines of `diff`, the diff of `HEAD` against the index of `abs`.
@@ -333,7 +333,7 @@ pub fn unstage_selection(
     if bom {
         text.splice(0..0, BOM.iter().copied());
     }
-    write_index_blob(cli, rel.as_bstr(), mode, &text, cancel)
+    write_index_blob(cli, repo, rel.as_bstr(), mode, &text, cancel)
 }
 
 /// Discards the chosen lines of `diff`, the diff of the index against the file on disk:
@@ -353,14 +353,57 @@ pub fn discard_selection(
         Some(rest) => (true, rest),
         None => (false, &disk[..]),
     };
-    if body != diff.new_text() {
+    // The diff saw the file in checkout form (JB-24); write it back in the file's own.
+    let form = rel_of(repo, abs)
+        .ok()
+        .and_then(|rel| repo.checkout_form(rel.as_ref(), body));
+    if form.as_deref().unwrap_or(body) != diff.new_text() {
         return Err(stale("The file"));
     }
     let mut text = merge(diff, sel, true);
+    if form.is_some() {
+        text = same_endings_as(&text, body).ok_or_else(|| {
+            GitError::new(
+                "the file mixes line endings that git converts; discard the whole file, or \
+                 the lines in the editor",
+            )
+        })?;
+    }
     if bom {
         text.splice(0..0, BOM.iter().copied());
     }
     write_atomic(abs, &text)
+}
+
+/// `text` with the line endings `like` uses throughout (all LF or all CRLF); `None` when
+/// `like` mixes them. A diff under git's end-of-line conversion is in checkout form
+/// (JB-24); text written back into a file or buffer takes that file's own endings.
+pub fn same_endings_as(text: &[u8], like: &[u8]) -> Option<Vec<u8>> {
+    let lf = memchr::memchr_iter(b'\n', like).count();
+    let crlf = memchr::memmem::find_iter(like, b"\r\n").count();
+    let lf_only = |t: &[u8]| {
+        let mut out = Vec::with_capacity(t.len());
+        for (i, &b) in t.iter().enumerate() {
+            if !(b == b'\r' && t.get(i + 1) == Some(&b'\n')) {
+                out.push(b);
+            }
+        }
+        out
+    };
+    if crlf == 0 {
+        return Some(lf_only(text));
+    }
+    if crlf == lf {
+        let mut out = Vec::with_capacity(text.len() + text.len() / 32);
+        for b in lf_only(text) {
+            if b == b'\n' {
+                out.push(b'\r');
+            }
+            out.push(b);
+        }
+        return Some(out);
+    }
+    None
 }
 
 fn starts_with_bom(abs: &Path) -> bool {
@@ -398,10 +441,11 @@ fn write_atomic(abs: &Path, bytes: &[u8]) -> Result<(), GitError> {
         .map_err(|e| GitError::new(ide_write::describe(&e)))
 }
 
-/// Writes `text` as a blob (git's clean conversion for `rel`) and stages it at `rel` with
-/// `mode`.
+/// Writes `text` as a blob (git's clean conversion for `rel`, as `git add` would apply it)
+/// and stages it at `rel` with `mode`.
 fn write_index_blob(
     cli: &GitCli,
+    repo: &Repo,
     rel: &BStr,
     mode: u32,
     text: &[u8],
@@ -410,13 +454,20 @@ fn write_index_blob(
     let r = rel.to_str_lossy();
     let mut path_arg = String::from("--path=");
     path_arg.push_str(&r);
+    // `hash-object --path` converts without looking at the index, so it would normalise a
+    // file `git add` leaves alone, and one staged hunk would rewrite every line (JB-24).
+    let filters = if keeps_index_crlf(cli, repo, rel, cancel)? {
+        OsStr::new("--no-filters")
+    } else {
+        OsStr::new(&path_arg)
+    };
     let out = cli.run_ok(
         Access::Write,
         &[
             OsStr::new("hash-object"),
             OsStr::new("-w"),
             OsStr::new("--stdin"),
-            OsStr::new(&path_arg),
+            filters,
         ],
         Some(text),
         WRITE_TIMEOUT,
@@ -447,6 +498,79 @@ fn write_index_blob(
         cancel,
     )?;
     Ok(())
+}
+
+/// git's "safer autocrlf" (`convert.c`): under `text=auto`, or `core.autocrlf` true or
+/// input with no `text`/`eol` attribute, `git add` stores a file whose index blob already
+/// has a carriage return as it is. Then the staged text, already in that form (checkout
+/// does not convert such a blob either), is hashed without filters. Two short reads, and
+/// only for a file whose index blob has a CR.
+fn keeps_index_crlf(
+    cli: &GitCli,
+    repo: &Repo,
+    rel: &BStr,
+    cancel: &Cancel,
+) -> Result<bool, GitError> {
+    if !repo.index_blob_has_cr(rel) {
+        return Ok(false);
+    }
+    let r = rel.to_str_lossy();
+    let out = cli.run_ok(
+        Access::Read,
+        &literal(&[
+            "check-attr",
+            "-z",
+            "text",
+            "eol",
+            "filter",
+            "--",
+            r.as_ref(),
+        ]),
+        None,
+        WRITE_TIMEOUT,
+        cancel,
+    )?;
+    let attrs = parse_check_attr(&out.stdout);
+    let get = |name: &str| {
+        attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map_or("unspecified", |(_, v)| v.as_str())
+    };
+    if get("filter") != "unspecified" && get("filter") != "unset" {
+        return Ok(false);
+    }
+    Ok(match get("text") {
+        "auto" => true,
+        "unspecified" if get("eol") == "unspecified" => {
+            let out = cli.run(
+                Access::Read,
+                &literal(&["config", "--get", "core.autocrlf"]),
+                None,
+                WRITE_TIMEOUT,
+                cancel,
+            )?;
+            let v = out.stdout_text().trim().to_ascii_lowercase();
+            matches!(v.as_str(), "true" | "input" | "yes" | "on" | "1")
+        }
+        _ => false,
+    })
+}
+
+/// `git check-attr -z` output: `path NUL attribute NUL value NUL`, repeated.
+fn parse_check_attr(out: &[u8]) -> Vec<(String, String)> {
+    let parts: Vec<&[u8]> = out.split(|b| *b == 0).collect();
+    parts
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|c| {
+            (
+                String::from_utf8_lossy(c[1]).into_owned(),
+                String::from_utf8_lossy(c[2]).into_owned(),
+            )
+        })
+        .collect()
 }
 
 fn push_octal(s: &mut String, mut v: u32) {

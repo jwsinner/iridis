@@ -11,6 +11,7 @@ pub mod commit;
 pub mod diff;
 pub mod guard;
 mod lines;
+pub mod lock;
 pub mod markers;
 mod myers;
 pub mod refs;
@@ -27,6 +28,7 @@ pub use commit::{CommitRequest, Committed};
 pub use diff::{DiffOptions, FileDiff, NewSide, diff_file};
 /// Repository-relative paths are byte strings (git does not require UTF-8 names).
 pub use gix::bstr::{BStr, BString};
+pub use lock::{IndexLock, index_lock, remove_stale_index_lock};
 pub use markers::{BaseLines, ByteChange, Hunk, LineMarkers, Marker, MarkerKind};
 pub use refs::{Branch, CommitDetail, LogEntry, RemoteOp};
 pub use repo::{
