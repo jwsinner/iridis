@@ -2861,3 +2861,21 @@ Running log of ticket work, decisions and deviations, newest first.
   - journeys on Windows (builds there, but the reaping checks are skipped; crash and soak need Unix);
   - the per-feature macOS and Windows checks in the demo READMEs.
 - **Still waiting on founder decisions:** F-01 (signing), F-02 (name and licence) and the tester list.
+
+## 2026-12-24 — Lead: issue mining from other IDEs (ADR 1100)
+
+- **At the founder's suggestion,** three read-only research passes went through other IDEs' issue trackers for bug classes Iridis could share. Catalogues and status are in `docs/testing/issue-mining/`. Between them they hold 171 classes; about 5,100 issue titles were scanned and 460 read in full.
+  - VS Code, ElixirLS and Expert: 50 classes.
+  - Zed (issue text only) and VSCodeVim: 66.
+  - JetBrains YouTrack and intellij-elixir: 55.
+- **Found and confirmed** (the three passes found these independently; probes reproduced them on scratch copies):
+  - A failed save truncates the file in place, through the same fallback in five writers.
+  - Two overlapping saves can leave the older text on disk.
+  - Saving through a symlink replaces the link.
+  - A second instance claims the first one's recovery snapshots.
+  - Settings reset to defaults on a file Iridis can't parse.
+  - Reloading a file changed on disk wipes the cursor and undo.
+  - Expert 0.2.6 runs `mix deps.get` on the user's lockfile.
+  - Vim macros don't stop on a failed motion, and a long run can't be undone.
+  - Option and AltGr characters are broken in Vim normal mode and the terminal.
+- **Batches:** H (file safety), I (language server and Expert) and J (delete to trash with Undo, at the founder's request) are running. K (editor and Vim mode) and L (Mix, toolchain, processes and git) are queued. The checks for the founder's Mac and Windows are listed in the README.
