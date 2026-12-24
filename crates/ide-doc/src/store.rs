@@ -386,7 +386,9 @@ impl DocStore {
         }
     }
 
-    fn on_ack(slots: &mut [Slot], held: &mut Held, ack: recovery::Ack) {
+    /// Records `ack`. Returns whether it was a failed write of a document's snapshot as it
+    /// still is (not of a kept text, not of a snapshot gone stale meanwhile).
+    fn on_ack(slots: &mut [Slot], held: &mut Held, ack: recovery::Ack) -> bool {
         if ack.held {
             // A kept text (`close_keeping`): its document has left the store.
             if ack.ok {
@@ -394,29 +396,32 @@ impl DocStore {
             } else {
                 held.failed += 1;
             }
-            return;
+            return false;
         }
         let Some(s) = slots.get_mut(ack.doc.index as usize) else {
-            return;
+            return false;
         };
         if s.generation != ack.doc.generation {
-            return;
+            return false;
         }
-        if let Some(doc) = &mut s.doc {
-            let r = &mut doc.recovery;
-            r.in_flight = false;
-            // `queued` is cleared when the snapshot went stale while this write was in
-            // flight (the document moved, or a save recorded a new stamp: ADRs 1360, 1361):
-            // the write landed with the old path or stamp, and does not count.
-            if r.queued != Some(ack.version) {
-                return;
-            }
-            if ack.ok {
-                r.written = Some(ack.version);
-            } else {
-                // Retry at a later tick.
-                r.queued = None;
-            }
+        let Some(doc) = &mut s.doc else {
+            return false;
+        };
+        let r = &mut doc.recovery;
+        r.in_flight = false;
+        // `queued` is cleared when the snapshot went stale while this write was in flight
+        // (the document moved, or a save recorded a new stamp: ADRs 1360, 1361): the write
+        // landed with the old path or stamp, and does not count either way.
+        if r.queued != Some(ack.version) {
+            return false;
+        }
+        if ack.ok {
+            r.written = Some(ack.version);
+            false
+        } else {
+            // Retry at a later tick.
+            r.queued = None;
+            true
         }
     }
 
@@ -446,7 +451,9 @@ impl DocStore {
                 return false;
             }
             match w.ack_timeout(deadline - now) {
-                Some(ack) => Self::on_ack(&mut self.slots, &mut self.held, ack),
+                Some(ack) => {
+                    Self::on_ack(&mut self.slots, &mut self.held, ack);
+                }
                 None => return false,
             }
         }
@@ -473,10 +480,10 @@ impl DocStore {
         if let Some(w) = &self.recovery {
             loop {
                 while let Some(ack) = w.try_ack() {
-                    if !ack.ok && !ack.held {
-                        failed.push((ack.doc, ack.version));
+                    let (doc, version) = (ack.doc, ack.version);
+                    if Self::on_ack(&mut self.slots, &mut self.held, ack) {
+                        failed.push((doc, version));
                     }
-                    Self::on_ack(&mut self.slots, &mut self.held, ack);
                 }
                 let mut waiting = self.held.pending() > 0;
                 let mut full = false;
@@ -503,10 +510,10 @@ impl DocStore {
                 }
                 match w.ack_timeout(deadline - now) {
                     Some(ack) => {
-                        if !ack.ok && !ack.held {
-                            failed.push((ack.doc, ack.version));
+                        let (doc, version) = (ack.doc, ack.version);
+                        if Self::on_ack(&mut self.slots, &mut self.held, ack) {
+                            failed.push((doc, version));
                         }
-                        Self::on_ack(&mut self.slots, &mut self.held, ack);
                     }
                     None => break,
                 }
