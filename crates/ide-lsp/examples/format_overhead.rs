@@ -11,7 +11,8 @@
 //! the UI thread and then on it:
 //! 1. the buffer's rope copied into a `String` (the text sent to the formatter is the
 //!    session's copy; this one is what the plan compares against);
-//! 2. `apply_formatting`: the JSON answer decoded and spliced into the formatted text;
+//! 2. `apply_formatting`: the JSON answer decoded, checked (ADR 1083: the edits keep the
+//!    words and the bracket balance) and spliced into the formatted text;
 //! 3. `with_line_ending` (LF here: a check) and `Reformat::plan`: the one minimal edit;
 //! 4. `Reformat::map` for the cursor, and `Reformat::apply` standing in for the editor's
 //!    replace of the planned range (the editor's own reshaping is measured in the app, by
@@ -157,7 +158,7 @@ fn main() {
 
     let t = measure("large-file-10k, a third of the lines", &most, &formatted);
     report("  rope -> String", &t.copy);
-    report("  answer decode + splice", &t.decode);
+    report("  answer decode + check + splice", &t.decode);
     report("  plan (line diff, one edit)", &t.plan);
     report("  map cursor + apply", &t.apply);
     report("  format.time (IDE overhead)", &t.total);

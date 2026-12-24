@@ -82,6 +82,8 @@ struct FakeLauncher {
     body: Body,
     launches: Arc<AtomicU32>,
     log: Arc<Mutex<Vec<Value>>>,
+    /// The fake server's CPU time, for the watchdog.
+    cpu: Option<Arc<dyn Fn() -> Option<Duration> + Send + Sync>>,
 }
 
 impl Launch for FakeLauncher {
@@ -105,6 +107,10 @@ impl Launch for FakeLauncher {
             stdout: Box::new(cli_rx),
             stderr: None,
             process: None,
+            cpu: self.cpu.as_ref().map(|f| {
+                let f = f.clone();
+                Box::new(move || f()) as crate::launch::CpuProbe
+            }),
         })
     }
 }
@@ -118,6 +124,14 @@ struct Harness {
 }
 
 fn harness(opts: Options, body: impl Fn(Conn, u32) + Send + Sync + 'static) -> Harness {
+    harness_cpu(opts, None, body)
+}
+
+fn harness_cpu(
+    opts: Options,
+    cpu: Option<Arc<dyn Fn() -> Option<Duration> + Send + Sync>>,
+    body: impl Fn(Conn, u32) + Send + Sync + 'static,
+) -> Harness {
     let log = Arc::new(Mutex::new(Vec::new()));
     let launches = Arc::new(AtomicU32::new(0));
     let root = std::env::temp_dir().join("ide-lsp-fake");
@@ -126,6 +140,7 @@ fn harness(opts: Options, body: impl Fn(Conn, u32) + Send + Sync + 'static) -> H
             body: Arc::new(body),
             launches: launches.clone(),
             log: log.clone(),
+            cpu,
         }),
         root.clone(),
         opts,
@@ -152,6 +167,7 @@ fn opts() -> Options {
         request_timeout: Duration::from_secs(5),
         initialize_timeout: Duration::from_secs(5),
         waker: None,
+        watchdog: crate::WatchdogPolicy::default(),
     }
 }
 
@@ -735,4 +751,501 @@ fn _assert_send(s: Session, p: Pending<Vec<Location>>) {
     send(p);
     let _ = Path::new("");
     let _ = std::io::sink().flush();
+}
+
+/// EXP-05: one malformed item (a negative column, a `null` range, an unknown field type)
+/// drops that item only, with a log line; the rest of the message is delivered. On main a
+/// bad diagnostic dropped the whole publish (the file kept its previous, fixed
+/// diagnostics) and a bad completion item failed the whole list.
+#[test]
+fn one_malformed_item_drops_only_itself() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}, "completionProvider": {}, "definitionProvider": true, "codeActionProvider": true}));
+        let r = |l: i64, c0: i64, c1: i64| json!({"start": {"line": l, "character": c0}, "end": {"line": l, "character": c1}});
+        while let Some(m) = c.recv() {
+            let uri = m["params"]["textDocument"]["uri"].clone();
+            match m["method"].as_str() {
+                Some("textDocument/didOpen") => {
+                    // The old set, then a new one with one bad item.
+                    c.send(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": 1, "diagnostics": [
+                        {"range": r(1, 0, 1), "message": "old, fixed since", "severity": 1}]}}));
+                    c.send(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": 1, "diagnostics": [
+                        {"range": r(0, 0, 1), "message": "first", "severity": 2},
+                        {"range": r(0, -1, 1), "message": "bad column", "severity": 2},
+                        {"range": r(1, 0, 1), "message": "third", "severity": 1}]}}));
+                }
+                Some("textDocument/completion") => c.reply(&m, json!({"isIncomplete": false, "items": [
+                    {"label": "random/0", "kind": 3},
+                    {"label": "bad", "textEdit": {"range": r(0, -1, 0), "newText": "bad"}},
+                    {"label": "reduce/3", "kind": 3}]})),
+                Some("textDocument/definition") => c.reply(&m, json!([
+                    {"uri": uri, "range": r(1, 0, 1)},
+                    {"uri": uri, "range": null},
+                ])),
+                Some("textDocument/codeAction") => c.reply(&m, json!([
+                    {"title": "Good", "kind": "quickfix", "edit": {"changes": {uri.as_str().unwrap(): [{"range": r(0, 0, 0), "newText": "#"}]}}},
+                    {"title": 7},
+                ])),
+                _ => {}
+            }
+        }
+    });
+    let p = h.path("m.ex");
+    h.session.open(&p, 1, TEXT);
+    h.wait_ready();
+    h.wait_for(
+        "the old set",
+        |e| matches!(e, Event::Diagnostics(d) if d.diagnostics.len() == 1),
+    );
+    match h.wait_for("the new set", |e| {
+        matches!(e, Event::Diagnostics(_) | Event::Log { .. })
+            && !matches!(e, Event::Log { text, .. } if !text.contains("publishDiagnostics"))
+    }) {
+        Event::Log { text, .. } => {
+            assert!(text.contains("1 malformed item"), "{text}");
+            match h.wait_for("diagnostics", |e| matches!(e, Event::Diagnostics(_))) {
+                Event::Diagnostics(d) => {
+                    let msgs: Vec<_> = d.diagnostics.iter().map(|x| x.message.as_str()).collect();
+                    assert_eq!(msgs, ["first", "third"]);
+                }
+                _ => unreachable!(),
+            }
+        }
+        other => panic!("expected the dropped item's log line first, got {other:?}"),
+    }
+    let c = h
+        .session
+        .completion(&p, 1, TextPos::new(0, 0), CompletionTrigger::Invoked)
+        .wait(T)
+        .unwrap();
+    let labels: Vec<_> = c.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["random/0", "reduce/3"]);
+    let d = h
+        .session
+        .definition(&p, 1, TextPos::new(0, 0))
+        .wait(T)
+        .unwrap();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].range.start, TextPos::new(1, 0));
+    let range = TextRange {
+        start: TextPos::new(0, 0),
+        end: TextPos::new(0, 0),
+    };
+    let a = h.session.code_actions(&p, 1, range).wait(T).unwrap();
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].title, "Good");
+}
+
+/// EXP-09: after a crash, every open document is replayed with its current version and
+/// text, including changes made while the server was down.
+#[test]
+fn restart_replays_documents_at_their_current_version() {
+    let (tx, rx) = mpsc::channel::<()>();
+    let tx = Mutex::new(Some(tx));
+    let mut h = harness(opts(), move |mut c, n| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}}));
+        if n == 1 {
+            // Crash once both documents are open, and hold the restart until the test has
+            // edited one of them while no server runs.
+            let mut opened = 0;
+            while let Some(m) = c.recv() {
+                if m["method"] == "textDocument/didOpen" {
+                    opened += 1;
+                    if opened == 2 {
+                        break;
+                    }
+                }
+            }
+            drop(c);
+            if let Some(t) = tx.lock().unwrap().take() {
+                let _ = t.send(());
+            }
+            return;
+        }
+        while c.recv().is_some() {}
+    });
+    let a = h.path("a.ex");
+    let b = h.path("b.ex");
+    h.session.open(&a, 1, "a = 1\n");
+    h.session.open(&b, 4, "b = 1\n");
+    h.wait_ready();
+    rx.recv_timeout(T).unwrap();
+    h.wait_for("crash", |e| {
+        matches!(e, Event::Status(Status::Crashed { .. }))
+    });
+    h.session
+        .change(&b, 5, vec![TextChange::insert(0, "# edited while down\n")]);
+    h.wait_for("restart", |e| {
+        matches!(e, Event::Status(Status::Starting { attempt: 2 }))
+    });
+    h.wait_ready();
+    assert!(h.session.stop_and_wait(T));
+    let opens = h.sent("textDocument/didOpen");
+    assert_eq!(opens.len(), 4, "{opens:?}");
+    let replay: Vec<(String, i64, String)> = opens[2..]
+        .iter()
+        .map(|o| {
+            let d = &o["params"]["textDocument"];
+            (
+                d["uri"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_owned(),
+                d["version"].as_i64().unwrap(),
+                d["text"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        replay,
+        [
+            ("a.ex".to_owned(), 1, "a = 1\n".to_owned()),
+            (
+                "b.ex".to_owned(),
+                5,
+                "# edited while down\nb = 1\n".to_owned()
+            )
+        ]
+    );
+}
+
+/// EXP-10: a publish for an older version than the document's is dropped; the next one at
+/// the current version replaces the set, an empty one clears it.
+#[test]
+fn diagnostics_for_an_older_version_are_dropped() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}}));
+        let mut uri = Value::Null;
+        while let Some(m) = c.recv() {
+            match m["method"].as_str() {
+                Some("textDocument/didOpen") => uri = m["params"]["textDocument"]["uri"].clone(),
+                Some("textDocument/didChange") => {
+                    let v = m["params"]["textDocument"]["version"].as_i64().unwrap();
+                    if v == 3 {
+                        let d = json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "message": "computed at v2", "severity": 1}]);
+                        c.send(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": 2, "diagnostics": d}}));
+                        c.send(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": 3, "diagnostics": []}}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    let p = h.path("v.ex");
+    h.session.open(&p, 1, TEXT);
+    h.wait_ready();
+    h.session.change(&p, 2, vec![TextChange::insert(0, "#\n")]);
+    h.session.change(&p, 3, vec![TextChange::insert(0, "#\n")]);
+    match h.wait_for("diagnostics", |e| matches!(e, Event::Diagnostics(_))) {
+        Event::Diagnostics(d) => {
+            assert_eq!(d.server_version, Some(3), "the v2 publish was delivered");
+            assert!(d.diagnostics.is_empty());
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// EXP-11: requests from the server are answered from the session thread, before and after
+/// `initialize` is answered, with numeric and string ids, and never block what follows:
+/// a server that waits for its `workspace/configuration` answer before it answers
+/// `initialize` still starts.
+#[test]
+fn server_requests_are_answered_and_never_block() {
+    let h = harness(opts(), |mut c, _| {
+        let init = c.until("initialize").unwrap();
+        c.send(json!({"jsonrpc": "2.0", "id": "cfg", "method": "workspace/configuration", "params": {"items": [{"section": "expert"}]}}));
+        c.send(json!({"jsonrpc": "2.0", "id": 41, "method": "window/workDoneProgress/create", "params": {"token": "t"}}));
+        // Blocks until both are answered (a server that waits for them).
+        let mut answered = 0;
+        while answered < 2 {
+            let m = c.recv().unwrap();
+            if m.get("method").is_none() && (m["id"] == "cfg" || m["id"] == 41) {
+                answered += 1;
+            }
+        }
+        c.reply(&init, json!({"capabilities": {"textDocumentSync": 1}}));
+        c.until("initialized").unwrap();
+        c.send(json!({"jsonrpc": "2.0", "id": 42, "method": "client/registerCapability", "params": {"registrations": [{"id": "w", "method": "workspace/didChangeWatchedFiles"}]}}));
+        c.send(json!({"jsonrpc": "2.0", "id": 43, "method": "client/unregisterCapability", "params": {"unregisterations": []}}));
+        c.send(json!({"jsonrpc": "2.0", "id": 44, "method": "workspace/workspaceFolders", "params": null}));
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let deadline = Instant::now() + T;
+    loop {
+        let log = h.log.lock().unwrap();
+        let answer = |id: Value| {
+            log.iter()
+                .find(|m| m["id"] == id && m.get("method").is_none())
+                .cloned()
+        };
+        if let (Some(cfg), Some(_), Some(_), Some(_), Some(f)) = (
+            answer(json!("cfg")),
+            answer(json!(41)),
+            answer(json!(42)),
+            answer(json!(43)),
+            answer(json!(44)),
+        ) {
+            assert_eq!(cfg["result"], json!([{"compileOnType": false}]));
+            assert!(
+                f["result"][0]["uri"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("file://")
+            );
+            break;
+        }
+        drop(log);
+        assert!(Instant::now() < deadline, "server requests not answered");
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Settings are sent once, after `initialized`, even though the server also asked.
+    assert_eq!(h.sent("workspace/didChangeConfiguration").len(), 1);
+}
+
+fn watchdog_opts() -> Options {
+    let mut o = opts();
+    o.watchdog = crate::WatchdogPolicy {
+        check_every: Duration::from_millis(20),
+        progress_quiet: Duration::from_millis(400),
+        timeouts: 3,
+        loop_begins: 5,
+        loop_window: Duration::from_secs(60),
+        busy_for: Duration::from_millis(400),
+        busy_share: 0.9,
+    };
+    o
+}
+
+fn wait_stuck(h: &Harness) -> String {
+    match h.wait_for("stuck", |e| matches!(e, Event::Stuck { .. })) {
+        Event::Stuck { reason } => reason,
+        _ => unreachable!(),
+    }
+}
+
+/// EXP-03: a server whose work in progress stops moving, and never exits, is reported
+/// stuck (the restart policy never fires for it); it is reported moving again when its
+/// progress resumes. Not restarted by the session.
+#[test]
+fn watchdog_reports_progress_that_stops_moving() {
+    let h = harness(watchdog_opts(), |mut c, _| {
+        c.handshake(json!({}));
+        c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": {"kind": "begin", "title": "Building app"}}}));
+        // Hangs: no report, no end, for longer than the quiet bound.
+        thread::sleep(Duration::from_millis(1200));
+        c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": {"kind": "report", "message": "compiling"}}}));
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let reason = wait_stuck(&h);
+    assert!(
+        reason.contains("“Building app” has shown no progress"),
+        "{reason}"
+    );
+    h.wait_for("unstuck", |e| matches!(e, Event::Unstuck));
+    assert_eq!(
+        h.launches.load(Ordering::SeqCst),
+        1,
+        "never restarted by the watchdog"
+    );
+}
+
+/// EXP-03: requests that keep timing out (a hung engine behind a live process).
+#[test]
+fn watchdog_reports_a_server_that_stopped_answering() {
+    let mut o = watchdog_opts();
+    o.request_timeout = Duration::from_millis(60);
+    let h = harness(o, |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1, "hoverProvider": true}));
+        while c.recv().is_some() {} // never answers
+    });
+    let p = h.path("hang.ex");
+    h.session.open(&p, 1, TEXT);
+    h.wait_ready();
+    for _ in 0..3 {
+        assert_eq!(
+            h.session.hover(&p, 1, TextPos::new(0, 0)).wait(T),
+            Err(LspError::Timeout)
+        );
+    }
+    let reason = wait_stuck(&h);
+    assert!(
+        reason.contains("did not answer the last 3 requests"),
+        "{reason}"
+    );
+}
+
+/// EXP-03: the same work begun again and again with no edit (an indexer crash loop).
+#[test]
+fn watchdog_reports_a_build_loop_without_edits() {
+    let h = harness(watchdog_opts(), |mut c, _| {
+        c.handshake(json!({}));
+        for i in 0..5 {
+            c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": i, "value": {"kind": "begin", "title": "Indexing"}}}));
+            c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": i, "value": {"kind": "end"}}}));
+        }
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let reason = wait_stuck(&h);
+    assert!(reason.contains("started “Indexing” 5 times"), "{reason}");
+}
+
+/// EXP-03: a core kept busy with nothing in progress and nothing asked (the process tree's
+/// CPU time; here a fake probe that grows as fast as the clock).
+#[test]
+fn watchdog_reports_a_busy_core_with_nothing_in_progress() {
+    let t0 = Instant::now();
+    let cpu: Arc<dyn Fn() -> Option<Duration> + Send + Sync> = Arc::new(move || Some(t0.elapsed()));
+    let h = harness_cpu(watchdog_opts(), Some(cpu), |mut c, _| {
+        c.handshake(json!({}));
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let reason = wait_stuck(&h);
+    assert!(reason.contains("% of a core busy"), "{reason}");
+}
+
+/// The default bounds do not fire on a normal session (no events in a quiet half second).
+#[test]
+fn watchdog_is_quiet_on_a_healthy_server() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({}));
+        c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": {"kind": "begin", "title": "Building app"}}}));
+        c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": {"kind": "end"}}}));
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while let Ok(e) = h
+        .events
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        assert!(!matches!(e, Event::Stuck { .. }), "{e:?}");
+    }
+}
+
+/// EXP-04: formatting edits that a server computed for its own, drifted copy of the
+/// document (same version number) would garble the text. They are discarded with
+/// `OutOfSync`, nothing is applied, and the document is sent to the server again. Main
+/// returned the garbled text.
+#[test]
+fn formatting_from_a_drifted_copy_is_discarded_and_the_document_resent() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}, "documentFormattingProvider": true}));
+        let mut n = 0;
+        while let Some(m) = c.recv() {
+            if m["method"] != "textDocument/formatting" {
+                continue;
+            }
+            n += 1;
+            let line = |l: u32| json!({"start": {"line": l, "character": 0}, "end": {"line": l + 1, "character": 0}});
+            if n == 1 {
+                // Its copy had a line more at the top: it "reindents" what it thinks is
+                // line 2 (`x + 1`), which is `def f(x) do` here.
+                c.reply(&m, json!([{"range": line(1), "newText": "    x + 1\n"}]));
+            } else {
+                // A real formatting change: indentation only.
+                c.reply(&m, json!([{"range": line(2), "newText": "    x + 1\n"}]));
+            }
+        }
+    });
+    let p = h.path("drift.ex");
+    let text = "defmodule A do\n  def f(x) do\n      x + 1\n  end\nend\n";
+    h.session.open(&p, 1, text);
+    h.wait_ready();
+    let r = h.session.format(&p, 1, FormatOptions::default()).wait(T);
+    match r {
+        Err(LspError::OutOfSync(why)) => assert!(why.contains("dropping `def`"), "{why}"),
+        other => panic!("garbled text accepted: {other:?}"),
+    }
+    let deadline = Instant::now() + T;
+    while h.sent("textDocument/didOpen").len() < 2 {
+        assert!(Instant::now() < deadline, "document not sent again");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let resent = &h.sent("textDocument/didOpen")[1]["params"]["textDocument"];
+    assert_eq!(resent["version"], 1);
+    assert_eq!(resent["text"], text);
+    assert_eq!(h.sent("textDocument/didClose").len(), 1);
+    // A plausible answer still applies.
+    let out = h
+        .session
+        .format(&p, 1, FormatOptions::default())
+        .wait(T)
+        .unwrap();
+    assert_eq!(
+        out.as_deref(),
+        Some("defmodule A do\n  def f(x) do\n    x + 1\n  end\nend\n")
+    );
+}
+
+/// EXP-02: Expert 0.2.6 answers completion and hover wrongly after non-ASCII text on the
+/// line (expert-lsp/expert#1068, #1021). The client's side is right: with UTF-16
+/// negotiated, the request's column counts `é` as one unit and an emoji as two, and the
+/// ranges in the answers convert back to the byte columns of the same text.
+#[test]
+fn completion_and_hover_positions_after_non_ascii_are_utf16() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": {"openClose": true, "change": 2}, "completionProvider": {}, "hoverProvider": true}));
+        let r = |l: u32, c0: u32, c1: u32| json!({"start": {"line": l, "character": c0}, "end": {"line": l, "character": c1}});
+        while let Some(m) = c.recv() {
+            let pos = m["params"]["position"].clone();
+            let (l, ch) = (
+                pos["line"].as_u64().unwrap_or(0) as u32,
+                pos["character"].as_u64().unwrap_or(0) as u32,
+            );
+            match m["method"].as_str() {
+                // Echo the position back as the range of the word before it (`ra`).
+                Some("textDocument/completion") => c.reply(&m, json!({"isIncomplete": false, "items": [
+                    {"label": "random/0", "textEdit": {"range": r(l, ch - 2, ch), "newText": "random()"},
+                     "detail": format!("{l}:{ch}")}]})),
+                Some("textDocument/hover") => c.reply(&m, json!({"contents": {"kind": "markdown", "value": format!("{l}:{ch}")},
+                    "range": r(l, ch - 2, ch)})),
+                _ => {}
+            }
+        }
+    });
+    let p = h.path("u.ex");
+    // Byte columns at the end of each line: 19 and 21; UTF-16 columns: 18 and 19.
+    let text = "x = \"é\" <> Enum.ra\ny = \"😀\" <> Enum.ra\n";
+    h.session.open(&p, 1, text);
+    assert_eq!(h.wait_ready().position_encoding, PositionEncoding::Utf16);
+    for (line, byte, utf16) in [(0, 19, 18), (1, 21, 19)] {
+        let c = h
+            .session
+            .completion(&p, 1, TextPos::new(line, byte), CompletionTrigger::Invoked)
+            .wait(T)
+            .unwrap();
+        let item = &c.items[0];
+        assert_eq!(
+            item.detail.as_deref(),
+            Some(format!("{line}:{utf16}").as_str())
+        );
+        assert_eq!(
+            item.replace,
+            Some(TextRange {
+                start: TextPos::new(line, byte - 2),
+                end: TextPos::new(line, byte)
+            })
+        );
+        let hover = h
+            .session
+            .hover(&p, 1, TextPos::new(line, byte))
+            .wait(T)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hover.markdown, format!("{line}:{utf16}"));
+        assert_eq!(
+            hover.range,
+            Some(TextRange {
+                start: TextPos::new(line, byte - 2),
+                end: TextPos::new(line, byte)
+            })
+        );
+    }
 }

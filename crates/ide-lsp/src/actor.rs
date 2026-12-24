@@ -31,6 +31,7 @@ use crate::types::{
     MessageLevel, Progress, Status, TextChange,
 };
 use crate::uri;
+use crate::watchdog::{self, Watch, WatchdogPolicy};
 
 /// Session options the thread needs.
 pub(crate) struct Options {
@@ -39,6 +40,7 @@ pub(crate) struct Options {
     pub request_timeout: Duration,
     pub initialize_timeout: Duration,
     pub waker: Option<Waker>,
+    pub watchdog: WatchdogPolicy,
 }
 
 impl From<&SessionConfig> for Options {
@@ -49,6 +51,7 @@ impl From<&SessionConfig> for Options {
             request_timeout: c.request_timeout,
             initialize_timeout: c.initialize_timeout,
             waker: c.waker.clone(),
+            watchdog: c.watchdog,
         }
     }
 }
@@ -185,6 +188,19 @@ enum Kind {
     CodeActions,
 }
 
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Definition => "definition",
+            Kind::Hover => "hover",
+            Kind::Completion => "completion",
+            Kind::References => "references",
+            Kind::Formatting => "formatting",
+            Kind::CodeActions => "code actions",
+        }
+    }
+}
+
 struct PendingReq {
     ticket: u64,
     /// Document and version the request was made at.
@@ -209,6 +225,9 @@ struct Server {
     spawned: Instant,
     phase: Phase,
     semantic_reported: bool,
+    /// Stuck-or-looping detection for this process (ADR 1082).
+    watch: Watch,
+    cpu: Option<crate::launch::CpuProbe>,
 }
 
 impl Server {
@@ -338,6 +357,41 @@ impl Actor {
         });
     }
 
+    /// Sends `path` to the server again (`didClose`, then `didOpen` at the same version with
+    /// the client's text): its copy looked out of sync (ADR 1083).
+    fn resync(&self, path: &std::path::Path, why: &str) {
+        let Some(d) = self.docs.get(path) else { return };
+        self.log(
+            MessageLevel::Warning,
+            format!(
+                "formatting {} discarded: the server's copy looks out of sync ({why}); sending the document again",
+                path.display()
+            ),
+        );
+        if self.ready() {
+            self.notify(
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": uri::path_to_uri(path)}}),
+            );
+            self.notify("textDocument/didOpen", did_open(path, d));
+        }
+    }
+
+    /// Logs the items of one message that were dropped as malformed (EXP-05).
+    fn log_dropped(&self, what: &str, dropped: Vec<String>) {
+        if dropped.is_empty() {
+            return;
+        }
+        let n = dropped.len();
+        self.log(
+            MessageLevel::Warning,
+            format!(
+                "{what}: {n} malformed item(s) from the server dropped, the rest kept: {}",
+                dropped.join("; ")
+            ),
+        );
+    }
+
     fn write(&self, v: &serde_json::Value) {
         if let Some(s) = &self.server {
             let mut frame = Vec::new();
@@ -417,6 +471,7 @@ impl Actor {
             stdout,
             stderr,
             mut process,
+            cpu,
         } = launched;
         if let Some(p) = &process {
             self.shared.pid.store(p.pid(), Ordering::Relaxed);
@@ -445,6 +500,8 @@ impl Actor {
                 deadline: Instant::now() + self.opts.initialize_timeout,
             },
             semantic_reported: false,
+            watch: Watch::new(self.opts.watchdog, Instant::now()),
+            cpu,
         });
         self.write_request(id, "initialize", self.initialize_params());
         self.emit(Event::Status(Status::Starting {
@@ -671,7 +728,7 @@ impl Actor {
                 Phase::Initializing { deadline, .. }
                 | Phase::ShuttingDown { deadline, .. }
                 | Phase::Exiting { deadline } => min(deadline),
-                Phase::Ready { .. } => {}
+                Phase::Ready { .. } => min(s.watch.next_check),
             }
         }
         for p in self.pending.values() {
@@ -704,7 +761,54 @@ impl Actor {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
+            if let Some(s) = &mut self.server {
+                s.watch.timed_out();
+            }
             self.cancel_id(id, LspError::Timeout);
+        }
+        self.check_watchdog(now);
+    }
+
+    /// Asks the watchdog, every `check_every` while a server is ready, and reports a change
+    /// of verdict (ADR 1082).
+    fn check_watchdog(&mut self, now: Instant) {
+        let waiting = !self.pending.is_empty();
+        let Some(s) = self.server.as_mut().filter(|s| s.ready()) else {
+            return;
+        };
+        if now < s.watch.next_check {
+            return;
+        }
+        s.watch.next_check = now + self.opts.watchdog.check_every;
+        let cpu = match (&mut s.cpu, &s.process) {
+            (Some(f), _) => f(),
+            (None, Some(p)) => p
+                .live_processes()
+                .ok()
+                .and_then(|ps| watchdog::cpu_time(&ps.iter().map(|p| p.pid).collect::<Vec<_>>())),
+            (None, None) => None,
+        };
+        if let Some(c) = cpu {
+            s.watch.cpu_sample(now, c);
+        }
+        let verdict = s.watch.verdict(now, waiting);
+        if verdict == s.watch.reported {
+            return;
+        }
+        let was = std::mem::replace(&mut s.watch.reported, verdict.clone());
+        match verdict {
+            Some(reason) if was.is_none() => {
+                self.log(
+                    MessageLevel::Warning,
+                    format!("Expert looks stuck: {reason}"),
+                );
+                self.emit(Event::Stuck { reason });
+            }
+            Some(_) => {}
+            None => {
+                self.log(MessageLevel::Info, "Expert is moving again");
+                self.emit(Event::Unstuck);
+            }
         }
     }
 
@@ -777,6 +881,9 @@ impl Actor {
                 changes,
             } => self.change(path, version, changes),
             Command::Save { path } => {
+                if let Some(s) = &mut self.server {
+                    s.watch.edited(Instant::now());
+                }
                 if let (true, Some(d)) = (self.ready(), self.docs.get(&path)) {
                     let mut p = json!({"textDocument": {"uri": uri::path_to_uri(&path)}});
                     if self.caps.as_ref().is_some_and(|c| c.save_includes_text) {
@@ -916,6 +1023,9 @@ impl Actor {
             doc.index = crate::pos::LineIndex::new(&doc.text);
         }
         doc.version = version;
+        if let Some(s) = &mut self.server {
+            s.watch.edited(Instant::now());
+        }
         self.make_stale(&path, version);
         if !self.ready() {
             return;
@@ -1161,6 +1271,9 @@ impl Actor {
             }
             _ => {}
         }
+        if let Some(s) = &mut self.server {
+            s.watch.answered();
+        }
         // Unknown IDs are answers to requests already cancelled, timed out or stale.
         let Some(p) = self.pending.remove(&id) else {
             return;
@@ -1186,8 +1299,10 @@ impl Actor {
         let null = RawValue::NULL;
         let raw = result.unwrap_or(null);
         let doc_path = p.doc.as_ref().map(|(p, _)| p.clone()).unwrap_or_default();
+        let what = p.kind.map_or("answer", Kind::name);
         let mut ctx = Ctx::new(self.encoding, &self.docs);
         let mut semantic = false;
+        let mut resync: Option<String> = None;
         match p.reply {
             Reply::Definition(tx) => {
                 let r = convert::definition(raw, &mut ctx);
@@ -1209,6 +1324,9 @@ impl Actor {
                     Some(d) => convert::formatting(raw, d, self.encoding),
                     None => Err(LspError::NotOpen(doc_path.clone())),
                 };
+                if let Err(LspError::OutOfSync(why)) = &r {
+                    resync = Some(why.clone());
+                }
                 let _ = tx.send(r);
             }
             Reply::CodeActions(tx) => {
@@ -1219,6 +1337,11 @@ impl Actor {
                     serde_json::from_str(raw.get()).map_err(|e| LspError::Decode(e.to_string())),
                 );
             }
+        }
+        let dropped = std::mem::take(&mut ctx.dropped);
+        self.log_dropped(what, dropped);
+        if let Some(why) = resync {
+            self.resync(&doc_path, &why);
         }
         self.wake();
         if semantic
@@ -1279,9 +1402,36 @@ impl Actor {
         match method {
             "textDocument/publishDiagnostics" => {
                 let received = Instant::now();
-                let Ok(p) = serde_json::from_str::<lsp::PublishDiagnosticsParams>(params.get())
-                else {
-                    return;
+                // Each diagnostic decoded on its own: one malformed item must not drop the
+                // whole set and leave the file's previous diagnostics showing (EXP-05).
+                #[derive(serde::Deserialize)]
+                struct Publish {
+                    uri: String,
+                    #[serde(default)]
+                    version: Option<i32>,
+                    #[serde(default)]
+                    diagnostics: Vec<Box<RawValue>>,
+                }
+                let p = match serde_json::from_str::<Publish>(params.get()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return self.log(
+                            MessageLevel::Warning,
+                            format!("publishDiagnostics ignored: {e}"),
+                        );
+                    }
+                };
+                let mut dropped = Vec::new();
+                let diagnostics: Vec<lsp::Diagnostic> =
+                    convert::lenient(p.diagnostics, "diagnostic", &mut dropped);
+                self.log_dropped("publishDiagnostics", dropped);
+                let p = lsp::PublishDiagnosticsParams {
+                    uri: match p.uri.parse() {
+                        Ok(u) => u,
+                        Err(_) => return,
+                    },
+                    version: p.version,
+                    diagnostics,
                 };
                 let Some(path) = uri::uri_to_path(p.uri.as_str()) else {
                     return;
@@ -1312,6 +1462,16 @@ impl Actor {
                     lsp::NumberOrString::String(s) => s,
                 };
                 let lsp::ProgressParamsValue::WorkDone(w) = p.value;
+                let now = Instant::now();
+                if let Some(s) = &mut self.server {
+                    match &w {
+                        lsp::WorkDoneProgress::Begin(b) => {
+                            s.watch.progress_begin(&token, &b.title, now)
+                        }
+                        lsp::WorkDoneProgress::Report(_) => s.watch.progress_report(&token, now),
+                        lsp::WorkDoneProgress::End(_) => s.watch.progress_end(&token),
+                    }
+                }
                 let ev = match w {
                     lsp::WorkDoneProgress::Begin(b) => {
                         self.progress.insert(token.clone(), b.title.clone());

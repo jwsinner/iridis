@@ -2956,3 +2956,48 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Checks:**
   - The merged code is identical to the branch head (e1e15f0), apart from docs. The agent's runs stand: ide-ui 304 passed and 2 ignored, journeys 14/14 (with `trash-undo`), crash 8/8, check-macos, and Windows clippy.
   - Lead, in a fresh target: fmt, check-budgets (46), known-limitations `--check`, cargo deny, xtask tests (81), ide-fs and ide-git tests (117).
+
+## 2026-12-24 — Hardening batch I: the language-server client and Expert (ADRs 1080–1086)
+
+- **Hardening batch I** (ADR 0711's window: no new features), on branch `ticket/hardening-i`, awaiting review. Each class got a test that fails on main before its fix, or evidence that it is covered.
+  - **EXP-01, Expert writes `deps/` and `mix.lock`** (ADR 1080). Expert 0.2.6 runs `deps.get` in the user's project on every engine start when `hex.pm` resolves (#1066). Expert now starts with `ERL_INETRC` pointing at `{lookup, [file]}.`, so `hex.pm` does not resolve, and the engine logs "dependencies will not be fetched". The gated `expert_leaves_deps_and_lock_alone` passes: the lock is byte-identical and `deps/` stays empty. The run with the mitigation removed was refused by the agent's sandbox; the command to run it is in the ADR. Bump at the first stable release with PR 1067; the ADR has the checklist. The pinned version is unchanged.
+  - **EXP-07, leaked environment** (ADR 1081, `ide_mix::child_env`). No toolchain child inherits `ERL_ROOTDIR`; on main it broke every Mix job with `erlexec: not found`. Expert also drops `ERL_LIBS`, `ERL_*FLAGS`, `ERL_INETRC`, `RELEASE_*`, `HEX_API_KEY`, and `MIX_*` except `MIX_DEPS_PATH`, `MIX_EXS` and `MIX_TARGET`. Tests: `children_never_inherit_erl_rootdir` (fails on main), `expert_policy`, and the gated `leaked_environment_does_not_reach_expert`.
+  - **EXP-03, stuck or looping Expert** (ADR 1082). A watchdog on the session thread raises "Expert looks stuck. Restart?" in the status bar, with the reason in its details, in four cases: progress quiet for 10 min, 3 requests in a row unanswered, the same build started 6 times in 2 min with no edit, or a core at 90 % for 3 min with nothing in progress. Fake-server tests cover each case and a healthy server.
+  - **EXP-05, one bad item fails the whole message.** Diagnostics, completion items, locations and code actions now decode one by one; a malformed item is dropped and logged. `one_malformed_item_drops_only_itself` fails on main.
+  - **EXP-09, EXP-10, EXP-11: covered.** New scripted-server tests pass on main: open documents are replayed at their current version after a restart, diagnostics for an older version are dropped, and server requests are answered without blocking the read loop.
+  - **EXP-04, formatting from a drifted copy** (ADR 1083). Edits must keep the word multiset and the bracket balance, otherwise they are discarded (`OutOfSync`), the document is resent, and the file is formatted by `mix format`. Measured against Elixir's own formatter on 4,066 pairs: no false rejection, and 93 % of doubled or dropped lines caught. `format.time` p95 is 7.3 ms on 10k lines (5.3 ms without the check). A first version that parsed the result cost 111 ms and was dropped. The new drift test fails without the check.
+  - **EXP-02, completion after non-ASCII text.** The client converts columns to UTF-16 correctly both ways (`completion_and_hover_positions_after_non_ascii_are_utf16`). The empty list is Expert's bug, #1068: fixed by #1069, but in no stable release yet. A hover error in HEEx comments with mixed alphabets is #1021.
+  - **EXP-06, toolchain change** (ADR 1084). A re-resolution that gives a different toolchain now reopens the project's services. On main, Expert stayed on the old Elixir and test runs waited on "Preparing" for good. A removed install is noticed on a re-probe, a crash or Restart Expert. Test: `toolchain_changes_are_told_apart`.
+  - **ELS-01, the folder is not the Mix root** (ADR 1085). Mix projects up to three levels below the folder are offered as "Open services/api". The search skips `deps`, `_build`, hidden folders and links, and stops after 2000 folders. Expert is no longer started bare beside them. Test: `mix_roots_below_a_monorepo`.
+  - **ELS-02 and IEX-17, `.formatter.exs` inputs** (ADR 1086). Format on save leaves alone files that `inputs`, `excludes` or an umbrella app's own inputs keep out. Format Document still formats them. The gated `inputs_agree_with_mix_format` agrees with real `mix format` on all 8 files. Plugins whose dependencies are not compiled were already reported (covered).
+- **Batch H's area:** not touched. The format-on-save change is in `workspace_format.rs`, before the save it already asked for.
+- **C-04 open items after hardening I** (Expert 0.2.6's own bugs, with upstream links):
+  - **Not done:**
+    - Completion returns nothing when a non-ASCII character comes earlier on the line ([expert-lsp/expert#1068](https://github.com/expert-lsp/expert/issues/1068), fixed upstream in [#1069](https://github.com/expert-lsp/expert/pull/1069), not yet in a stable release).
+    - Hover can fail in HEEx comments that mix alphabets ([expert-lsp/expert#1021](https://github.com/expert-lsp/expert/issues/1021)).
+    - Expert offers no Hex package or version completion in `mix.exs`: it is kept off the network so that it cannot change `mix.lock` ([expert-lsp/expert#1066](https://github.com/expert-lsp/expert/issues/1066), fixed upstream in [PR 1067](https://github.com/expert-lsp/expert/pull/1067), not yet in a stable release).
+    - Expert does not fetch dependencies: with unfetched dependencies it reports Mix's "unchecked dependencies" until you run Mix: Get Dependencies.
+    - An engine start that times out leaves Expert's progress running for good ([expert-lsp/expert#1057](https://github.com/expert-lsp/expert/issues/1057)), and an incomplete `else do:` can send the indexer into a compile loop ([#1032](https://github.com/expert-lsp/expert/issues/1032)). Iridis now says "Expert looks stuck. Restart?" but cannot fix either.
+    - A Mix project four or more levels below the opened folder is not offered; open it with Open Folder….
+- **C-07 open items after hardening I:**
+  - **Not done:**
+    - Format on save reads `.formatter.exs` without running it: a computed `inputs` (built with `Path.wildcard`, say) formats every file on save, as before.
+    - Formatter plugins that change words (Styler's rewrites) make Expert's edits look out of sync: those files are formatted by `mix format` instead, a little slower.
+
+## 2026-12-24 — Lead: batch I merged (language server and Expert)
+
+- **Merged `ticket/hardening-i`** (ADRs 1080–1086).
+  - **EXP-01:** Expert 0.2.6 no longer runs `deps.get` on the user's lockfile. Each Expert spawn gets an `ERL_INETRC` that resolves names from the hosts file only, so its hex.pm gate fails closed. The pinned version is unchanged. Bump at the first stable release that has PR 1067.
+  - **EXP-07:** a toolchain child never inherits `ERL_ROOTDIR`, and Expert gets a scrubbed environment.
+  - **EXP-03:** a watchdog detects a stuck Expert.
+  - **EXP-04:** format edits from a drifted copy are discarded, and the document is resent.
+  - **EXP-05:** one malformed LSP item drops only itself.
+  - **EXP-06:** a toolchain change reopens the project's services.
+  - **ELS-01:** Mix projects below the opened folder show as "Open …" links, and Expert stays off without a root `mix.exs`.
+  - **ELS-02, IEX-17:** format on save respects the `inputs` and `excludes` in `.formatter.exs`.
+  - **Covered by new tests:** EXP-09, 10 and 11. **Immune client-side:** EXP-02.
+- **Lead change:** `MIX_EXS` is removed from Expert's environment too (ADR 1081 note). A value left in the IDE's environment would point Expert at another project.
+- **EXP-01 negative control not run.** Turning the mitigation off would let Expert contact hex.pm, which the rules forbid. Expert's own log line ("Could not connect to hex.pm, dependencies will not be fetched") shows the gate closing.
+- **Windows check for the founder:** Expert starts and completes normally. The hosts-file-only resolver must still find `localhost` on Windows.
+- **Upstream issues worth filing (founder's call):** Expert's engine spawn doesn't scrub `ERL_ROOTDIR`; a stable release with PR 1067; a setting to turn off the engine's network work.
+- **Checks:** run with batch H on the combined tree (next entry).

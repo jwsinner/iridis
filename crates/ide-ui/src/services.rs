@@ -146,13 +146,23 @@ pub struct Pipeline {
     /// The formatter (only sent for a usable toolchain).
     pub formatter: Receiver<Result<Prepared, String>>,
     /// The Expert session (only sent for a usable toolchain).
-    pub expert: Receiver<Result<(Session, Receiver<Event>), String>>,
+    pub expert: Receiver<Result<(Session, Receiver<Event>), NotStarted>>,
     /// The project probe's answer (not sent when the root has no `mix.exs`).
     pub model: Receiver<Result<ProjectModel, ProbeError>>,
     /// Woken (coalesced) whenever the session has delivered an event or a result.
     pub wake: async_channel::Receiver<()>,
     /// The same channel's sender (timers wake the drain with it).
     pub wake_tx: async_channel::Sender<()>,
+}
+
+/// Why the pipeline did not start Expert.
+#[derive(Debug)]
+pub enum NotStarted {
+    /// It could not start.
+    Failed(String),
+    /// The folder has no `mix.exs` but holds Mix projects below it (ELS-01, ADR 1085): Expert
+    /// at the folder would know none of them. The project view offers to open one.
+    MixProjectsBelow(usize),
 }
 
 impl Pipeline {
@@ -176,6 +186,12 @@ impl Pipeline {
                 perf::mark(Phase::ToolchainResolveEnd);
                 let _ = tc_tx.send(tc.clone());
                 let has_mix = root.join("mix.exs").is_file();
+                // Bounded (three levels, 2000 folders) and only for a folder without mix.exs.
+                let below = if has_mix {
+                    0
+                } else {
+                    files::mix_roots_below(&root).len()
+                };
                 if !tc.is_usable() {
                     if has_mix {
                         let _ = model_tx.send(Err(ProbeError::NoElixir));
@@ -210,6 +226,10 @@ impl Pipeline {
                         };
                         let _ = fmt_tx.send(r);
                     });
+                if below > 0 {
+                    let _ = ex_tx.send(Err(NotStarted::MixProjectsBelow(below)));
+                    return;
+                }
                 let expert = ProvisionOptions {
                     cache_root: std::env::var_os(ENV_EXPERT_CACHE)
                         .filter(|v| !v.is_empty())
@@ -230,7 +250,8 @@ impl Pipeline {
                 cfg.waker = Some(Arc::new(move || {
                     let _ = waker_tx.try_send(());
                 }));
-                let _ = ex_tx.send(Session::start(&sup, cfg).map_err(|e| e.to_string()));
+                let _ = ex_tx
+                    .send(Session::start(&sup, cfg).map_err(|e| NotStarted::Failed(e.to_string())));
             });
         if let Err(e) = spawned {
             log::warn!("could not start the toolchain thread: {e}");
@@ -323,6 +344,8 @@ pub struct ProjectServices {
     progress: HashMap<String, (SharedString, Option<u32>)>,
     /// When Expert reported a crash, and the restart delay.
     crashed_at: Option<(Instant, SharedString, Duration)>,
+    /// Why Expert's watchdog says it looks stuck, while it does (ADR 1082).
+    stuck: Option<SharedString>,
     /// The model from files (re-read before each re-probe; the file-mode fallback).
     provisional: Option<Arc<ProjectModel>>,
     /// The model shown: provisional, probed or file mode.
@@ -376,6 +399,7 @@ impl ProjectServices {
             wake_tx: None,
             progress: HashMap::new(),
             crashed_at: None,
+            stuck: None,
             provisional: None,
             model: None,
             probing: false,
@@ -406,8 +430,28 @@ impl ProjectServices {
         self.client.clone()
     }
 
+    /// If an executable of the project's toolchain is gone (an upgrade removed it), resolves
+    /// the toolchain again now; a different one restarts the services (EXP-06, ADR 1084).
+    /// Three `stat`s: called on a crash and on Restart Expert only.
+    fn reresolve_if_gone(&mut self, cx: &mut Context<Self>) -> bool {
+        let gone = self
+            .toolchain
+            .as_ref()
+            .is_some_and(|t| t.executables_gone());
+        if gone {
+            log::info!("an executable of the project's toolchain is gone: resolving again");
+            self.reresolve = true;
+            self.reprobe_now(cx);
+        }
+        gone
+    }
+
     /// Restarts Expert (status bar, command palette): a fresh server, restart count reset.
+    /// If the toolchain it ran on is gone, the toolchain is resolved again first.
     pub fn restart_expert(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.reresolve_if_gone(cx) {
+            return true;
+        }
         let restarted = self
             .client
             .borrow()
@@ -419,6 +463,7 @@ impl ProjectServices {
         }
         self.semantic = false;
         self.crashed_at = None;
+        self.stuck = None;
         self.progress.clear();
         self.set_expert(ExpertState::Starting, cx);
         true
@@ -435,6 +480,7 @@ impl ProjectServices {
         let old = self.client.borrow_mut().set_session(None);
         self.progress.clear();
         self.crashed_at = None;
+        self.stuck = None;
         if let Some(mut session) = old {
             cx.background_executor()
                 .spawn(async move {
@@ -753,7 +799,7 @@ impl ProjectServices {
 
     fn expert_started(
         &mut self,
-        r: Result<(Session, Receiver<Event>), String>,
+        r: Result<(Session, Receiver<Event>), NotStarted>,
         wake: async_channel::Receiver<()>,
         wake_tx: async_channel::Sender<()>,
         cx: &mut Context<Self>,
@@ -777,10 +823,20 @@ impl ProjectServices {
                 cx.emit(ServicesEvent::Session);
                 self.start_polling(wake, cx);
             }
-            Err(e) => {
+            Err(NotStarted::Failed(e)) => {
                 log::warn!("Expert not started: {e}");
                 self.expert_status = format!("not started: {e}").into();
                 self.set_expert(ExpertState::Failed(e.into()), cx);
+            }
+            Err(NotStarted::MixProjectsBelow(n)) => {
+                log::info!("Expert not started: no mix.exs here, {n} Mix project(s) below");
+                self.expert_status = "not started: the folder is not a Mix project".into();
+                let why = if n == 1 {
+                    "this folder is not a Mix project; open the one inside it (Project view)"
+                } else {
+                    "this folder is not a Mix project; open one of those inside it (Project view)"
+                };
+                self.set_expert(ExpertState::Off(why.into()), cx);
             }
         }
     }
@@ -952,11 +1008,15 @@ impl ProjectServices {
         self.probing = true;
         self.emit_model(cx);
         self.reprobe_run = Some(cx.spawn(async move |this, cx| {
-            let (provisional, tc, r) = cx
+            let (provisional, tc, r, reresolve) = cx
                 .background_executor()
                 .spawn(async move {
                     let sup = supervisor();
                     let provisional = files::detect(&root);
+                    // An upgrade that removed the resolved install counts as a change of
+                    // declaration (EXP-06, ADR 1084).
+                    let reresolve =
+                        reresolve || tc.as_ref().is_some_and(|tc| tc.executables_gone());
                     let tc = match tc {
                         Some(tc) if !reresolve => tc,
                         _ => Arc::new(resolve_toolchain(&sup, &Request::trusted(&token))),
@@ -970,12 +1030,35 @@ impl ProjectServices {
                             detail: String::new(),
                         })
                     };
-                    (provisional, tc, r)
+                    (provisional, tc, r, reresolve)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if reresolve && this.trusted() {
-                    this.toolchain_resolved(tc, cx);
+                    match this.toolchain.clone() {
+                        None => this.toolchain_resolved(tc, cx),
+                        Some(old) if old.runs_same_as(&tc) => log::info!(
+                            "project toolchain resolved again, unchanged: {}",
+                            tc.summary()
+                        ),
+                        Some(old) => {
+                            // Expert and the ExUnit formatter run on the old toolchain: start
+                            // the project's services again on the new one (EXP-06, ADR 1084).
+                            log::info!(
+                                "project toolchain changed ({} -> {}): restarting its services",
+                                old.summary(),
+                                tc.summary()
+                            );
+                            cx.emit(ServicesEvent::Notice(
+                                "The project's toolchain changed: restarting Expert".into(),
+                            ));
+                            this.reprobe.finished();
+                            this.reprobe_run = None;
+                            this.probing = false;
+                            this.reopen(cx);
+                            return;
+                        }
+                    }
                 }
                 let no_project = matches!(
                     provisional.origin,
@@ -1138,6 +1221,7 @@ impl ProjectServices {
                     if restart_in.is_some() {
                         self.wake_after(Duration::from_secs(1), cx);
                     }
+                    self.reresolve_if_gone(cx);
                 }
                 Event::Status(Status::Provisioning) => {
                     self.set_expert(ExpertState::Downloading(None), cx);
@@ -1145,6 +1229,7 @@ impl ProjectServices {
                 Event::Status(Status::Starting { attempt }) => {
                     log::debug!("Expert: starting (attempt {attempt})");
                     self.crashed_at = None;
+                    self.stuck = None;
                     self.set_expert(ExpertState::Starting, cx);
                 }
                 Event::Status(Status::Stopped) => {
@@ -1180,6 +1265,26 @@ impl ProjectServices {
                             .insert(p.token, (p.title.into(), p.percentage));
                     }
                     if self.client.borrow().session().is_some() && self.ready_state() {
+                        let s = self.busy_state();
+                        self.set_expert(s, cx);
+                    }
+                }
+                Event::Stuck { reason } => {
+                    log::warn!("Expert looks stuck: {reason}");
+                    self.expert_status = format!("looks stuck: {reason}").into();
+                    self.stuck = Some(reason.into());
+                    if self.ready_state() {
+                        let s = self.busy_state();
+                        self.set_expert(s, cx);
+                    }
+                    cx.emit(ServicesEvent::Notice(
+                        "Expert looks stuck. Click its status item to restart it.".into(),
+                    ));
+                }
+                Event::Unstuck => {
+                    log::info!("Expert is moving again");
+                    self.stuck = None;
+                    if self.ready_state() {
                         let s = self.busy_state();
                         self.set_expert(s, cx);
                     }
@@ -1234,6 +1339,9 @@ impl ProjectServices {
 
     /// Ready, or busy with the most recent work in progress.
     fn busy_state(&self) -> ExpertState {
+        if let Some(why) = &self.stuck {
+            return ExpertState::Stuck(why.clone());
+        }
         match self.progress.values().next() {
             Some((t, p)) => ExpertState::Busy(t.clone(), *p),
             None => ExpertState::Ready,

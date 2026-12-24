@@ -925,8 +925,9 @@ impl ProjectState {
             Origin::FileMode(FileModeReason::NoMixProject { candidates }) => candidates
                 .iter()
                 .map(|c| {
-                    let name = c.file_name().map_or_else(
-                        || c.to_string_lossy().into_owned(),
+                    // Relative to the folder: candidates can be a few levels down (ADR 1085).
+                    let name = c.strip_prefix(&model.root).map_or_else(
+                        |_| c.to_string_lossy().into_owned(),
                         |n| n.to_string_lossy().into_owned(),
                     );
                     (c.clone(), SharedString::from(format!("Open {name}")))
@@ -1000,7 +1001,7 @@ mod tests {
         let none = ProjectModel {
             root: root.into(),
             origin: Origin::FileMode(FileModeReason::NoMixProject {
-                candidates: vec![root.join("server")],
+                candidates: vec![root.join("server"), root.join("services/api")],
             }),
             umbrella: false,
             apps_path: None,
@@ -1009,5 +1010,6 @@ mod tests {
         };
         let p = ProjectState::new(Arc::new(none), None);
         assert_eq!(p.candidates[0].1.as_ref(), "Open server");
+        assert_eq!(p.candidates[1].1.as_ref(), "Open services/api");
     }
 }

@@ -24,6 +24,9 @@ serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "display", "serde"] }
 # `mise env --json` / `mise ls --json` output (trusted projects only).
 serde_json = "1"
+# `.formatter.exs` `inputs` patterns (format on save, ADR 1086). Unlicense/MIT, already in
+# the tree through `ignore`.
+globset = "0.4.22"
 
 [lints]
 workspace = true

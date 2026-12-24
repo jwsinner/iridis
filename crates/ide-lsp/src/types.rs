@@ -250,6 +250,16 @@ pub enum Event {
         /// Text.
         text: String,
     },
+    /// The server is running but looks stuck or looping (EXP-03): its work in progress
+    /// stopped moving, its answers stopped, it restarts the same work with no edit, or it
+    /// keeps a core busy with nothing in progress. It is not restarted: offer the user a
+    /// restart ([`crate::Session::restart`]). [`Event::Unstuck`] follows if it recovers.
+    Stuck {
+        /// Why, as a clause: "“Building app” has shown no progress for 12 min".
+        reason: String,
+    },
+    /// The condition behind the last [`Event::Stuck`] cleared.
+    Unstuck,
     /// The first definition request with a non-empty answer since this server process
     /// started: semantic navigation works (TTW stage 3). Sent once per server process.
     SemanticReady {
@@ -306,6 +316,10 @@ pub enum LspError {
     },
     /// The server's answer could not be parsed.
     Decode(String),
+    /// A formatting answer would garble the document: the server's copy of it looks out of
+    /// sync with the client's (ADR 1083). Nothing was applied; the document was sent to the
+    /// server again. The reason is a clause ("its result changes words, adds `x`").
+    OutOfSync(String),
 }
 
 impl fmt::Display for LspError {
@@ -320,6 +334,10 @@ impl fmt::Display for LspError {
             Self::Stopped => f.write_str("the language server session was stopped"),
             Self::Server { code, message } => write!(f, "Expert error {code}: {message}"),
             Self::Decode(e) => write!(f, "unexpected answer from Expert: {e}"),
+            Self::OutOfSync(why) => write!(
+                f,
+                "Expert's copy of the file looks out of sync ({why}); its edits were not applied"
+            ),
         }
     }
 }

@@ -4878,6 +4878,7 @@ dependencies = [
 name = "ide-mix"
 version = "0.0.1"
 dependencies = [
+ "globset",
  "ide-index",
  "ide-mixlock",
  "ide-perf",

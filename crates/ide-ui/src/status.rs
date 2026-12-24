@@ -427,7 +427,9 @@ impl Render for StatusBar {
             let (icon_name, color) = match &self.expert {
                 ExpertState::Ready => (IconName::CircleCheck, muted),
                 ExpertState::Crashed { .. } | ExpertState::Failed(_) => (IconName::CircleX, danger),
-                ExpertState::NeedsConsent => (IconName::TriangleAlert, warn),
+                ExpertState::NeedsConsent | ExpertState::Stuck(_) => {
+                    (IconName::TriangleAlert, warn)
+                }
                 _ => (IconName::LoaderCircle, muted),
             };
             item("status-expert")

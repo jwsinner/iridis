@@ -355,3 +355,93 @@ fn untrusted_runs_nothing() {
     assert_eq!(e, FormatError::Untrusted);
     assert_eq!(sup.spawn_attempts(), before);
 }
+
+/// ELS-02, IEX-17 (ADR 1086): `inputs::check` agrees with what `mix format` (no arguments)
+/// formats: plain inputs with `excludes`, an umbrella's per-app inputs, and `inputs: []`.
+#[test]
+#[ignore = "needs Elixir on PATH (IRIDIS_ELIXIR_TESTS=1)"]
+fn inputs_agree_with_mix_format() {
+    use ide_mix::format::inputs::{Verdict, check};
+    if !enabled() {
+        return;
+    }
+    const MESSY: &str = "defmodule  X do\ndef a(  x ),do:   x\nend\n";
+    let mix = |name: &str| {
+        format!(
+            "defmodule {name}.MixProject do\n  use Mix.Project\n  def project, do: [app: :{}, version: \"0.1.0\"]\nend\n",
+            name.to_lowercase()
+        )
+    };
+    let d = temp("inputs");
+    let flat = d.0.join("flat");
+    write(&flat, "mix.exs", &mix("Flat"));
+    write(
+        &flat,
+        ".formatter.exs",
+        "[inputs: [\"lib/**/*.ex\"], excludes: [\"lib/generated/*.ex\"]]\n",
+    );
+    let umb = d.0.join("umb");
+    write(
+        &umb,
+        "mix.exs",
+        "defmodule Umb.MixProject do\n  use Mix.Project\n  def project, do: [apps_path: \"apps\", version: \"0.1.0\"]\nend\n",
+    );
+    write(
+        &umb,
+        ".formatter.exs",
+        "[inputs: [\"mix.exs\", \"config/*.exs\"], subdirectories: [\"apps/*\"]]\n",
+    );
+    write(&umb, "apps/web/mix.exs", &mix("Web"));
+    write(
+        &umb,
+        "apps/web/.formatter.exs",
+        "[inputs: [\"lib/**/*.ex\"]]\n",
+    );
+    let none = d.0.join("none");
+    write(&none, "mix.exs", &mix("None"));
+    write(&none, ".formatter.exs", "[inputs: []]\n");
+    let files = [
+        (&flat, "lib/a.ex"),
+        (&flat, "lib/deep/b.ex"),
+        (&flat, "lib/generated/c.ex"),
+        (&flat, "priv/legacy.ex"),
+        (&umb, "apps/web/lib/web.ex"),
+        (&umb, "apps/web/priv/legacy.ex"),
+        (&umb, "lib/stray.ex"),
+        (&none, "lib/a.ex"),
+    ];
+    for (root, rel) in files {
+        write(root, rel, MESSY);
+    }
+    for root in [&flat, &umb, &none] {
+        let (sup, _store, token, tc) = trusted(root);
+        let mixc = tc.command(ide_mix::ToolKind::Mix).unwrap();
+        let mut p = token
+            .spawn(
+                &sup,
+                &mixc
+                    .args(["format"])
+                    .cwd(root)
+                    .env("HEX_OFFLINE", "1")
+                    .stdout(ide_proc::StdioMode::Null)
+                    .stderr(ide_proc::StdioMode::Null),
+            )
+            .unwrap();
+        // `inputs: []` makes `mix format` fail ("Expected one or more files"): it formats
+        // nothing either way.
+        p.wait_timeout(Duration::from_secs(120)).unwrap().unwrap();
+    }
+    for (root, rel) in files {
+        let path = root.join(rel);
+        let formatted = std::fs::read_to_string(&path).unwrap() != MESSY;
+        let v = check(root, &path);
+        eprintln!("{}: mix format {formatted}, check {v:?}", path.display());
+        assert!(!matches!(v, Verdict::Unknown(_)), "{v:?}");
+        assert_eq!(
+            formatted,
+            v == Verdict::Included,
+            "{rel} in {}",
+            root.display()
+        );
+    }
+}

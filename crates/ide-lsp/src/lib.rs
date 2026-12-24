@@ -26,10 +26,12 @@ mod convert;
 mod launch;
 pub mod pos;
 pub mod provision;
+mod sanity;
 mod session;
 pub mod transport;
 pub mod types;
 pub mod uri;
+mod watchdog;
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +50,7 @@ pub use types::{
     Event, Failure, FileChange, FileDiagnostics, FileEdits, FormatOptions, Hover, Location,
     LspError, MessageLevel, Progress, Severity, Status, TextChange, TextEdit,
 };
+pub use watchdog::WatchdogPolicy;
 
 /// The LSP protocol types this crate uses (for [`Session::request_raw`] callers and
 /// [`Capabilities::raw`]).

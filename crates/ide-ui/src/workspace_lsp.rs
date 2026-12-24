@@ -402,6 +402,11 @@ impl Workspace {
                 ExpertState::Downloading(_) => "Downloading Expert (SHA-256 verified).".into(),
                 ExpertState::Starting => "Expert is starting.".into(),
                 ExpertState::Busy(t, _) => format!("Expert is working: {t}.").into(),
+                ExpertState::Stuck(why) => format!(
+                    "Expert is still running, but {why}. Restart it to get definitions, \
+                     completion and diagnostics back; editing works either way."
+                )
+                .into(),
                 ExpertState::Ready => "Expert is ready: definitions, hover, completion and \
                                        diagnostics work."
                     .into(),

@@ -56,6 +56,7 @@
 //! enforcement, provisional model, probe, re-probe, GUI integration). The GUI contract is
 //! in `crates/ide-mix/README.md`.
 
+pub mod child_env;
 pub mod decl;
 pub mod deps_build;
 pub mod doctor;
