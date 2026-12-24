@@ -619,6 +619,7 @@ impl Workspace {
                     StatusEvent::Warm => this.warm_status_clicked(cx),
                     StatusEvent::Lint => this.show_problems(window, cx),
                     StatusEvent::NoticeAction => this.undo_delete(window, cx),
+                    StatusEvent::Watching => this.watching_clicked(cx),
                 },
             ),
             // Quitting: save the project tree for the next open (P-06: the folder's
@@ -640,6 +641,11 @@ impl Workspace {
                     // off the UI thread.
                     this.editors
                         .update(cx, |e, cx| e.recheck_on_focus(window, cx));
+                    // The tree too, for what the watcher missed (a watch limit, a remounted
+                    // folder; ADR 1150): one `stat` unless watching is limited.
+                    if let Some(fs) = &this.fs {
+                        fs.rescan();
+                    }
                 }
             }),
             // Light/dark follows the OS when the theme setting is System (B-07, ADR 0452).
@@ -996,6 +1002,57 @@ impl Workspace {
                 log::warn!("files: {w}");
                 self.status.update(cx, |s, cx| s.notice(w.into(), cx));
             }
+            WorkspaceEvent::Watching(limit) => {
+                match limit {
+                    Some(l) => log::warn!("files: {l}; rechecking on focus instead"),
+                    None => log::info!("files: every folder is watched again"),
+                }
+                self.status.update(cx, |s, cx| {
+                    s.set_watching(limit, cx);
+                    if limit.is_some() {
+                        s.notice(
+                            "File watching is limited: changes in some folders show when the \
+                             window regains focus"
+                                .into(),
+                            cx,
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    /// The "File watching limited" item: how to raise the limit, with the command copied
+    /// (ADR 1150). Iridis never changes system settings itself.
+    fn watching_clicked(&mut self, cx: &mut Context<Self>) {
+        use ide_fs::watch::WatchLimit;
+        let Some(limit) = self.status.read(cx).watching() else {
+            return;
+        };
+        let (msg, command) = match limit {
+            WatchLimit::Watches => (
+                "Linux's file watch limit per user is reached. Copied a command that raises \
+                 it; add the setting to /etc/sysctl.d to keep it",
+                Some("sudo sysctl fs.inotify.max_user_watches=524288"),
+            ),
+            WatchLimit::Instances => (
+                "Linux's file watcher limit per user is reached (other apps hold watchers). \
+                 Copied a command that raises it; add the setting to /etc/sysctl.d to keep it",
+                Some("sudo sysctl fs.inotify.max_user_instances=1024"),
+            ),
+            WatchLimit::OpenFiles => (
+                "Iridis has too many files open to watch the folder. Raise the open-file \
+                 limit (ulimit -n) and open the folder again",
+                None,
+            ),
+        };
+        if let Some(c) = command {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(c.to_owned()));
+        }
+        self.status
+            .update(cx, |s, cx| s.notice_long(SharedString::new_static(msg), cx));
+        if let Some(fs) = &self.fs {
+            fs.rescan();
         }
     }
 
@@ -1111,6 +1168,7 @@ impl Workspace {
                 );
                 self.walk_ms = walk_ms;
                 perf::mark(Phase::ProjectWalked);
+                self.sweep_temp_files(&tree, cx);
                 self.set_tree(tree, window, cx);
                 self.index_after_first_tree(cx);
             }

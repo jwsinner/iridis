@@ -1218,6 +1218,36 @@ fn mid_save(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         ));
     };
     notes.push(format!("after the kill the file holds {which}, whole"));
+    // JB-17 (ADR 1151): the temporary file the kill left, aged past the sweep's threshold
+    // (as if the restart came later), is gone after the restart: removed when identical to
+    // the file, else in the trash (a scratch one, never the user's).
+    let temps = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with(".big.txt.iridis-save-"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let left = temps(&project.join("priv"));
+    for t in &left {
+        let aged = std::time::SystemTime::now() - Duration::from_secs(11 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(t)
+            .and_then(|f| f.set_modified(aged))
+            .map_err(|e| format!("{}: {e}", t.display()))?;
+    }
+    notes.push(format!("temporary files left by the kill: {}", left.len()));
+    let xdg = env.work.join("mid-save-xdg");
+    std::fs::create_dir_all(&xdg).map_err(|e| e.to_string())?;
+    spec.env.push(("XDG_DATA_HOME".into(), s(&xdg)));
     let mut b = App::start(&spec, 1)?;
     let root = s(&project);
     let r = b
@@ -1226,6 +1256,19 @@ fn mid_save(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         })
         .map(drop)
         .and_then(|()| {
+            if !left.is_empty() {
+                let end = std::time::Instant::now() + MIN;
+                while !temps(&project.join("priv")).is_empty() {
+                    if std::time::Instant::now() > end {
+                        return Err(format!(
+                            "the stale temporary files are still there after the restart: {:?}",
+                            temps(&project.join("priv"))
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                notes.push("the restart swept them".into());
+            }
             // The unsaved text may be offered: decide later, so the quit is clean.
             if b.wait_find("id:recovery-later", Duration::from_secs(5))
                 .is_ok()

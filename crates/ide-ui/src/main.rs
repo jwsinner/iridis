@@ -93,8 +93,13 @@ fn main() {
         // and nothing below has run), so nothing reads the environment concurrently.
         unsafe { std::env::set_var(k, v) };
     }
+    // Before any thread: a Finder launch gets 256 descriptors (ZED-23, ADR 1150).
+    let nofile = ide_proc::raise_open_file_limit();
     logging::init();
     log::info!("Iridis {} starting", env!("CARGO_PKG_VERSION"));
+    if let Some((before, after)) = nofile.filter(|(b, a)| b != a) {
+        log::info!("open-file limit raised from {before} to {after}");
+    }
     if arenas {
         log::info!("memory: malloc arenas limited to {}", memory::ARENA_MAX);
     }

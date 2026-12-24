@@ -51,9 +51,10 @@ pub fn open(root: &Path) -> FsHandle {
         cache: TreeCache::new(tree_cache_dir()),
         source: Box::new(Restat),
     };
+    let home = std::env::home_dir();
     let ws = FsWorkspace::open_with(
         root,
-        WalkOptions::default(),
+        walk_options(root, home.as_deref()),
         WatchConfig::default(),
         Some(persist),
         move || {
@@ -93,5 +94,67 @@ pub fn first_tree(h: &FsHandle, timeout: Duration) -> (Walked, Vec<WorkspaceEven
                 return ((Err(why), 0.0), early);
             }
         }
+    }
+}
+
+/// Folders of a home directory that start unloaded when the home directory itself (or a
+/// folder above it) is opened (ZED-23, ADR 1150): caches and toolchains that hold most of
+/// its files, and on macOS the folders whose reading asks for the user's permission
+/// (Desktop, Documents, Downloads, the photo and music libraries, other apps' data). They
+/// are listed, and load when expanded.
+pub const HOME_LAZY_DIRS: &[&str] = &[
+    "Library",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Pictures",
+    "Movies",
+    "Music",
+    "Applications",
+    "Public",
+    ".cache",
+    ".local",
+    ".cargo",
+    ".rustup",
+    ".npm",
+    ".asdf",
+    ".mix",
+    ".hex",
+    "snap",
+    "go",
+    "AppData",
+];
+
+/// The walk for `root`: the defaults, plus [`HOME_LAZY_DIRS`] when `root` is the home
+/// directory or contains it.
+pub fn walk_options(root: &Path, home: Option<&Path>) -> WalkOptions {
+    let mut o = WalkOptions::default();
+    if home.is_some_and(|h| h.starts_with(root)) {
+        o.lazy_dirs
+            .extend(HOME_LAZY_DIRS.iter().map(|d| (*d).to_owned()));
+    }
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::walk_options;
+    use std::path::Path;
+
+    /// Opening `~` walked everything under it on main: on macOS that read Documents,
+    /// Pictures and `~/Library`, so the system asked for permission once per folder, and
+    /// everywhere the caches filled the 250,000-entry budget.
+    #[test]
+    fn a_home_folder_starts_with_its_big_and_private_folders_unloaded() {
+        let home = Path::new("/home/someone");
+        for root in ["/home/someone", "/home", "/"] {
+            let o = walk_options(Path::new(root), Some(home));
+            for d in ["Library", "Documents", ".cache", "node_modules"] {
+                assert!(o.lazy_dirs.iter().any(|l| l == d), "{root}: {d}");
+            }
+        }
+        let o = walk_options(Path::new("/home/someone/code/app"), Some(home));
+        assert!(!o.lazy_dirs.iter().any(|l| l == "Documents"));
+        assert_eq!(o.lazy_dirs, ide_fs::WalkOptions::default().lazy_dirs);
     }
 }

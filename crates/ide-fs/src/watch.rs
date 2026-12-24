@@ -49,6 +49,9 @@ pub struct WatchConfig {
     pub max_dirs: usize,
     /// Capacity of the queue between the OS watcher thread and the debounce thread.
     pub queue: usize,
+    /// Refuse directory watches beyond this many, as the OS limit would (tests and
+    /// diagnostics: the real limit is per user and system-wide). `None`: only the OS's.
+    pub watch_cap: Option<usize>,
 }
 
 impl Default for WatchConfig {
@@ -59,6 +62,7 @@ impl Default for WatchConfig {
             max_paths: 2048,
             max_dirs: 256,
             queue: 16 * 1024,
+            watch_cap: None,
         }
     }
 }
@@ -150,9 +154,66 @@ pub const WATCH_MODE: WatchMode = if cfg!(any(target_os = "linux", target_os = "
     WatchMode::Recursive
 };
 
+/// Which OS limit stopped the watcher: changes in some folders are then not reported, and
+/// the tree is checked again when the window regains focus instead (VSC-12, ADR 1150).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchLimit {
+    /// The number of watches per user (Linux `fs.inotify.max_user_watches`).
+    Watches,
+    /// The number of watchers per user (Linux `fs.inotify.max_user_instances`).
+    Instances,
+    /// The process's open-file limit (`ulimit -n`; Windows and macOS hold a handle or
+    /// stream per watcher too).
+    OpenFiles,
+}
+
+impl std::fmt::Display for WatchLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            WatchLimit::Watches => "OS file watch limit reached (fs.inotify.max_user_watches)",
+            WatchLimit::Instances => {
+                "OS file watcher limit reached (fs.inotify.max_user_instances)"
+            }
+            WatchLimit::OpenFiles => "too many open files to watch the folder",
+        })
+    }
+}
+
+impl std::error::Error for WatchLimit {}
+
+impl WatchLimit {
+    /// The limit an I/O error from the watcher stands for, if it is one.
+    pub fn of(e: &io::Error) -> Option<WatchLimit> {
+        if let Some(l) = e.get_ref().and_then(|x| x.downcast_ref::<WatchLimit>()) {
+            return Some(*l);
+        }
+        match e.raw_os_error() {
+            // ENOSPC from inotify_add_watch.
+            Some(28) if cfg!(any(target_os = "linux", target_os = "android")) => {
+                Some(WatchLimit::Watches)
+            }
+            // EMFILE from inotify_init1 is the per-user instance limit or this process's
+            // descriptors: if a file still opens, it was the former.
+            Some(24) if cfg!(any(target_os = "linux", target_os = "android")) => {
+                Some(match std::fs::File::open("/dev/null") {
+                    Ok(_) => WatchLimit::Instances,
+                    Err(_) => WatchLimit::OpenFiles,
+                })
+            }
+            Some(23 | 24) if cfg!(unix) => Some(WatchLimit::OpenFiles),
+            // ERROR_TOO_MANY_OPEN_FILES.
+            Some(4) if cfg!(windows) => Some(WatchLimit::OpenFiles),
+            _ => None,
+        }
+    }
+}
+
 enum Raw {
     Event(Event),
     Filter(Filter),
+    /// Look at the stop and overflow flags now (sent by `Drop` and after an overflow, so
+    /// an idle debounce thread blocks without a timeout instead of polling).
+    Wake,
 }
 
 /// Paths whose events are dropped before coalescing (unloaded subtrees), except exact
@@ -203,6 +264,7 @@ pub struct FsWatcher {
     stats: Arc<WatchStats>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    watch_cap: Option<usize>,
 }
 
 impl FsWatcher {
@@ -215,6 +277,7 @@ impl FsWatcher {
         sink: impl FnMut(FsBatch) + Send + 'static,
     ) -> io::Result<FsWatcher> {
         let (tx, rx) = sync_channel::<Raw>(config.queue.max(16));
+        let watch_cap = config.watch_cap;
         let stats = Arc::new(WatchStats::default());
         let overflow = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
@@ -233,6 +296,9 @@ impl FsWatcher {
                 Err(TrySendError::Full(_)) => {
                     handler_stats.dropped.fetch_add(1, Ordering::Relaxed);
                     handler_overflow.store(true, Ordering::Release);
+                    // After the store: if this fails too, the queue still holds events the
+                    // debounce thread receives after it, and it checks the flag then.
+                    let _ = handler_tx.try_send(Raw::Wake);
                 }
                 Err(TrySendError::Disconnected(_)) => {}
             }
@@ -262,6 +328,7 @@ impl FsWatcher {
             stats,
             stop,
             thread: Some(thread),
+            watch_cap,
         };
         let mode = match WATCH_MODE {
             WatchMode::PerDirectory => RecursiveMode::NonRecursive,
@@ -355,13 +422,35 @@ impl FsWatcher {
         self.run_ops(ops, added)
     }
 
-    fn run_ops(&mut self, ops: Vec<PathOp>, added: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {
+    fn run_ops(
+        &mut self,
+        mut ops: Vec<PathOp>,
+        mut added: Vec<PathBuf>,
+    ) -> io::Result<Vec<PathBuf>> {
+        // The test cap stands in for the OS limit: the watches past it fail the way
+        // inotify's ENOSPC does, after the ones before it were added.
+        let mut capped = false;
+        if let Some(cap) = self.watch_cap {
+            let mut over = self.watched.len().saturating_sub(cap);
+            while over > 0 {
+                let Some(i) = ops.iter().rposition(|o| matches!(o, PathOp::Watch(..))) else {
+                    break;
+                };
+                if let PathOp::Watch(p, _) = ops.remove(i) {
+                    self.watched.remove(&p);
+                    added.retain(|a| *a != p);
+                }
+                over -= 1;
+                capped = true;
+            }
+        }
         let result = if ops.is_empty() {
             Ok(())
         } else {
             self.watcher.update_paths(ops)
         };
         match result {
+            Ok(()) if capped => Err(io::Error::other(WatchLimit::Watches)),
             Ok(()) => Ok(added),
             Err(e) => {
                 // Watches not added are not watched (unwatches not done stay watched,
@@ -393,8 +482,10 @@ impl FsWatcher {
 impl Drop for FsWatcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        // An idle debounce thread blocks without a timeout: wake it. A full queue wakes it
+        // anyway.
+        let _ = self.tx.try_send(Raw::Wake);
         if let Some(t) = self.thread.take() {
-            // The thread wakes within its poll interval.
             let _ = t.join();
         }
     }
@@ -406,9 +497,7 @@ fn to_io(e: notify::Error) -> io::Error {
         notify::ErrorKind::PathNotFound => {
             io::Error::new(io::ErrorKind::NotFound, "path not found")
         }
-        notify::ErrorKind::MaxFilesWatch => {
-            io::Error::other("OS file watch limit reached (fs.inotify.max_user_watches)")
-        }
+        notify::ErrorKind::MaxFilesWatch => io::Error::other(WatchLimit::Watches),
         _ => io::Error::other(e),
     }
 }
@@ -655,13 +744,18 @@ fn debounce_loop(
         filter: Filter::default(),
         p: Pending::default(),
     };
-    let idle_poll = Duration::from_millis(100);
     loop {
         if stop.load(Ordering::Acquire) {
             return;
         }
-        let wait = l.due(Instant::now()).unwrap_or(idle_poll).min(idle_poll);
-        match rx.recv_timeout(wait) {
+        // Idle (nothing pending): block until the next event, filter or wake, with no
+        // timer, so an idle project costs no wakeups (ZED-22). Otherwise wait until the
+        // batch is due.
+        let got = match l.due(Instant::now()) {
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(wait) => rx.recv_timeout(wait),
+        };
+        match got {
             Ok(raw) => {
                 let mut raw = Some(raw);
                 // Drain what is queued without re-checking timers per event.
@@ -669,6 +763,7 @@ fn debounce_loop(
                     match r {
                         Raw::Event(ev) => l.add(ev),
                         Raw::Filter(f) => l.filter = f,
+                        Raw::Wake => {}
                     }
                     raw = rx.try_recv().ok();
                 }

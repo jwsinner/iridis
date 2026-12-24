@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use crate::snapshot::{self, ChangeSource, ColdReason, Outcome, Restat, TreeCache};
 use crate::walk::{DirtyDir, EntryId, ProjectTree, Refresh, WalkOptions, walk_with_rules};
-use crate::watch::{Filter, FsBatch, FsChange, FsWatcher, WATCH_MODE, WatchConfig, WatchMode};
+use crate::watch::{
+    Filter, FsBatch, FsChange, FsWatcher, WATCH_MODE, WatchConfig, WatchLimit, WatchMode,
+};
 
 /// What the workspace thread reports.
 #[derive(Debug)]
@@ -32,8 +34,13 @@ pub enum WorkspaceEvent {
     Tree(Arc<ProjectTree>),
     /// Changes on disk; pass to [`crate::docs::decide_batch`] for open documents.
     Changes(FsBatch),
-    /// Something the user should know (watch limit reached, root unreadable).
+    /// Something the user should know (root unreadable, a watch that failed).
     Warning(String),
+    /// Whether an OS limit keeps some folders unwatched (`Some`, VSC-12; ADR 1150), or
+    /// every folder is watched again (`None`, sent only after a `Some`). While limited,
+    /// [`FsWorkspace::rescan`] checks the whole tree; the UI calls it when the window
+    /// regains focus.
+    Watching(Option<WatchLimit>),
 }
 
 enum Cmd {
@@ -42,6 +49,7 @@ enum Cmd {
     Unload(EntryId),
     Refresh(PathBuf),
     Keep(Vec<PathBuf>),
+    Rescan,
     Stop,
 }
 
@@ -160,6 +168,15 @@ impl FsWorkspace {
     pub fn keep_watching(&self, paths: Vec<PathBuf>) {
         let _ = self.tx.send(Cmd::Keep(paths));
     }
+
+    /// The window regained focus: catch up on what the watcher could not report (ADR 1150).
+    /// One `stat` of the root, which finds a root that went away and came back (a
+    /// remounted volume: the old watches watch nothing) and starts watching it again.
+    /// While watching is limited ([`WorkspaceEvent::Watching`]), every loaded directory is
+    /// stated too and changed ones are read again. Otherwise nothing.
+    pub fn rescan(&self) {
+        let _ = self.tx.send(Cmd::Rescan);
+    }
 }
 
 impl Drop for FsWorkspace {
@@ -212,12 +229,99 @@ struct State {
     watcher: Option<FsWatcher>,
     keep: Vec<PathBuf>,
     ev: Sender<WorkspaceEvent>,
+    /// The OS limit that last stopped a watch, until a full sync succeeds.
+    limited: Option<WatchLimit>,
+    /// The root's identity when its watch was added (Unix: device and inode).
+    root_id: Option<(u64, u64)>,
+    /// Kept paths that are symbolic links, with their real file (ZED-25): a change of the
+    /// real file is reported for the link, the path the tab has.
+    links: Vec<(PathBuf, PathBuf)>,
+}
+
+/// The root's identity: a volume unmounted and mounted again, or a folder moved away and
+/// replaced, has a new one, and watches on the old one report nothing.
+fn root_id(root: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(root).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(root).ok().map(|_| (0, 0))
+    }
 }
 
 impl State {
     fn publish(&self, e: WorkspaceEvent, wake: &dyn Fn()) {
         let _ = self.ev.send(e);
         wake();
+    }
+
+    /// A watcher error: an OS limit makes the workspace limited (reported once); anything
+    /// else is a warning.
+    fn watch_error(&mut self, e: &std::io::Error, wake: &dyn Fn()) {
+        match WatchLimit::of(e) {
+            Some(l) => {
+                if self.limited.is_none() {
+                    self.publish(WorkspaceEvent::Watching(Some(l)), wake);
+                }
+                self.limited = Some(l);
+            }
+            None => self.publish(WorkspaceEvent::Warning(e.to_string()), wake),
+        }
+    }
+
+    /// Finds the kept paths that are symbolic links and watches their real files when no
+    /// folder watch covers them (outside the project, ZED-25). Their changes are reported
+    /// for the link ([`link_changes`](Self::link_changes)).
+    fn follow_links(&mut self) {
+        let root = std::fs::canonicalize(self.tree.root()).ok();
+        self.links = self
+            .keep
+            .iter()
+            .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
+            .filter_map(|p| Some((p.clone(), std::fs::canonicalize(p).ok()?)))
+            .collect();
+        if let Some(w) = &mut self.watcher {
+            for (_, real) in &self.links {
+                if root.as_ref().is_none_or(|r| !real.starts_with(r)) {
+                    let _ = w.watch_file(real);
+                }
+            }
+        }
+    }
+
+    /// Adds a change of the link for each kept link whose real file the batch touches, and
+    /// watches a replaced real file again (an atomic replace ends a file's own watch).
+    fn link_changes(&mut self, b: &mut FsBatch) {
+        if self.links.is_empty() {
+            return;
+        }
+        let root = std::fs::canonicalize(self.tree.root()).ok();
+        let mut added = false;
+        for (link, real) in &self.links {
+            if b.touches(real) && !b.touches(link) {
+                b.changes.push(FsChange::Modified(link.clone()));
+                added = true;
+                if let Some(w) = &mut self.watcher
+                    && root.as_ref().is_none_or(|r| !real.starts_with(r))
+                {
+                    let _ = w.watch_file(real);
+                }
+            }
+        }
+        if added {
+            b.changes
+                .sort_by(|a, c| a.paths().next().cmp(&c.paths().next()));
+        }
+    }
+
+    /// A sync that added every watch it wanted ends a limit.
+    fn watch_ok(&mut self, wake: &dyn Fn()) {
+        if self.limited.take().is_some() {
+            self.publish(WorkspaceEvent::Watching(None), wake);
+        }
     }
 
     /// Refreshes `dirty` and installs the result.
@@ -235,6 +339,8 @@ impl State {
     /// it changed. A refreshed tree's watches follow its [`ProjectTree::delta`], so the cost
     /// is the directories that changed, not the tree's size.
     fn install(&mut self, mut next: ProjectTree, wake: &dyn Fn()) {
+        let mut failed = None;
+        let mut synced_all = false;
         if let Some(w) = &mut self.watcher {
             let mut filter = !next.delta().incremental || next.delta().unloaded_changed;
             let mut full = !next.delta().incremental;
@@ -247,9 +353,14 @@ impl State {
                 } else {
                     w.apply_delta(next.delta())
                 } {
-                    Ok(a) => a,
+                    Ok(a) => {
+                        if full {
+                            synced_all = true;
+                        }
+                        a
+                    }
                     Err(e) => {
-                        let _ = self.ev.send(WorkspaceEvent::Warning(e.to_string()));
+                        failed = Some(e);
                         Vec::new()
                     }
                 };
@@ -279,6 +390,11 @@ impl State {
             if WATCH_MODE == WatchMode::Recursive && filter {
                 w.set_filter(Filter::for_tree(&next, &self.keep));
             }
+        }
+        match failed {
+            Some(e) => self.watch_error(&e, wake),
+            None if synced_all => self.watch_ok(wake),
+            None => {}
         }
         let changed = !next.same_content(&self.tree);
         self.tree = Arc::new(next);
@@ -320,10 +436,12 @@ fn run(
     };
     let mut watcher = None;
     let mut warning = None;
+    let mut root_seen = None;
     if WATCH_MODE == WatchMode::Recursive {
+        root_seen = root_id(&root);
         match start_watcher() {
             Ok(w) => watcher = Some(w),
-            Err(e) => warning = Some(e.to_string()),
+            Err(e) => warning = Some(e),
         }
     }
     let repo = snapshot::discover_rules(&root, &opts);
@@ -369,9 +487,10 @@ fn run(
     let _ = ev.send(WorkspaceEvent::Tree(tree.clone()));
     wake();
     if WATCH_MODE == WatchMode::PerDirectory && watcher.is_none() {
+        root_seen = root_id(&root);
         match start_watcher() {
             Ok(w) => watcher = Some(w),
-            Err(e) => warning = Some(e.to_string()),
+            Err(e) => warning = Some(e),
         }
     }
     let mut st = State {
@@ -379,9 +498,20 @@ fn run(
         watcher,
         keep: Vec::new(),
         ev,
+        limited: None,
+        root_id: root_seen,
+        links: Vec::new(),
     };
-    if let Some(w) = warning {
-        st.publish(WorkspaceEvent::Warning(w), wake);
+    if let Some(e) = warning {
+        // No watcher at all: limited until a rescan can start one.
+        let e = if WatchLimit::of(&e).is_some() {
+            e
+        } else {
+            let mut m = String::from("files are not watched: ");
+            m.push_str(&e.to_string());
+            std::io::Error::other(m)
+        };
+        st.watch_error(&e, wake);
     }
     // Initial watch sync. Per-directory watches exist only after the first tree. After a
     // walk every directory is re-read once when its watch is added (inside `install`).
@@ -393,7 +523,7 @@ fn run(
             if let Some(w) = st.watcher.as_mut()
                 && let Err(e) = w.sync_dirs(&st.tree)
             {
-                st.publish(WorkspaceEvent::Warning(e.to_string()), wake);
+                st.watch_error(&e, wake);
             }
             match Restat.changes(&st.tree, None) {
                 snapshot::Changes::Dirs { dirty, .. } => st.apply(&dirty, wake),
@@ -427,7 +557,8 @@ fn run(
                 save(&mut persist, &st.tree);
                 return;
             }
-            Cmd::Batch(b) => {
+            Cmd::Batch(mut b) => {
+                st.link_changes(&mut b);
                 let dirty = dirty_dirs(&st.tree, &b);
                 st.apply(&dirty, wake);
                 // A kept file outside the tree is watched by itself (its inode, on Linux): an
@@ -469,8 +600,54 @@ fn run(
                     st.apply(&[d], wake);
                 }
             }
+            Cmd::Rescan => {
+                let now = root_id(st.tree.root());
+                if now.is_some() && (now != st.root_id || st.watcher.is_none()) {
+                    // The root came back as a new folder (a remount), or no watcher could be
+                    // started: watch it afresh and read it all again. Open documents are
+                    // checked by a batch covering the root.
+                    st.watcher = None;
+                    st.root_id = now;
+                    match start_watcher() {
+                        Ok(w) => st.watcher = Some(w),
+                        Err(e) => st.watch_error(&e, wake),
+                    }
+                    if let Ok(mut t) = st.tree.refresh(&[DirtyDir {
+                        dir: EntryId::ROOT,
+                        mode: Refresh::Deep,
+                    }]) {
+                        // A full sync and filter for the new watcher, whose watch set is
+                        // empty; a sync that adds every watch ends a limit.
+                        t.forget_delta();
+                        st.install(t, wake);
+                    }
+                    for p in &st.keep {
+                        if let Some(w) = &mut st.watcher
+                            && st.tree.find(p).is_none()
+                        {
+                            let _ = w.watch_file(p);
+                        }
+                    }
+                    let batch = FsBatch {
+                        changes: Vec::new(),
+                        rescan: vec![st.tree.root().to_path_buf()],
+                    };
+                    st.publish(WorkspaceEvent::Changes(batch), wake);
+                } else if st.limited.is_some() {
+                    match Restat.changes(&st.tree, None) {
+                        snapshot::Changes::Dirs { dirty, .. } => st.apply(&dirty, wake),
+                        snapshot::Changes::Gap => {}
+                    }
+                    // Try the missing watches again (the limit may have been raised).
+                    let t = (*st.tree).clone();
+                    let mut t = t;
+                    t.forget_delta();
+                    st.install(t, wake);
+                }
+            }
             Cmd::Keep(paths) => {
                 st.keep = paths;
+                st.follow_links();
                 if let Some(w) = &mut st.watcher {
                     if WATCH_MODE == WatchMode::Recursive {
                         w.set_filter(Filter::for_tree(&st.tree, &st.keep));

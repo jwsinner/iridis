@@ -57,8 +57,31 @@ fn is_path_byte(b: u8) -> bool {
         || matches!(
             b,
             b'_' | b'-' | b'.' | b'/' | b'\\' | b'@' | b'+' | b'~' | b'%'
+                // In file names (ZED-32: `test (1).ex`, `[id].ex`, `notes#2.ex`); an
+                // opening bracket the path does not close is cut off (`trim_open`).
+                | b'(' | b')' | b'[' | b']' | b'#'
         )
         || b >= 0x80
+}
+
+/// Moves `start` past opening brackets that `text[start..end]` does not close, so
+/// `(lib/x.ex:3)` links `lib/x.ex` and `(1).ex` keeps its own. Linear in the path.
+fn trim_open(b: &[u8], mut start: usize, end: usize) -> usize {
+    let path = &b[start..end];
+    let count = |c: u8| path.iter().filter(|&&x| x == c).count();
+    let (mut paren, mut square) = (
+        count(b'(') as isize - count(b')') as isize,
+        count(b'[') as isize - count(b']') as isize,
+    );
+    while start < end {
+        match b[start] {
+            b'(' if paren > 0 => paren -= 1,
+            b'[' if square > 0 => square -= 1,
+            _ => break,
+        }
+        start += 1;
+    }
+    start
 }
 
 fn digits(b: &[u8], from: usize) -> (usize, u32) {
@@ -87,6 +110,7 @@ pub fn find(text: &str, out: &mut Vec<Link>) {
         while start > 0 && is_path_byte(b[start - 1]) {
             start -= 1;
         }
+        start = trim_open(b, start, colon);
         // A Windows drive letter (`C:\` or `C:/`).
         if start >= 2
             && b[start - 1] == b':'
@@ -272,6 +296,46 @@ fn is_absolute(p: &str) -> bool {
             && matches!(b[2], b'/' | b'\\'))
 }
 
+/// A relative path with spaces in its name (ZED-32: `lib/my file.ex:3`): the link starts
+/// after the last space, so when that is no file, the words before it are tried, nearest
+/// first, up to [`WIDEN_WORDS`], in the process's folder and the project.
+fn widened(
+    text: &str,
+    link: &Link,
+    roots: &Roots,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let b = text.as_bytes();
+    let end = link.path.end;
+    let mut start = link.path.start;
+    for _ in 0..WIDEN_WORDS {
+        if start < 2 || b[start - 1] != b' ' || !is_path_byte(b[start - 2]) {
+            return None;
+        }
+        start -= 1;
+        while start > 0 && is_path_byte(b[start - 1]) {
+            start -= 1;
+        }
+        let from = trim_open(b, start, end);
+        let rel = &text[from..end];
+        let rel = rel.strip_prefix("./").unwrap_or(rel);
+        let found = if is_absolute(rel) {
+            Some(PathBuf::from(rel)).filter(|p| exists(p))
+        } else {
+            [roots.cwd.join(rel), roots.root.join(rel)]
+                .into_iter()
+                .find(|p| exists(p))
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// Words before a link tried for a file name with spaces.
+const WIDEN_WORDS: usize = 4;
+
 /// Resolves `link` (found in `text`) against `roots`; `exists` says whether a file exists.
 /// `None` if no candidate exists.
 pub fn resolve(
@@ -319,7 +383,10 @@ pub fn resolve(
             candidates.push(dir.join(rel));
         }
     }
-    let path = candidates.into_iter().find(|p| exists(p))?;
+    let path = match candidates.into_iter().find(|p| exists(p)) {
+        Some(p) => p,
+        None => widened(text, link, roots, exists)?,
+    };
     let path = normalize(&path);
     let origin = classify(&path, roots);
     Some(Target {
@@ -493,6 +560,75 @@ mod tests {
         find(line, &mut v);
         let exists = |p: &Path| files.iter().any(|f| Path::new(f) == p);
         resolve(line, &v[0], &roots(), &exists)
+    }
+
+    /// ZED-32: file names with spaces, brackets and `#`. On main `test (1).ex:3` and
+    /// `[id].ex:2` were no link at all (the bracket ended the path, leaving `.ex`), and
+    /// `my file.ex:3` linked `file.ex`, which is no file. Brackets around a location are
+    /// still not part of it.
+    #[test]
+    fn odd_file_names_link_and_resolve() {
+        let one = |line: &str, file: &str| {
+            let t = target(line, &[file]).unwrap_or_else(|| panic!("{line}: no target"));
+            assert_eq!(t.path, PathBuf::from(file), "{line}");
+            t
+        };
+        one(
+            "    lib/web/test (1).ex:3: Web.f/0",
+            "/p/apps/web/lib/web/test (1).ex",
+        );
+        one("lib/live/[id].ex:2", "/p/apps/web/lib/live/[id].ex");
+        one("notes#2.ex:4", "/p/apps/web/notes#2.ex");
+        let t = one(
+            "** (CompileError) lib/my file.ex:3:7: undefined",
+            "/p/lib/my file.ex",
+        );
+        assert_eq!((t.line, t.column), (3, Some(7)));
+        one("lib/a b c.ex:1", "/p/apps/web/lib/a b c.ex");
+        one(
+            "/home/u/My Project/lib/x.ex:9",
+            "/home/u/My Project/lib/x.ex",
+        );
+        // Brackets around the location are not in the path.
+        assert_eq!(links("warning (lib/a.ex:3)")[0].0, "lib/a.ex:3");
+        assert_eq!(links("[lib/a.ex:3]")[0].0, "lib/a.ex:3");
+        one("see (lib/web/a.ex:3)", "/p/apps/web/lib/web/a.ex");
+        // Nothing found: still no target, and the frame's app prefix is not a file name.
+        assert!(target("lib/nope here.ex:1", &[]).is_none());
+        let t = target(
+            "(core 0.1.0) lib/core/x.ex:3: Core.X.f/0",
+            &["/p/apps/core/lib/core/x.ex"],
+        )
+        .unwrap();
+        assert_eq!(t.path, PathBuf::from("/p/apps/core/lib/core/x.ex"));
+    }
+
+    /// ZED-29: lines built to make a link scanner backtrack stay linear: a megabyte of
+    /// URL-like text with brackets, of brackets before a location, and of colons.
+    #[test]
+    #[allow(clippy::disallowed_macros)] // HOT-OK: tests only
+    fn pathological_lines_scan_in_linear_time() {
+        let budget = if cfg!(debug_assertions) {
+            std::time::Duration::from_millis(1500)
+        } else {
+            std::time::Duration::from_millis(50)
+        };
+        let lines = [
+            format!("http://a{}", "(".repeat(1 << 20)),
+            format!("{}x.ex:1", "(".repeat(1 << 20)),
+            "x.ex:1:".repeat(1 << 17),
+            format!("{}.ex:1", "a b ".repeat(1 << 18)),
+            ":1".repeat(1 << 19),
+        ];
+        for l in &lines {
+            let t = std::time::Instant::now();
+            let mut v = Vec::new();
+            find(l, &mut v);
+            for link in v.iter().take(1000) {
+                let _ = resolve(l, link, &roots(), &|_| false);
+            }
+            assert!(t.elapsed() < budget, "{} bytes: {:?}", l.len(), t.elapsed());
+        }
     }
 
     #[test]

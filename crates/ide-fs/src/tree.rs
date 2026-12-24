@@ -603,6 +603,12 @@ impl ProjectTree {
         &self.delta
     }
 
+    /// Forgets the delta, as for a fresh walk: whoever follows it (a new watcher) takes
+    /// every directory.
+    pub(crate) fn forget_delta(&mut self) {
+        self.delta = TreeDelta::default();
+    }
+
     /// Number of storage chunks (for tests and measurements).
     pub fn chunk_count(&self) -> usize {
         self.chunks.len()
