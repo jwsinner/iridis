@@ -358,6 +358,20 @@ test additions (the journeys' new steps, the tests' shortened engine times).
 | AA-5 (a second Quit, ×, or Open Folder while a leave question is open stacks another question and writes the session again) | Exposed, fixed (ADR 1283) | journey `leave-asks-first` part 3 (main: "2 more question(s) while the quit question was open"); `workspace_leave::tests::one_way_of_leaving_at_a_time` |
 | AA-6 (false "busy": prompt helpers, wrapped shells, `/bin/sh` → `dash`) | Partly exposed. A Nix `.<shell>-wrapped` root: fixed (ADR 1284). `/bin/sh` → `dash`: not on Linux (`comm` is `sh`, checked); on macOS `/bin/sh` `exec`s bash, not done. Prompt helpers (`gitstatusd` under zsh subshells, zsh-async workers): kept busy, as telling them from a real background job would guess | `ide-proc/tests/unix.rs::pty_a_wrapped_shell_at_its_prompt_is_idle` (main: "the wrapped shell at its prompt counted as running a command") |
 
+### Batch AG verdicts (review of batch AD: holding test processes, the restorer)
+Each finding was verified first. "Main" is main's code (b7975ba) with only this branch's
+test additions; for AG-2, main's agent with only the test-only fault point added.
+
+| Finding | Verdict after batch AG | Test (how it failed on main) |
+|---|---|---|
+| AG-1 (a stepping test is never held: stepping into or over a `GenServer.call` from a test times out while the server is paused; stepping the sender releases every test) | Exposed, a regression from AD; fixed (ADR 1340): a test is held whenever another process is paused or stepping from a pause less than 2 s ago | gated `ide-debug/tests/test_run_elixir.rs::a_test_stepping_into_a_genserver_call_waits_while_the_server_is_paused` and `…_over_…` (main: `** (exit) exited in: GenServer.call(…, 1000)`); `a_step_in_the_sender_keeps_the_test_held` (main: "no matching message after 100ms") |
+| AG-2 (a tick that raises after the test-hold work loses its suspends; the test stays suspended after resume) | Exposed with the fault point, fixed (ADR 1341): the tick only marks a re-sync; suspends happen outside the `try` | gated `ide-runtime/tests/debug_rules_elixir.rs::a_tick_that_raised_after_holding_a_test_leaves_it_resumable` (main with the point: `suspended` after the continue) |
+| AG-3 (taken-over modules cost a soft purge and a process scan per module per second) | Exposed, fixed (ADR 1342): the tick uses the restorer's rule; 100k processes, 3 modules: CPU 11.3–12.6 s per 10 s to 32 ms | gated `debug_rules_elixir.rs::adopted_modules_are_not_purged_every_second` (main: 8 and 6 soft purges in 3 s) |
+| AG-4 (a hand-over to a leaving restorer, or a take that gave up, orphans modules) | Exposed (both, with a stand-in and a suspended restorer), fixed (ADR 1343): monitored, acknowledged hand-over and take | gated `debug_rules_elixir.rs::a_restorer_that_was_leaving_loses_no_module` and `a_restorer_too_slow_for_the_next_agent_keeps_its_modules` (main: the disk code never came back) |
+| AG-5 (detach releases the tests before the guard resumes the paused processes) | Exposed, fixed (ADR 1344) | gated `debug_rules_elixir.rs::detach_releases_the_tests_after_the_paused_processes` (main: the held test ran with the debugger slot still `taken`) |
+| AG-6 (a compile failure elsewhere replaces a running async test's pass with Interrupted) | Exposed, fixed (ADR 1345): `StartupFailed` keeps the earlier result | `ide-exunit/tests/catalog.rs::a_compile_failure_elsewhere_keeps_a_running_tests_earlier_result` (main: `(Interrupted, RunSeq(1))` for `(Passed, RunSeq(0))`) |
+| Residual (a test suspended mid on-demand code load could keep the code server waiting) | Not verified, recorded (ADR 1340) | — |
+
 ### Batch AD verdicts (review of the debugger and the test runner)
 Each finding was verified first. "Main" is main's code (222f2fb) with only this branch's
 test additions; for AD-3, main's agent with only the test-only fault hook added.
