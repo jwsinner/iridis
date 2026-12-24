@@ -1,0 +1,4 @@
+# Compiled shader bytecode and its checksums: never convert line endings (a Windows
+# checkout with core.autocrlf=true must keep these bytes, or the hashes fail).
+* -text
+*.cso binary
