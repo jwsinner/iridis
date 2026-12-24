@@ -273,22 +273,7 @@ impl ImportView {
                 .spawn(async move {
                     let path = keymap_path()
                         .ok_or_else(|| "There is no app-data folder to save in".to_owned())?;
-                    // Read again: the file may have changed while the report was open.
-                    let now = std::fs::read_to_string(&path).ok().or(existing);
-                    let text =
-                        report::put_block(now.as_deref(), &crate::keymap::template(), &block)?;
-                    // The safe writer (ADR 1070): a symlinked keymap stays a link.
-                    const OPTS: ide_write::Options = ide_write::Options::new("iridis-import");
-                    std::fs::create_dir_all(path.parent().unwrap_or(&path))
-                        .and_then(|()| ide_write::write(&path, text.as_bytes(), &OPTS))
-                        .map_err(|e| {
-                            format!(
-                                "Could not write {}: {}",
-                                path.display(),
-                                ide_write::describe(&e)
-                            )
-                        })?;
-                    Ok::<_, String>(text)
+                    write_import(&path, existing, &block)
                 })
                 .await;
             match out {
@@ -310,6 +295,40 @@ impl ImportView {
             }
         }));
     }
+}
+
+/// Puts the import's `block` into the keymap at `path` (read again: the file may have
+/// changed while the report was open; `existing` if it cannot be read) and writes it.
+/// Returns the new text. Blocking file I/O.
+fn write_import(
+    path: &std::path::Path,
+    existing: Option<String>,
+    block: &str,
+) -> Result<String, String> {
+    // Under the settings lock, as every change to the app-data files is (ADR 1188).
+    let dir = path.parent().unwrap_or(path);
+    crate::settings::with_lock(dir, || write_import_locked(path, existing, block))
+}
+
+fn write_import_locked(
+    path: &std::path::Path,
+    existing: Option<String>,
+    block: &str,
+) -> Result<String, String> {
+    let now = std::fs::read_to_string(path).ok().or(existing);
+    let text = report::put_block(now.as_deref(), &crate::keymap::template(), block)?;
+    // The safe writer (ADR 1070): a symlinked keymap stays a link.
+    const OPTS: ide_write::Options = ide_write::Options::new("iridis-import");
+    std::fs::create_dir_all(path.parent().unwrap_or(path))
+        .and_then(|()| ide_write::write(path, text.as_bytes(), &OPTS))
+        .map_err(|e| {
+            format!(
+                "Could not write {}: {}",
+                path.display(),
+                ide_write::describe(&e)
+            )
+        })?;
+    Ok(text)
 }
 
 fn file_name(p: Option<&std::path::Path>) -> String {
@@ -897,5 +916,49 @@ impl Render for ImportView {
             }
         };
         div().flex().flex_col().text_ui().child(body)
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    /// Hardening Q (finding 9): the import's read-modify-write of `keymap.txt` takes
+    /// `settings.lock`, as every settings change does. Another writer (another Iridis's
+    /// import) holds the lock, read the file and writes its own line after. On main the
+    /// import did not wait, so whichever wrote last dropped the other's change.
+    #[test]
+    fn the_keymap_import_waits_for_the_settings_lock() {
+        let d = std::env::temp_dir().join(format!("hq-keymap-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join(crate::keymap::FILE);
+        std::fs::write(&path, "iridis-keymap 1\n# keymap\n").unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(d.join("settings.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let p = path.clone();
+        let import =
+            std::thread::spawn(move || super::write_import(&p, None, "vim n ; Iridis: Palette\n"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::write(
+            &path,
+            "iridis-keymap 1\n# keymap\nctrl-k ctrl-x Iridis: Quit\n",
+        )
+        .unwrap();
+        drop(lock);
+        import.join().unwrap().unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            after.contains("ctrl-k ctrl-x Iridis: Quit"),
+            "the other change was lost:\n{after}"
+        );
+        assert!(
+            after.contains("vim n ; Iridis: Palette"),
+            "the import was lost:\n{after}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

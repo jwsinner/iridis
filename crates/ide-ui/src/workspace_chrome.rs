@@ -319,6 +319,37 @@ const SETTINGS_HELP: &str = "\
 /// The help's first line: a file that has it already is left alone.
 const SETTINGS_HELP_MARK: &str = "# Every setting, with its default first.";
 
+/// A settings file written by a palette toggle has no key list yet: adds it once, at the
+/// end, so the file documents every setting (ADR 1023). A file that is not a settings file
+/// this build reads is left alone.
+#[cfg(test)]
+fn add_key_list(dir: &std::path::Path) -> Result<(), String> {
+    // Under the settings lock, as every change to the file is (ADR 1188).
+    crate::settings::with_lock(dir, || add_key_list_locked(dir))
+}
+
+fn add_key_list_locked(dir: &std::path::Path) -> Result<(), String> {
+    let path = dir.join(crate::settings::FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    if text.contains(SETTINGS_HELP_MARK)
+        || crate::settings::Settings::parse_checked(&text).is_none()
+    {
+        return Ok(());
+    }
+    let mut t = text;
+    if !t.ends_with('\n') {
+        t.push('\n');
+    }
+    t.push_str(SETTINGS_HELP);
+    // In place this was a truncate-and-write: a full disk emptied the file.
+    const OPTS: ide_write::Options = ide_write::Options::new("iridis-settings");
+    ide_write::write(&path, t.as_bytes(), &OPTS)
+        .map(|_| ())
+        .map_err(|e| ide_write::describe(&e))
+}
+
 impl Workspace {
     /// Opens `settings.txt` or `keymap.txt` from the app-data directory in an editor tab,
     /// writing a commented starting file first if there is none (one small write, on a
@@ -333,28 +364,20 @@ impl Workspace {
             return;
         };
         let path = dir.join(name);
-        // A settings file written by a palette toggle has no key list yet: add it once, at
-        // the end, so the file documents every setting (ADR 1023).
-        if name == crate::settings::FILE
-            && let Ok(text) = std::fs::read_to_string(&path)
-            && !text.contains(SETTINGS_HELP_MARK)
-            && crate::settings::Settings::parse_checked(&text).is_some()
-        {
-            let mut t = text;
-            if !t.ends_with('\n') {
-                t.push('\n');
-            }
-            t.push_str(SETTINGS_HELP);
-            // In place this was a truncate-and-write: a full disk emptied the file.
-            const OPTS: ide_write::Options = ide_write::Options::new("iridis-settings");
-            if let Err(e) = ide_write::write(&path, t.as_bytes(), &OPTS) {
+        // Both steps under the settings lock (ADR 1188): another Iridis may be writing the
+        // file at this moment, and a starting file must not replace one it just made.
+        let made = crate::settings::with_lock(&dir, || {
+            if name == crate::settings::FILE
+                && let Err(e) = add_key_list_locked(&dir)
+            {
                 log::warn!(
                     "settings: could not add the key list to {}: {e}",
                     path.display()
                 );
             }
-        }
-        if !path.exists() {
+            if path.exists() {
+                return Ok(());
+            }
             let text = if name == crate::keymap::FILE {
                 crate::keymap::template()
             } else {
@@ -363,13 +386,14 @@ impl Workspace {
                 t
             };
             const OPTS: ide_write::Options = ide_write::Options::new("iridis-settings");
-            if let Err(e) = std::fs::create_dir_all(&dir)
-                .and_then(|()| ide_write::write(&path, text.as_bytes(), &OPTS))
-            {
-                let msg = format!("Could not create {}: {e}", path.display());
-                self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
-                return;
-            }
+            ide_write::write(&path, text.as_bytes(), &OPTS)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        if let Err(e) = made {
+            let msg = format!("Could not create {}: {e}", path.display());
+            self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+            return;
         }
         self.open_file(path, None, window, cx);
     }
@@ -416,6 +440,46 @@ impl Workspace {
 #[cfg(test)]
 mod settings_help_tests {
     use super::SETTINGS_HELP;
+
+    /// Hardening Q (finding 9): adding the key list is a read-modify-write of
+    /// `settings.txt`, so it takes `settings.lock` as every other change does. Here another
+    /// writer (another Iridis's palette toggle) holds the lock, read the file before the
+    /// append and writes its change after it. On main the append did not wait: it wrote first,
+    /// and the other writer's file then lacked the key list (or, the other way round, the
+    /// append wrote over the change).
+    #[test]
+    fn the_key_list_waits_for_the_settings_lock() {
+        let d = std::env::temp_dir().join(format!("hq-settings-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join(crate::settings::FILE);
+        let before = crate::settings::Settings::default().to_text();
+        std::fs::write(&file, &before).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(d.join("settings.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let dir = d.clone();
+        let append = std::thread::spawn(move || super::add_key_list(&dir));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The other writer's change, from the text it read under the lock.
+        let mut s = crate::settings::Settings::parse_checked(&before).unwrap();
+        s.vim = true;
+        std::fs::write(&file, s.to_text()).unwrap();
+        drop(lock);
+        append.join().unwrap().unwrap();
+        let after = std::fs::read_to_string(&file).unwrap();
+        let read = crate::settings::Settings::parse_checked(&after).unwrap();
+        assert!(read.vim, "the other writer's change was lost:\n{after}");
+        assert!(
+            after.contains(SETTINGS_HELP),
+            "the key list was lost:\n{after}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// The settings file documents every setting (ADR 1023), and each palette command it
     /// names in brackets exists.

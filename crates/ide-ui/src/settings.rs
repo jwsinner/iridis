@@ -547,8 +547,11 @@ impl Settings {
     }
 }
 
-/// [`Settings::update`] in `dir`, under the cross-process lock `settings.lock`.
-pub(crate) fn update_in(dir: &Path, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
+/// Runs `f` holding the cross-process lock `settings.lock` in `dir` (made if needed). Every
+/// read-modify-write of a file in the app-data folder that another part of the app, or
+/// another Iridis, may change too goes through it: `settings.txt` and `keymap.txt`
+/// (ADR 1188). Blocks until the lock is free: call it off the UI thread.
+pub(crate) fn with_lock<T>(dir: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -558,6 +561,17 @@ pub(crate) fn update_in(dir: &Path, f: impl FnOnce(&mut Settings)) -> Result<(),
         .map_err(|e| format!("cannot open the settings lock: {e}"))?;
     lock.lock()
         .map_err(|e| format!("cannot lock the settings: {e}"))?;
+    let out = f();
+    drop(lock);
+    out
+}
+
+/// [`Settings::update`] in `dir`, under the cross-process lock `settings.lock`.
+pub(crate) fn update_in(dir: &Path, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    with_lock(dir, || update_locked(dir, f))
+}
+
+fn update_locked(dir: &Path, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
     let path = dir.join(FILE);
     let mut s = match std::fs::read(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
