@@ -4260,4 +4260,9 @@ Running log of ticket work, decisions and deviations, newest first.
     - A shell whose prompt keeps a helper running (a zsh theme's `gitstatusd`) or that a wrapper `exec`s under another name counts as running a command, so leaving asks once more than needed.
     - A logout or shutdown on Linux and Windows, `kill` and `docker stop` quit without asking about running work: the unsaved text is kept and offered at the next start, settings are saved, and the running work ends. On macOS a logout asks first.
     - An Expert started by another editor on the same cache folder does not take Iridis's engine lock, so the two can still race; Iridis then shows "Expert: engine failed. Restart?" instead of "ready".
+- **Checks** (Linux):
+  - fmt; `perf check-budgets` (51, valid); xtask tests (134); `check-hot`; `check-private` (2,578 files clean); `known-limitations` (regenerated: the system-end item rewritten) and `--check`; `cargo deny check`: all pass.
+  - Workspace tests without ide-ui: 1,390 passed, 0 failed, 146 ignored (main 1,390). Only ide-ui and xtask changed, so no gated Elixir suite applies.
+  - ide-ui in Docker: clippy with and without `--features driver`: clean; tests 420 passed, 2 ignored (main 416). Journeys 19/19 and crash cases 14/14 (11 + `sigterm-mid-edit`, `sighup-mid-edit`, `display-gone-mid-edit`), each with redaction (load 9–28).
+  - Windows xwin clippy `--all-targets` for ide-ui and xtask: clean. `check-macos` (both passes): clean.
 - **Upstream, worth filing (not filed; GitHub is read-only here):** GPUI gives no reason with `on_app_quit` (the user, the session ending, the display gone); Windows has no hook for `WM_QUERYENDSESSION` or a shutdown block reason; a lost X11 connection ends the event loop with only a log line; gpui-component's `close_dialog`/`close_all_dialogs` skip a dialog's `on_close`.

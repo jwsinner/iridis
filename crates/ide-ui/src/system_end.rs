@@ -32,8 +32,9 @@ use std::time::{Duration, Instant};
 use gpui_kit::App;
 
 /// From the signal to the exit, at most (well inside Docker's 10 s and logind's 90 s); past
-/// it Iridis exits at once.
-pub(crate) const BUDGET: Duration = Duration::from_secs(4);
+/// it Iridis exits at once. Unix only: Windows' end of a session has its own bound.
+#[cfg(unix)]
+const BUDGET: Duration = Duration::from_secs(4);
 
 /// The recovery snapshots' share of [`BUDGET`].
 const SNAPSHOTS: Duration = Duration::from_millis(1500);
