@@ -13,6 +13,10 @@
 //!
 //! The `windows` crate and these features are already in the build through gpui.
 
+// HOT-OK: cold path, once per delete. The sink's slot is a Mutex because COM objects must be
+// Send + Sync; it is only ever touched on the calling thread, during PerformOperations.
+#![allow(clippy::disallowed_types)]
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
