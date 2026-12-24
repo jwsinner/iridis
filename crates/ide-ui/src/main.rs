@@ -93,8 +93,13 @@ fn main() {
         // and nothing below has run), so nothing reads the environment concurrently.
         unsafe { std::env::set_var(k, v) };
     }
+    // Before any thread: a Finder launch gets 256 descriptors (ZED-23, ADR 1150).
+    let nofile = ide_proc::raise_open_file_limit();
     logging::init();
     log::info!("Iridis {} starting", env!("CARGO_PKG_VERSION"));
+    if let Some((before, after)) = nofile.filter(|(b, a)| b != a) {
+        log::info!("open-file limit raised from {before} to {after}");
+    }
     if arenas {
         log::info!("memory: malloc arenas limited to {}", memory::ARENA_MAX);
     }
@@ -126,6 +131,19 @@ fn main() {
     let trust: trust::Shared = std::sync::Arc::new(std::sync::Mutex::new(trust));
 
     assets::check_default_icons();
+    let drivers = perf_edit::active()
+        || perf::s2f_driver()
+        || perf::app_driver()
+        || perf::debug_driver()
+        || macro_ui::driver::spec().is_some();
+    // Where the window was at the last close (ZED-20; one small read). Measured and driven
+    // runs open at the computed size, so their numbers and clicks do not depend on an
+    // earlier run.
+    let place = if whats_new::automated() {
+        None
+    } else {
+        window_fit::load()
+    };
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
@@ -145,8 +163,9 @@ fn main() {
             })
             .detach();
 
-            // Fits the work area, frame included (ADR 0660).
-            let bounds = window_fit::initial_bounds(cx);
+            // Fits the work area, frame included (ADR 0660); the last place, clamped to the
+            // screens there are now (ADR 1157).
+            let bounds = window_fit::initial_bounds(cx, place);
             let mut options = WindowOptions {
                 // macOS: a unified title bar and toolbar (ADR 0453): the system title bar is
                 // transparent and the toolbar draws under the traffic lights, which it owns
@@ -158,17 +177,12 @@ fn main() {
                         .then_some(workspace::chrome::TRAFFIC_LIGHTS),
                 }),
                 app_owns_titlebar_drag: cfg!(target_os = "macos"),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(640.), px(400.))),
+                window_bounds: Some(bounds),
+                window_min_size: Some(size(px(window_fit::MIN_W), px(window_fit::MIN_H))),
                 app_id: Some("dev.iridis.Iridis".into()),
                 ..Default::default()
             };
-            if perf_edit::active()
-                || perf::s2f_driver()
-                || perf::app_driver()
-                || perf::debug_driver()
-                || macro_ui::driver::spec().is_some()
-            {
+            if drivers {
                 // Xvfb without a window manager never activates the window (ADR 0153); the
                 // user saving a file, stepping, or typing in a macro is looking at an active,
                 // uncapped window (ADRs 0275, 0472, 0557, 0583).

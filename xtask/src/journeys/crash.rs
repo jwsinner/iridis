@@ -1155,6 +1155,16 @@ fn mid_credo_deps(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String
     r
 }
 
+/// Whether a file named `name` is anywhere under `dir`.
+fn in_tree(dir: &std::path::Path, name: &str) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten().any(|e| {
+            let p = e.path();
+            e.file_name().to_str() == Some(name) || (p.is_dir() && in_tree(&p, name))
+        })
+    })
+}
+
 /// Kill mid-save (hardening batch H, ADR 1070): SIGKILL right after Ctrl+S on a large file.
 /// Wherever the kill lands (the temporary file half-written, synced, renamed), the file is
 /// the old text or the new text, whole, never a prefix of either; and the next start opens
@@ -1218,6 +1228,59 @@ fn mid_save(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         ));
     };
     notes.push(format!("after the kill the file holds {which}, whole"));
+    // JB-17 (ADR 1151): stale temporary files as a crash leaves them, aged past the
+    // sweep's 10 minutes, under a pid that has exited: one identical to the file (removed),
+    // one cut short (to the run's scratch trash, never the user's), with whatever the kill
+    // itself left. A user's file with a similar name stays.
+    let temps = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                            n.starts_with(".big.txt.iridis-save-") && !n.ends_with("-notes")
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let dead = std::process::Command::new("true")
+        .spawn()
+        .and_then(|mut c| {
+            let id = c.id();
+            c.wait().map(|_| id)
+        })
+        .map_err(|e| format!("true: {e}"))?;
+    let priv_dir = project.join("priv");
+    let cut_name = format!(".big.txt.iridis-save-{dead}-1");
+    let decoy = priv_dir.join(".big.txt.iridis-save-notes");
+    let write = |p: std::path::PathBuf, b: &[u8]| {
+        std::fs::write(&p, b).map_err(|e| format!("{}: {e}", p.display()))
+    };
+    write(
+        priv_dir.join(format!(".big.txt.iridis-save-{dead}-0")),
+        &disk,
+    )?;
+    write(priv_dir.join(&cut_name), &disk[..disk.len() / 2])?;
+    write(decoy.clone(), b"my notes")?;
+    let left = temps(&priv_dir);
+    let aged = std::time::SystemTime::now() - Duration::from_secs(11 * 60);
+    for t in left.iter().chain(std::iter::once(&decoy)) {
+        std::fs::File::options()
+            .write(true)
+            .open(t)
+            .and_then(|f| f.set_modified(aged))
+            .map_err(|e| format!("{}: {e}", t.display()))?;
+    }
+    notes.push(format!(
+        "stale temporary files before the restart: {} (2 planted)",
+        left.len()
+    ));
+    let xdg = env.work.join("mid-save-xdg");
+    std::fs::create_dir_all(&xdg).map_err(|e| e.to_string())?;
+    spec.env.push(("XDG_DATA_HOME".into(), s(&xdg)));
     let mut b = App::start(&spec, 1)?;
     let root = s(&project);
     let r = b
@@ -1226,6 +1289,30 @@ fn mid_save(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         })
         .map(drop)
         .and_then(|()| {
+            let end = std::time::Instant::now() + MIN;
+            while !temps(&priv_dir).is_empty() {
+                if std::time::Instant::now() > end {
+                    return Err(format!(
+                        "the stale temporary files are still there after the restart: {:?}",
+                        temps(&priv_dir)
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if !decoy.exists() {
+                return Err("the sweep removed a file that is not Iridis's".into());
+            }
+            let trash = spec.dir.join("trash");
+            if !in_tree(&trash, &cut_name) {
+                return Err(format!(
+                    "the cut-short copy {cut_name} is not in the trash {}",
+                    trash.display()
+                ));
+            }
+            notes.push(
+                "the restart swept them: the identical copy removed, the cut-short one in the trash, the user's file kept"
+                    .into(),
+            );
             // The unsaved text may be offered: decide later, so the quit is clean.
             if b.wait_find("id:recovery-later", Duration::from_secs(5))
                 .is_ok()

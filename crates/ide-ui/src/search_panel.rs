@@ -606,20 +606,7 @@ impl SearchPanel {
                 format!("{} matches in {files} files…", self.matches).into()
             }
             None => SharedString::new_static(""),
-            Some(s) if s.matches == 0 => "No results".into(),
-            Some(s) => format!(
-                "{} result{} in {} file{}{}",
-                s.matches,
-                plural(s.matches),
-                files,
-                plural(files),
-                if s.truncated {
-                    " (stopped at the limit)"
-                } else {
-                    ""
-                }
-            )
-            .into(),
+            Some(s) => summary_text(s, files).into(),
         }
     }
 
@@ -1152,14 +1139,80 @@ fn reason_text(r: ConflictReason) -> SharedString {
     }
 }
 
+/// The finished search's status line. Files left out are counted, so a search that
+/// skipped UTF-16 or unreadable files does not look like it found everything (VSC-20).
+fn summary_text(s: &SearchSummary, files: usize) -> String {
+    let mut t = if s.matches == 0 {
+        "No results".to_owned()
+    } else {
+        format!(
+            "{} result{} in {} file{}{}",
+            s.matches,
+            plural(s.matches),
+            files,
+            plural(files),
+            if s.truncated {
+                " (stopped at the limit)"
+            } else {
+                ""
+            }
+        )
+    };
+    let skipped = [
+        (
+            s.skipped_binary,
+            "binary or UTF-16 file",
+            "binary or UTF-16 files",
+            "skipped",
+        ),
+        (
+            s.skipped_large,
+            "file over the size limit",
+            "files over the size limit",
+            "skipped",
+        ),
+        (s.error_count, "file", "files", "could not be read"),
+    ];
+    for (n, one, many, why) in skipped {
+        if n > 0 {
+            let what = if n == 1 { one } else { many };
+            t.push_str(&format!(" · {n} {what} {why}"));
+        }
+    }
+    t
+}
+
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{edit_view, line_view};
-    use ide_search::Span;
+    use super::{edit_view, line_view, summary_text};
+    use ide_search::{SearchSummary, Span};
+
+    /// VSC-20: files the search left out are counted in the status line.
+    #[test]
+    fn the_status_line_counts_files_left_out() {
+        let mut s = SearchSummary {
+            matches: 3,
+            ..SearchSummary::default()
+        };
+        assert_eq!(summary_text(&s, 2), "3 results in 2 files");
+        s.skipped_binary = 1;
+        s.error_count = 2;
+        assert_eq!(
+            summary_text(&s, 2),
+            "3 results in 2 files · 1 binary or UTF-16 file skipped · 2 files could not be read"
+        );
+        s.matches = 0;
+        s.skipped_binary = 0;
+        s.skipped_large = 4;
+        assert_eq!(
+            summary_text(&s, 0),
+            "No results · 4 files over the size limit skipped · 2 files could not be read"
+        );
+    }
 
     #[test]
     fn line_view_trims_and_shifts_highlights() {

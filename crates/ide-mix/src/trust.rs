@@ -575,9 +575,33 @@ pub fn canonical_root(path: &Path) -> Result<PathBuf, TrustError> {
     Ok(normalize(c))
 }
 
-/// Canonical form when the path exists, else the lexical form (verbatim prefix removed).
+/// Canonical form when the path exists. Otherwise the deepest existing ancestor's canonical
+/// form with the rest appended, `.` and `..` applied (verbatim prefix removed): a link or a
+/// `..` can't keep a path that does not exist yet inside a trusted folder it leaves
+/// (`trusted/vendor/new` with `vendor` a link out of it; VSC-24, ADR 1152).
 pub(crate) fn canonical_or_lexical(path: &Path) -> PathBuf {
-    normalize(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()))
+    use std::path::Component;
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return normalize(c);
+    }
+    let comps: Vec<Component<'_>> = path.components().collect();
+    for i in (1..comps.len()).rev() {
+        let prefix: PathBuf = comps[..i].iter().collect();
+        let Ok(mut base) = std::fs::canonicalize(&prefix) else {
+            continue;
+        };
+        for c in &comps[i..] {
+            match c {
+                Component::ParentDir => {
+                    base.pop();
+                }
+                Component::Normal(n) => base.push(n),
+                _ => {}
+            }
+        }
+        return normalize(base);
+    }
+    normalize(path.to_owned())
 }
 
 /// `path` is `root` or below it (component-wise, so `/a/bc` is not inside `/a/b`).

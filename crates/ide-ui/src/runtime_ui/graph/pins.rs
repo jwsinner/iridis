@@ -100,14 +100,14 @@ pub fn to_json(layout: &Layout) -> String {
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
-/// Writes `layout` to `path` (through a temporary file, so a crash leaves the old one).
+/// Writes `layout` to `path` through the one safe writer (a crash leaves the old one; two
+/// windows saving at once each use their own temporary file: VSC-15, ADR 1154).
 pub fn save(path: &Path, layout: &Layout) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, to_json(layout))?;
-    std::fs::rename(&tmp, path)
+    const OPTS: ide_write::Options = ide_write::Options::new("iridis-pins");
+    ide_write::write(path, to_json(layout).as_bytes(), &OPTS).map(drop)
 }
 
 #[cfg(test)]

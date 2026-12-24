@@ -802,6 +802,20 @@ impl Backoff {
     }
 }
 
+/// The soft open-file limit Iridis asks for at start (ZED-23, ADR 1150): macOS's `OPEN_MAX`.
+/// Enough for watchers, language servers, terminals and git at once; not the hard limit,
+/// which children inherit too (the BEAM sizes its descriptor tables by it).
+pub const OPEN_FILES_WANTED: u64 = 10_240;
+
+/// Raises this process's soft open-file limit (`RLIMIT_NOFILE`) to [`OPEN_FILES_WANTED`],
+/// or the hard limit if that is lower. A GUI launch on macOS starts at 256 and most Linux
+/// sessions at 1,024. Never lowers it and never touches the hard limit. Returns the soft
+/// limit before and after, or `None` if it could not be read (or on Windows, where the C
+/// runtime's limit does not apply to handles).
+pub fn raise_open_file_limit() -> Option<(u64, u64)> {
+    sys::raise_open_file_limit(OPEN_FILES_WANTED)
+}
+
 /// Compiles the README examples as doctests.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

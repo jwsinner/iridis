@@ -75,12 +75,28 @@ mod imp {
             .map_err(io::Error::from)
     }
 
+    /// [`open`] following a symbolic link (a linked folder loaded on request).
+    pub(crate) fn open_follow(path: &Path) -> io::Result<DirHandle> {
+        rustix::fs::open(path, FLAGS.difference(OFlags::NOFOLLOW), Mode::empty())
+            .map(DirHandle)
+            .map_err(io::Error::from)
+    }
+
+    /// `follow`: the child is a symbolic link to a folder that was loaded on request
+    /// (JB-19); without it a link is refused (`ELOOP`), so a walk never leaves the tree by
+    /// itself.
     pub(crate) fn open_child(
         parent: &DirHandle,
         _parent_path: &Path,
         name: &str,
+        follow: bool,
     ) -> io::Result<DirHandle> {
-        rustix::fs::openat(&parent.0, name, FLAGS, Mode::empty())
+        let flags = if follow {
+            FLAGS.difference(OFlags::NOFOLLOW)
+        } else {
+            FLAGS
+        };
+        rustix::fs::openat(&parent.0, name, flags, Mode::empty())
             .map(DirHandle)
             .map_err(io::Error::from)
     }
@@ -172,10 +188,16 @@ mod imp {
         Ok(DirHandle(path.to_path_buf()))
     }
 
+    /// The same: `read_dir` follows links anyway.
+    pub(crate) fn open_follow(path: &Path) -> io::Result<DirHandle> {
+        open(path)
+    }
+
     pub(crate) fn open_child(
         _parent: &DirHandle,
         parent_path: &Path,
         name: &str,
+        _follow: bool,
     ) -> io::Result<DirHandle> {
         Ok(DirHandle(parent_path.join(name)))
     }
@@ -231,7 +253,7 @@ pub(crate) fn list_std(path: &Path, out: &mut Listing) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) use imp::{Buf, DirHandle, list, open, open_child, stamp};
+pub(crate) use imp::{Buf, DirHandle, list, open, open_child, open_follow, stamp};
 
 /// A stamp from its parts, marked racy if taken within [`RACY_NS`] of the last change.
 pub(crate) fn make_stamp(mtime_ns: i64, ctime_ns: i64, ino: u64) -> DirStamp {

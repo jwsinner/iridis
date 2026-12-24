@@ -385,3 +385,66 @@ fn create_file_with_dirs(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     }
     ide_fs::ops::create_file(&d, file)
 }
+
+impl Workspace {
+    /// Temporary files a crashed Iridis left in the project and in its own state folder
+    /// (JB-17, ADR 1151), swept once per opened folder, off the UI thread: identical
+    /// copies are removed, others moved to the Trash; a notice says so.
+    pub(super) fn sweep_temp_files(&mut self, tree: &ide_fs::ProjectTree, cx: &mut Context<Self>) {
+        use ide_fs::delete::{Trash, sweep};
+        let mut candidates = sweep::in_tree(tree);
+        if let Some(d) = crate::paths::data_dir() {
+            candidates.extend(sweep::in_folder(&d));
+            candidates.extend(sweep::in_folder(&d.join("sessions")));
+        }
+        if candidates.is_empty() {
+            return;
+        }
+        let status = self.status.clone();
+        cx.spawn(async move |_, cx| {
+            let swept = cx
+                .background_executor()
+                .spawn(async move {
+                    sweep::sweep(&candidates, &Trash::system(), std::time::SystemTime::now())
+                })
+                .await;
+            if swept.is_empty() {
+                return;
+            }
+            for p in &swept.removed {
+                log::info!(
+                    "removed a copy left by an interrupted save: {}",
+                    p.display()
+                );
+            }
+            for p in &swept.trashed {
+                log::warn!(
+                    "moved a file left by an interrupted save to the trash: {}",
+                    p.display()
+                );
+            }
+            for p in &swept.kept {
+                log::warn!(
+                    "a file left by an interrupted save stays (the trash refused it): {}",
+                    p.display()
+                );
+            }
+            let n = swept.removed.len() + swept.trashed.len();
+            let msg = match (n, swept.trashed.len()) {
+                (0, _) => return,
+                (1, 0) => "Removed a temporary file left by an interrupted save".to_owned(),
+                (n, 0) => format!("Removed {n} temporary files left by interrupted saves"),
+                (1, _) => format!(
+                    "Moved a file left by an interrupted save to the {}",
+                    Trash::display_name()
+                ),
+                (n, t) => format!(
+                    "Cleaned up {n} files left by interrupted saves ({t} moved to the {})",
+                    Trash::display_name()
+                ),
+            };
+            status.update(cx, |s, cx| s.notice(msg.into(), cx));
+        })
+        .detach();
+    }
+}

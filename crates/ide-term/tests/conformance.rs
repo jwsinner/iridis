@@ -389,3 +389,24 @@ fn cursor_line_is_the_live_row_at_the_cursor() {
     e.scroll(3);
     assert_eq!(e.cursor_line().0, "iex(4)>");
 }
+
+/// ZED-35: an accent joins its letter's cell; an emoji ZWJ sequence takes the cells its
+/// parts take (2 + 2, as wcwidth counts it, so the cursor agrees with shells and line
+/// editors) and is drawn as its parts; a CJK character takes 2. Nothing is lost or shifted.
+#[test]
+fn graphemes_keep_their_text_and_the_cursor_agrees() {
+    let mut e = emu(2, 20);
+    e.feed("e\u{301} \u{1F469}\u{200D}\u{1F4BB} \u{6F22}|".as_bytes());
+    let f = frame(&mut e);
+    let r = &f.rows[0];
+    let col = |c: char| r.byte_to_col(r.text.find(c).unwrap());
+    assert_eq!(col('\u{301}'), 0);
+    assert_eq!(col('\u{1F469}'), 2);
+    assert_eq!(col('\u{200D}'), 2, "the joiner stays with the first emoji");
+    assert_eq!(col('\u{1F4BB}'), 4);
+    assert_eq!(col('\u{6F22}'), 7);
+    assert_eq!(col('|'), 9);
+    assert_eq!(f.cursor.map(|c| (c.row, c.col)), Some((0, 10)));
+    let kept: String = r.text.chars().filter(|c| *c != ' ').collect();
+    assert_eq!(kept, "e\u{301}\u{1F469}\u{200D}\u{1F4BB}\u{6F22}|");
+}

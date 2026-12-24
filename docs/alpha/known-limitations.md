@@ -43,6 +43,8 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Editor integration [B-02]
 
+- `~H` templates over 64 KiB are coloured as a string, without tag colours. An incremental HEEx reparse would lift the cap.
+- Emoji ZWJ sequences in the terminal draw as their parts, in the cells `wcwidth` gives them.
 - Typing at the end of a line of 2 MB or more takes a little over a frame. gpui-base re-indexes the whole line on each edit to it.
 - In the diff view, a change past the 10,000th character of a line isn't visible; Copy as Patch has it.
 - There is no command to change a file's line endings, and no line-ending indicator in the status bar.
@@ -57,9 +59,14 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Undo lasts for the last 20 deletes, 10 minutes each, and ends at quit. After that the item is still in the system trash, but the kept tabs' unsaved changes are gone.
 - The macOS and Windows trash code has only been type-checked and linted from Linux. The demo READMEs' check steps cover running it.
 
+### Project search and replace [B-05]
+
+- UTF-16 files are counted as skipped, not searched.
+
 ### Session restore, watchers and conflicts [B-06]
 
-- Temporary files left by a crash mid-save (`.<name>.iridis-save-<pid>-<n>`) are not swept (JB-17). After a failed in-place write the kept file may be the only copy of the text, so a sweep needs a review step.
+- Changes in folders past the watch limit show only when the window regains focus.
+- X11 with several monitors: the window is clamped to the whole root window, not to one monitor. GPUI reports one display.
 - A file in a folder Iridis can't create files in is not saved (it would have to be written in place with no full copy elsewhere); Vim writes such files in place.
 - On macOS a file's ACL is not carried over by a save; on Windows its ACL, alternate data streams and hidden or system attribute are not either.
 - A settings change is not saved while `settings.txt` has a header this build can't read.

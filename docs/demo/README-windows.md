@@ -1960,6 +1960,44 @@ RESULTS or the debugger panel said.
    click the gutter inside `def count` while debugging. The breakpoint is refused as
    Elixir's own module.
 
+## Files, windows and the terminal (hardening N)
+
+Batch N tested watching, links, the index, the language server's positions and the
+terminal's output on Linux (ADRs 1150–1159). These checks need Windows. Report any that
+fails, with what the status bar said.
+
+1. **Renaming folders.** With a project open and a file from `lib/<app>/` in a tab, rename
+   `lib/<app>/` to `lib/<app>_x/` in Explorer, then back. Both renames work; the tree
+   follows. Then save a file from the project in Notepad while it is open in Iridis: no
+   error 1175 or "file in use".
+2. **A folder the terminal is in.** Open a terminal tab, `cd lib`, then try to rename `lib`
+   in Explorer. Windows refuses (the shell's current folder): expected, as in every IDE.
+   `cd ..` and the rename works.
+3. **ConPTY.** In a terminal tab, type `dir` immediately after it opens: the first
+   keystroke arrives. Run `cls`: the screen clears. Resize the panel while `dir /s C:\Windows`
+   scrolls: no garbled lines after it ends. Run `ping -t localhost` and press Ctrl+C: it
+   stops within a second.
+4. **A binary flood.** `type C:\Windows\System32\notepad.exe` in a terminal tab. The window
+   keeps redrawing, Ctrl+C stops it, and Iridis's memory in Task Manager stays under a few
+   hundred MB.
+5. **Window place.** Resize and move the window, quit, start again: same place and size.
+   Maximise, quit, start: maximised. With a second monitor, put the window there, quit,
+   unplug the monitor, start: it opens on the main monitor, wholly visible, title bar
+   included.
+6. **Mixed DPI.** A 4K monitor at 150 % and a 1080p one at 100 %: drag the window from one to
+   the other. Text stays sharp and the window keeps a sensible size on each.
+7. **Minimise, Remote Desktop.** Minimise and restore: no black flash, no crash. Connect over
+   Remote Desktop with Iridis open: it redraws.
+8. **Fonts.** In the settings file (Ctrl+,), set `editor.font_family` to a name that is not
+   installed and save: the editor falls back to Cascadia Mono or Consolas, never to
+   invisible text.
+9. **Neovim.** With Neovim from winget, Scoop or Chocolatey and a config in
+   `%LOCALAPPDATA%\nvim\init.lua`, run **Import Neovim Config**: it finds `nvim.exe` and the
+   config.
+10. **A long path.** Make `lib\` + a folder chain over 260 characters with a `.ex` file at
+    the end (`git config core.longpaths true` first if git complains). Find in Files finds
+    text in it.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

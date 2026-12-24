@@ -2319,7 +2319,14 @@ impl Editors {
         let Ok(state) = state else { return }; // unreadable now: the next batch retries
         let title = self.tabs[ix].title.clone();
         match state {
-            DiskState::Unchanged => {}
+            // Back as it was after being gone (a volume mounted again, a checkout undone;
+            // VSC-16): no longer deleted, and a save writes it without asking.
+            DiskState::Unchanged => {
+                if self.tabs[ix].deleted != still_deleted(&state, true) {
+                    self.tabs[ix].deleted = false;
+                    cx.notify();
+                }
+            }
             DiskState::Touched(s) => {
                 if let Some(doc) = self.store.get_mut(c.doc) {
                     doc.set_disk_stamp(Some(s));
@@ -2918,5 +2925,26 @@ mod file_safety_tests {
         assert!(a.real.is_some());
         assert_eq!(a.real, b.real);
         assert_eq!(a.real, c.real);
+    }
+}
+
+/// Whether a tab marked deleted on disk stays marked after a check found `state`: only a
+/// file still gone does. A file found again as it was (a volume mounted again; VSC-16) or
+/// changed clears the mark.
+fn still_deleted(state: &DiskState, was: bool) -> bool {
+    was && matches!(state, DiskState::Deleted)
+}
+
+#[cfg(test)]
+mod disk_mark_tests {
+    use super::{DiskState, still_deleted};
+
+    /// Main kept the mark when the file came back unchanged, so the next save asked to
+    /// recreate a file that was there.
+    #[test]
+    fn a_file_back_as_it_was_is_no_longer_deleted() {
+        assert!(!still_deleted(&DiskState::Unchanged, true));
+        assert!(still_deleted(&DiskState::Deleted, true));
+        assert!(!still_deleted(&DiskState::Unchanged, false));
     }
 }

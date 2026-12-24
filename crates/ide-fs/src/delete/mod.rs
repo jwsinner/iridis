@@ -32,6 +32,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod sweep;
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod freedesktop;
 #[cfg(any(target_os = "linux", target_os = "android"))]

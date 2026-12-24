@@ -549,3 +549,40 @@ fn replace_refuses_a_read_only_file() {
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "foo\n");
     assert_eq!(r.unwrap_err().reason, ConflictReason::ReadOnly);
 }
+
+/// VSC-20: a UTF-16 text file is counted as skipped (binary), a file deleted since the
+/// listing is counted as unreadable, and a file under a path longer than 260 characters
+/// is searched like any other. None of them stops the search.
+#[test]
+fn utf16_deleted_and_very_long_paths_are_counted_or_found() {
+    let d = TempDir::new();
+    let mut utf16 = vec![0xFF, 0xFE];
+    for u in "foo bar\n".encode_utf16() {
+        utf16.extend_from_slice(&u.to_le_bytes());
+    }
+    let deep: String = (0..12)
+        .map(|i| format!("segment_{i:02}_padding_x/"))
+        .collect();
+    let deep = format!("{deep}deep.ex");
+    assert!(d.path().join(&deep).as_os_str().len() > 260);
+    let files = vec![
+        d.write("lib/a.ex", "foo\n"),
+        d.write("priv/utf16.txt", &utf16),
+        d.write("lib/gone.ex", "foo\n"),
+        d.write(&deep, "x = foo\n"),
+    ];
+    std::fs::remove_file(&files[2]).unwrap();
+    let (h, _, s) = run(
+        &SearchQuery::literal("foo"),
+        &files,
+        d.path(),
+        Some(&PathFilter::default()),
+        &[],
+        one_thread(),
+    );
+    assert_eq!(h, [(0, 0, "foo".into()), (3, 0, "foo".into())]);
+    assert_eq!(s.skipped_binary, 1);
+    assert_eq!(s.error_count, 1);
+    assert_eq!(s.errors, [(2, std::io::ErrorKind::NotFound)]);
+    assert_eq!((s.files_searched, s.files_matched), (2, 2));
+}

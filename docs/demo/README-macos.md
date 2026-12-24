@@ -1498,6 +1498,46 @@ debugger panel said.
    use Rerun Test on that test in TEST RESULTS. Exactly that test runs. Rename the test,
    save, and Rerun Test again: it says the test is no longer in its file.
 
+## Files, windows and idle use (hardening N)
+
+Batch N tested watching, links, the index, the language server's positions and the
+terminal's output on Linux (ADRs 1150–1159). These checks need a Mac. Each takes a few
+minutes; report any that fails, with what the status bar said.
+
+1. **Opening `~`.** Open your home folder as a project. No privacy prompt for Desktop,
+   Documents or Downloads appears until you open one of them in Files. `Library` shows
+   unloaded.
+2. **Open-file limit.** Start Iridis from the Dock, open a project and wait for the
+   language server. Then run `grep 'open-file limit' ~/Library/Application\ Support/Iridis/logs/*.log`:
+   it says "raised from 256 to 10240".
+3. **iCloud Drive.** Put a copy of a project in iCloud Drive, open it, and save one file 20
+   times while you type (Cmd+S each time). No save takes longer than a moment, no
+   `.iridis-save-` file stays in Finder, and the file in Finder has your last text.
+4. **A linked config.** `ln -s ~/dotfiles/x.exs config/x.exs` (any file outside the
+   project), open `config/x.exs`, change `~/dotfiles/x.exs` in TextEdit and save there. The
+   tab reloads within a second.
+5. **Window place.** Move the window to a second display and resize it, quit, unplug that
+   display, and start Iridis. It opens on the built-in display, wholly visible. Plug the
+   display back in, move the window there, quit and start again: it opens there. Then
+   make it full screen, quit and start: it opens full screen.
+6. **Sleep and wake.** With a project open and a terminal running `iex`, close the lid for
+   a minute, open it. The window redraws, typing works, and the terminal still answers.
+7. **Idle.** Open a project, wait a minute, then run `pmset -g assertions | grep -i iridis`
+   (nothing should hold the Mac awake) and look at Activity Monitor's Energy tab for a
+   minute: Iridis stays near 0 % CPU and "Preventing Sleep" says No.
+8. **Clipboard privacy.** In System Settings › Privacy & Security, set Paste from Other Apps
+   to Ask for Iridis (macOS 16 and later). Copy text in Safari, then paste in Iridis: the
+   question appears, and either answer leaves Iridis working.
+9. **Fonts.** In the settings file (⌘,), set `editor.font_family` to a variable font
+   (Commit Mono, Recursive or Monaspace, if installed) and save, then to a name that is not
+   installed and save. The first draws normally; the second falls back to SF Mono, never
+   to invisible text.
+10. **Neovim from the Dock.** With Neovim from Homebrew (or MacPorts) and a config in
+    `~/.config/nvim/init.lua`, start Iridis from the Dock and run **Import Neovim Config**.
+    It finds `nvim` and the config.
+11. **Retina and scaled displays.** On an external 1080p display at "Larger Text" scaling,
+    text is sharp, not blurry, in the editor and the terminal.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

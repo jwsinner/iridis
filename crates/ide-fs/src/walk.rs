@@ -858,7 +858,13 @@ impl<'a> Builder<'a> {
                 Some(mode) => {
                     let was_unloaded = e.flags.contains(EntryFlags::UNLOADED);
                     self.fresh.node_mut(fi).flags = EntryFlags(e.flags.0 & !EntryFlags::UNLOADED.0);
-                    match sys::open(&self.path) {
+                    let opened = if e.flags.contains(EntryFlags::SYMLINK) {
+                        // Linked folders are walked only once loaded (`descend` below).
+                        sys::open_follow(&self.path)
+                    } else {
+                        sys::open(&self.path)
+                    };
+                    match opened {
                         Ok(h) => {
                             let inherit = EntryFlags(e.flags.0 & INHERITED.0);
                             if self.descend(
@@ -1102,6 +1108,8 @@ impl<'a> Builder<'a> {
                 }
             }
             let rel_len = self.enter(name);
+            // A linked folder is walked only once loaded on request (`descend`).
+            let follow = flags.contains(EntryFlags::SYMLINK);
             let inherit_child = EntryFlags(flags.0 & INHERITED.0);
             let keep = matches!((old, matched), (Some(_), Some((_, oe))) if mode == Refresh::Shallow
                 && !oe.flags.contains(EntryFlags::UNLOADED)
@@ -1113,7 +1121,7 @@ impl<'a> Builder<'a> {
                 );
                 match self.dirty_mode(m) {
                     Some(child_mode) => {
-                        if let Ok(ch) = sys::open_child(h, &self.path_parent(), name) {
+                        if let Ok(ch) = sys::open_child(h, &self.path_parent(), name, follow) {
                             let _ = self.relist(
                                 &ch,
                                 Some(fi),
@@ -1138,7 +1146,7 @@ impl<'a> Builder<'a> {
                         self.push_old(m + 1, oe.subtree_end);
                     }
                 }
-            } else if let Ok(ch) = sys::open_child(h, &self.path_parent(), name) {
+            } else if let Ok(ch) = sys::open_child(h, &self.path_parent(), name, follow) {
                 let _ = self.relist(
                     &ch,
                     Some(fi),

@@ -60,6 +60,8 @@ pub enum StatusEvent {
     Lint,
     /// The notice's action was clicked ("Undo" after a delete; ADR 1092).
     NoticeAction,
+    /// The "File watching limited" item was clicked (ADR 1150).
+    Watching,
 }
 
 /// How the warm-up item is drawn (C-08; ADR 0401).
@@ -98,6 +100,9 @@ pub struct StatusBar {
     lint: Option<(SharedString, WarmTone)>,
     /// Vim mode's badge, pending keys and macro recording (V-01; `None`: Vim mode off).
     vim: Option<crate::vim::Status>,
+    /// An OS limit keeps some folders unwatched (VSC-12; ADR 1150): the item stays until
+    /// every folder is watched again or the folder closes.
+    watching: Option<ide_fs::watch::WatchLimit>,
 }
 
 impl StatusBar {
@@ -131,7 +136,21 @@ impl StatusBar {
             warm: None,
             lint: None,
             vim: None,
+            watching: None,
         }
+    }
+
+    /// The watch limit item (`None`: hidden).
+    pub fn set_watching(&mut self, w: Option<ide_fs::watch::WatchLimit>, cx: &mut Context<Self>) {
+        if self.watching != w {
+            self.watching = w;
+            cx.notify();
+        }
+    }
+
+    /// Whether the watch limit item is shown.
+    pub fn watching(&self) -> Option<ide_fs::watch::WatchLimit> {
+        self.watching
     }
 
     /// Vim mode's state (`None`: Vim mode is off and the badge is hidden).
@@ -254,6 +273,7 @@ impl StatusBar {
             "git": self.git.as_ref().map(|(b, n)| serde_json::json!({ "branch": b.as_ref(), "changed": n })),
             "warm": self.warm.as_ref().map(|(t, _)| t.to_string()),
             "lint": self.lint.as_ref().map(|(t, _)| t.to_string()),
+            "watching": self.watching.map(|w| format!("{w:?}")),
             "vim": self.vim.as_ref().map(|v| v.mode),
             "vim_cmdline": self.vim.as_ref().and_then(|v| v.cmdline.as_ref()).map(|(p, t)| format!("{p}{t}")),
             "vim_showcmd": self.vim.as_ref().map(|v| v.showcmd.clone()),
@@ -268,6 +288,11 @@ impl StatusBar {
     /// Show `msg` for a few seconds.
     pub fn notice(&mut self, msg: SharedString, cx: &mut Context<Self>) {
         self.show_notice(msg, None, NOTICE_SECS, cx);
+    }
+
+    /// Show `msg` for longer than a plain notice (instructions to read).
+    pub fn notice_long(&mut self, msg: SharedString, cx: &mut Context<Self>) {
+        self.show_notice(msg, None, ACTION_NOTICE_SECS, cx);
     }
 
     /// Show `msg` with a clickable `action` after it ("Moved user.ex to the Trash · Undo"),
@@ -510,6 +535,20 @@ impl Render for StatusBar {
                     .child(Icon::new(icon_name).size(icon::XS))
                     .child(text)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Lint)))
+            }))
+            .children(self.watching.map(|_| {
+                item("status-watching")
+                    .text_color(warn)
+                    .child(Icon::new(IconName::TriangleAlert).size(icon::XS))
+                    .child("File watching limited")
+                    .tooltip(|window, cx| {
+                        let t = SharedString::new_static(
+                            "Some folders aren't watched: changes there show when the window \
+                             regains focus. Click for how to raise the limit.",
+                        );
+                        gpui_kit::component::tooltip::Tooltip::new(t).build(window, cx)
+                    })
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusEvent::Watching)))
             }))
             .child(text(self.path.clone()).min_w_0().truncate())
             .children(

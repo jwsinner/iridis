@@ -239,6 +239,11 @@ impl CursorSlot {
     }
 }
 
+/// `~H` templates larger than this keep the sigil's string colouring (IEX-05, ADR 1155).
+/// Their layer is reparsed whole on every edit, about 80 µs per KiB on the UI thread
+/// (5 ms here, ≈ 1,600 lines of markup); bigger templates would cost frames per keystroke.
+pub const HEEX_MAX_BYTES: usize = 64 << 10;
+
 /// Reusable highlighter. One per thread (or per editor view); cheap to create (the
 /// node-kind tables are built once per process, in microseconds).
 ///
@@ -411,7 +416,7 @@ impl Highlighter {
         for ri in 0..self.regions.len() {
             let h = self.regions[ri];
             let (cs, ce) = (h.content.start_byte as usize, h.content.end_byte as usize);
-            if cs >= r1 || ce <= r0 || cs >= ce {
+            if cs >= r1 || ce <= r0 || cs >= ce || ce - cs > HEEX_MAX_BYTES {
                 continue;
             }
             let idx = match self.heex_trees.iter().position(|t| t.start as usize == cs) {

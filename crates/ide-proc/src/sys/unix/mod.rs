@@ -645,3 +645,34 @@ pub(crate) fn pty_resize(master: &PtyMaster, _tree: &Tree, size: PtySize) -> io:
 }
 
 pub(crate) fn pty_close(_master: &mut PtyMaster, _tree: &mut Tree) {}
+
+/// `RLIMIT_NOFILE`'s soft limit up to `want` (or the hard limit). See
+/// [`crate::raise_open_file_limit`].
+pub(crate) fn raise_open_file_limit(want: u64) -> Option<(u64, u64)> {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes into a valid rlimit.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return None;
+    }
+    let before: u64 = lim.rlim_cur;
+    let hard = if lim.rlim_max == libc::RLIM_INFINITY {
+        u64::MAX
+    } else {
+        lim.rlim_max
+    };
+    let target = want.min(hard);
+    if before >= target {
+        return Some((before, before));
+    }
+    lim.rlim_cur = target;
+    // SAFETY: setrlimit reads a valid rlimit; the soft limit stays at or below the hard one.
+    let after = if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) } == 0 {
+        target
+    } else {
+        before
+    };
+    Some((before, after))
+}

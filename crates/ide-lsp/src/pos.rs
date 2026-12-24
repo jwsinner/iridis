@@ -6,10 +6,13 @@
 //! offers them, else UTF-16 code units, the protocol default. [`LineIndex`] translates
 //! between the two.
 //!
-//! Line breaks are those of LSP: `\n`, `\r\n` and a lone `\r`. A column past the end of its
-//! line is clamped to the line's end (LSP 3.17 §Position); an offset or column that falls
-//! inside a character is moved back to the character's start, so every result is a char
-//! boundary of the text.
+//! LSP lines end at `\n`, `\r\n` and a lone `\r` (LSP 3.17 §Position; Expert's
+//! `Forge.Document.LineParser` splits the same way). [`TextPos`] lines are the editor's rows,
+//! which end only at `\n` (ropey's LF metric), so a lone `\r` is text inside a row there.
+//! The two agree except in a text with a lone `\r`, where every row below it is a different
+//! LSP line (ZED-39). A column past the end of its line is clamped to the line's end; an
+//! offset or column that falls inside a character is moved back to the character's start,
+//! so every result is a char boundary of the text.
 
 use std::cmp::Ordering;
 
@@ -34,7 +37,8 @@ impl PositionEncoding {
     }
 }
 
-/// A position in a document: zero-based line and UTF-8 byte column within the line.
+/// A position in a document: zero-based row and UTF-8 byte column within the row. Rows end
+/// at `\n` only, as in the editor; see the module notes for a lone `\r`.
 ///
 /// This is the position type of the whole public API, for requests and results alike. It
 /// maps directly to an editor's (row, byte column) point; to get a byte offset use
@@ -71,7 +75,10 @@ pub struct TextRange {
 /// the encoding is UTF-16).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineIndex {
+    /// LSP line starts.
     starts: Vec<u32>,
+    /// Row starts (`\n` only), when they differ from `starts`: the text has a lone `\r`.
+    rows: Option<Vec<u32>>,
     len: u32,
 }
 
@@ -81,6 +88,7 @@ impl LineIndex {
         let bytes = text.as_bytes();
         let mut starts = Vec::with_capacity(bytes.len() / 32 + 1);
         starts.push(0u32);
+        let mut lone_cr = false;
         let mut i = 0;
         while i < bytes.len() {
             match bytes[i] {
@@ -88,6 +96,8 @@ impl LineIndex {
                 b'\r' => {
                     if bytes.get(i + 1) == Some(&b'\n') {
                         i += 1;
+                    } else {
+                        lone_cr = true;
                     }
                     starts.push((i + 1) as u32);
                 }
@@ -95,10 +105,27 @@ impl LineIndex {
             }
             i += 1;
         }
+        let rows = lone_cr.then(|| {
+            let mut rows = vec![0u32];
+            rows.extend(
+                bytes
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &b)| b == b'\n')
+                    .map(|(i, _)| (i + 1) as u32),
+            );
+            rows
+        });
         Self {
             starts,
+            rows,
             len: bytes.len() as u32,
         }
+    }
+
+    /// Row starts: `\n` only.
+    fn rows(&self) -> &[u32] {
+        self.rows.as_deref().unwrap_or(&self.starts)
     }
 
     /// Number of lines (at least 1).
@@ -119,64 +146,86 @@ impl LineIndex {
     /// Byte range of line `line`'s content, without its line break. Lines past the end map
     /// to the empty range at the end of the text.
     pub fn line_range(&self, text: &str, line: u32) -> std::ops::Range<usize> {
-        let Some(&start) = self.starts.get(line as usize) else {
-            return self.len()..self.len();
+        Self::range_in(&self.starts, true, self.len(), text, line)
+    }
+
+    /// Line `line` of `starts` without its break; `cr_ends` when a lone `\r` is a break.
+    fn range_in(
+        starts: &[u32],
+        cr_ends: bool,
+        len: usize,
+        text: &str,
+        line: u32,
+    ) -> std::ops::Range<usize> {
+        let Some(&start) = starts.get(line as usize) else {
+            return len..len;
         };
         let start = start as usize;
-        let next = self
-            .starts
-            .get(line as usize + 1)
-            .map_or(self.len(), |&s| s as usize);
+        let next = starts.get(line as usize + 1).map_or(len, |&s| s as usize);
         let b = text.as_bytes();
         let mut end = next;
+        let mut lf = false;
         if end > start && b[end - 1] == b'\n' {
             end -= 1;
+            lf = true;
         }
-        if end > start && b[end - 1] == b'\r' {
+        if (lf || cr_ends) && end > start && b[end - 1] == b'\r' {
             end -= 1;
         }
         start..end
     }
 
-    /// The line containing byte `offset` (clamped to the text).
-    fn line_of(&self, offset: usize) -> u32 {
-        let off = offset.min(self.len()) as u32;
-        match self.starts.binary_search(&off) {
+    /// The line in `starts` containing byte `offset` (clamped to the text).
+    fn line_in(starts: &[u32], len: usize, offset: usize) -> u32 {
+        let off = offset.min(len) as u32;
+        match starts.binary_search(&off) {
             Ok(i) => i as u32,
             Err(i) => (i - 1) as u32,
         }
     }
 
-    /// The [`TextPos`] of byte `offset`. Offsets past the end clamp to the end; an offset
-    /// inside a line break maps to the end of that line; inside a character, to its start.
+    /// (line, byte column) of `offset` against `starts`.
+    fn locate(
+        starts: &[u32],
+        cr_ends: bool,
+        len: usize,
+        text: &str,
+        offset: usize,
+    ) -> (u32, usize, usize) {
+        let offset = floor_boundary(text, offset.min(len));
+        let line = Self::line_in(starts, len, offset);
+        let r = Self::range_in(starts, cr_ends, len, text, line);
+        (line, r.start, offset.min(r.end))
+    }
+
+    /// The [`TextPos`] (row) of byte `offset`. Offsets past the end clamp to the end; an
+    /// offset inside a line break maps to the end of that row; inside a character, to its
+    /// start.
     pub fn pos(&self, text: &str, offset: usize) -> TextPos {
-        let offset = floor_boundary(text, offset.min(self.len()));
-        let line = self.line_of(offset);
-        let r = self.line_range(text, line);
+        let (line, start, at) = Self::locate(self.rows(), false, self.len(), text, offset);
         TextPos {
             line,
-            col: (offset.min(r.end) - r.start) as u32,
+            col: (at - start) as u32,
         }
     }
 
-    /// The byte offset of `pos`. A column past the line's end clamps to it; a line past the
-    /// end clamps to the end of the text.
+    /// The byte offset of `pos` (a row and column). A column past the row's end clamps to
+    /// it; a row past the end clamps to the end of the text.
     pub fn offset(&self, text: &str, pos: TextPos) -> usize {
-        let r = self.line_range(text, pos.line);
-        if pos.line as usize >= self.starts.len() {
+        let rows = self.rows();
+        if pos.line as usize >= rows.len() {
             return self.len();
         }
+        let r = Self::range_in(rows, false, self.len(), text, pos.line);
         floor_boundary(text, (r.start + pos.col as usize).min(r.end))
     }
 
     /// The LSP position of byte `offset` in `encoding`.
     pub fn to_lsp(&self, text: &str, offset: usize, encoding: PositionEncoding) -> LspPosition {
-        let p = self.pos(text, offset);
-        let r = self.line_range(text, p.line);
-        let prefix = &text[r.start..r.start + p.col as usize];
+        let (line, start, at) = Self::locate(&self.starts, true, self.len(), text, offset);
         LspPosition {
-            line: p.line,
-            character: encoded_len(prefix, encoding),
+            line,
+            character: encoded_len(&text[start..at], encoding),
         }
     }
 
@@ -307,9 +356,43 @@ mod tests {
         assert_eq!(ix.line_range(t, 9), t.len()..t.len());
         // Inside "\r\n": end of line 0.
         assert_eq!(ix.pos(t, 2), TextPos::new(0, 1));
+        assert_eq!(
+            ix.to_lsp(t, 2, U16),
+            LspPosition {
+                line: 0,
+                character: 1
+            }
+        );
         let ix = LineIndex::new("x\n");
         assert_eq!(ix.line_count(), 2);
         assert_eq!(LineIndex::new("").line_count(), 1);
+    }
+
+    /// ZED-39: a lone `\r` ends an LSP line (as in Expert) but not an editor row, so every
+    /// row below it maps to a later LSP line, and back. CRLF counts once on both sides.
+    #[test]
+    fn a_lone_cr_ends_an_lsp_line_but_not_a_row() {
+        let t = "s = \"é\rb\"\r\nfoo(ü)\n";
+        let ix = LineIndex::new(t);
+        let foo = t.find("foo").unwrap();
+        let close = t.find(')').unwrap();
+        assert_eq!(ix.pos(t, foo), TextPos::new(1, 0));
+        assert_eq!(ix.offset(t, TextPos::new(1, 0)), foo);
+        assert_eq!(ix.offset(t, TextPos::new(0, 99)), foo - 2);
+        let at = |line, character| LspPosition { line, character };
+        assert_eq!(ix.to_lsp(t, foo, U16), at(2, 0));
+        // Byte column 5 is inside "ü": back to its start.
+        assert_eq!(ix.text_pos_to_lsp(t, TextPos::new(1, 5), U16), at(2, 4));
+        assert_eq!(ix.text_pos_to_lsp(t, TextPos::new(1, 6), U16), at(2, 5));
+        assert_eq!(ix.to_lsp(t, close, U8), at(2, 6));
+        assert_eq!(ix.lsp_to_text_pos(t, at(2, 5), U16), TextPos::new(1, 6));
+        // "b" after the lone "\r": row 0, column 8; LSP line 1, column 0.
+        let b = t.find('b').unwrap();
+        assert_eq!(ix.pos(t, b), TextPos::new(0, 8));
+        assert_eq!(ix.to_lsp(t, b, U16), at(1, 0));
+        assert_eq!(ix.lsp_to_text_pos(t, at(1, 0), U16), TextPos::new(0, 8));
+        // Without a lone "\r" rows and LSP lines are one table.
+        assert!(LineIndex::new("a\r\nb\n").rows.is_none());
     }
 
     #[test]
@@ -429,8 +512,11 @@ mod tests {
                     let p = ix.to_lsp(&t, off, enc);
                     prop_assert_eq!(ix.from_lsp(&t, p, enc), off, "{:?} {:?}", enc, p);
                 }
+                // Rows end at "\n" only: a lone "\r" is inside a row.
                 let tp = ix.pos(&t, off);
                 prop_assert_eq!(ix.offset(&t, tp), off);
+                let rows = t[..off].matches('\n').count() as u32;
+                prop_assert_eq!(tp.line, rows);
                 // UTF-16 column equals the UTF-16 length of the line prefix.
                 let p16 = ix.to_lsp(&t, off, U16);
                 let r = ix.line_range(&t, p16.line);

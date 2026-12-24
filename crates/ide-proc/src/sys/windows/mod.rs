@@ -751,3 +751,8 @@ pub(crate) fn pty_close(_master: &mut PtyMaster, tree: &mut Tree) {
         con.close_in_background();
     }
 }
+
+/// Handles have no per-process limit to raise on Windows.
+pub(crate) fn raise_open_file_limit(_want: u64) -> Option<(u64, u64)> {
+    None
+}

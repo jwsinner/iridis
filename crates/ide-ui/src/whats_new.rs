@@ -49,7 +49,7 @@ pub fn init(seen: Option<&str>) {
 }
 
 /// A perf driver or the UI driver runs the app: no one is there to read a sheet.
-fn automated() -> bool {
+pub(crate) fn automated() -> bool {
     crate::perf::any_driver() || std::env::var_os("GPUI_KIT_DRIVER").is_some_and(|v| !v.is_empty())
 }
 

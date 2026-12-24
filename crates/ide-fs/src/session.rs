@@ -11,7 +11,7 @@
 //! microseconds for 50 documents), so it fits before the first frame.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use ide_doc::{DiskStamp, content_hash};
@@ -190,27 +190,12 @@ pub fn parse(bytes: &[u8]) -> Option<Session> {
     (s.format == FORMAT).then_some(s)
 }
 
-/// Temporary file in the same directory, fsync, rename over the target.
+/// A new file per save (`.<name>.iridis-session-<pid>-<seq>`), fsync, rename over the
+/// target, fsync of the folder: the one safe writer (ADR 1070), so two saves at once never
+/// share a temporary file (VSC-15, ADR 1154).
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let mut tmp_name = path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    tmp_name.push(".tmp-");
-    tmp_name.push(std::process::id().to_string());
-    let tmp = dir.join(tmp_name);
-    let r = (|| {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, path)
-    })();
-    if r.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    r
+    const OPTS: ide_write::Options = ide_write::Options::new("iridis-session");
+    ide_write::write(path, bytes, &OPTS).map(drop)
 }
 
 #[cfg(test)]
@@ -260,5 +245,49 @@ mod tests {
         assert_eq!(store.load(&root).unwrap(), None);
         store.remove(&root).unwrap();
         store.remove(&root).unwrap();
+    }
+
+    /// VSC-15: two saves at once (two windows of one Iridis, or a save on quit racing the
+    /// periodic one) shared the temporary name `<file>.tmp-<pid>` on main: one save renamed
+    /// the other's half-written file into place, or failed because the other had renamed
+    /// it already. Each save now has its own temporary file, and every save succeeds with a
+    /// whole file in place.
+    #[test]
+    #[allow(clippy::disallowed_macros)] // HOT-OK: tests only
+    fn concurrent_saves_each_land_whole() {
+        let d = TempDir::new();
+        let store = SessionStore::new(d.path().join("sessions"));
+        let roots: Vec<PathBuf> = (0..2).map(|i| d.path().join(format!("p{i}"))).collect();
+        let errors = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|sc| {
+            for t in 0..4 {
+                let (store, root, errors) = (&store, &roots[t % 2], &errors);
+                sc.spawn(move || {
+                    for i in 0..200 {
+                        let mut s = Session::new(root);
+                        s.layout = "x".repeat(1000 + (i * 37 + t * 101) % 4000);
+                        if store.save(&s).is_err() {
+                            errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(errors.into_inner(), 0, "saves failed");
+        for r in &roots {
+            assert!(
+                store.load(r).unwrap().is_some(),
+                "{} unreadable",
+                r.display()
+            );
+        }
+        assert!(store.load_last().unwrap().is_some());
+        let left: Vec<_> = fs::read_dir(store.dir())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .filter(|n| n != "last.json" && !n.to_string_lossy().ends_with(".json"))
+            .collect();
+        assert!(left.is_empty(), "temporary files left: {left:?}");
     }
 }

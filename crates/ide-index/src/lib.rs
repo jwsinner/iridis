@@ -42,7 +42,9 @@ pub use extract::{
     AttrKind, AttributeDecl, Clause, DefKind, DepElement, DepsDecl, Extractor, FileSymbols,
     FunctionDef, HeexRegion, ModuleDef, ModuleKind, NONE, Origin, TestBlock, TestKind, Visibility,
 };
-pub use highlight::{HighlightKind, HighlightSpan, Highlighter, prepare_highlighting};
+pub use highlight::{
+    HEEX_MAX_BYTES, HighlightKind, HighlightSpan, Highlighter, prepare_highlighting,
+};
 pub use intern::{Interner, NameId};
 pub use parsed::{
     Installed, OutlineItem, OutlineKind, ParsedFile, Reparse, Reparsed, Retired, TextEdit,
@@ -53,7 +55,7 @@ pub use span::{LineIndex, Pos, Span};
 pub use table::{Candidate, CandidateKind, FileId, FileInfo, SymbolTable};
 pub use workspace::{
     FILES_PER_WORKER, FileIndexer, IndexEngine, IndexOptions, IndexStats, SKIP_DIRS,
-    WorkspaceIndex, index_workspace, list_sources,
+    WorkspaceIndex, deps_in_use, index_workspace, list_sources,
 };
 
 /// The tree-sitter Elixir language, for callers that need raw trees (tests, tools).
