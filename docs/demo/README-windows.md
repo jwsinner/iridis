@@ -2193,6 +2193,34 @@ screenshot.
    holds `iridis-engine.lock` (Erlang's cache folder; with `LOCALAPPDATA` unset Expert and
    Iridis both use `%APPDATA%\expert\Cache`).
 
+## Build the zip on your PC (WX-01, pending on Windows)
+
+You can now build this zip yourself on Windows with one command. Please try it once and
+send the output. You need [rustup](https://rustup.rs) and Visual Studio Build Tools 2022
+with "Desktop development with C++". The full steps are in
+`docs/demo/build-windows-locally.md` in the repository.
+
+```powershell
+git clone https://github.com/jwsinner/iridis.git
+cd iridis
+cargo xtask demo windows
+```
+
+Expected:
+1. Three lines first: `rust: … standard library installed` (or `added`), `MSVC: …` and
+   `Windows SDK: …\fxc.exe`.
+2. After the build (the first one takes a while), `shaders: 16 DXBC blobs embedded, all 16
+   names byte-identical to the committed fxc output`. A `WARNING … differ` line instead
+   means your SDK's fxc made different bytes. That is still a working exe, but please send
+   the line.
+3. No `WARNING privacy` line. If there is one, send it: it means the exe still holds your
+   user folder or user name.
+4. `wrote …\target\demo\Iridis-demo-windows-x86_64.zip`. Unzip it somewhere else and start
+   `iridis.exe`. It should open `sample_project` as the published zip does.
+
+If you skip the Build Tools, the command should stop before building, name what is
+missing and print the `winget` line that installs it.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

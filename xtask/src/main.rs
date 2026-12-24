@@ -11,8 +11,9 @@
 //! - `cargo xtask bench instr|wall`, `cargo xtask perf-e2e`, `cargo xtask perf
 //!   check-budgets|check-waivers|ratchet`: the performance harness (ticket A-02;
 //!   perf/README.md).
-//! - `cargo xtask demo shaders|windows|check`: cross-build and package the Windows demo on
-//!   Linux (ADR 0280, docs/demo/build-windows-locally.md).
+//! - `cargo xtask demo windows|shaders|check`: build and package the Windows demo, natively
+//!   on Windows or cross-built on Linux (ADRs 0280, 1233, 1234,
+//!   docs/demo/build-windows-locally.md).
 //! - `cargo xtask notices [--target <triple>] [--out <file>] [--check <file>]`: third-party
 //!   notices for ide-ui's dependency graph (ticket F-02, ADR 0281).
 //! - `cargo xtask demo macos`: build and package `Iridis.app` on a Mac (ADR 0374).
@@ -284,8 +285,8 @@ const USAGE: &str = "usage: cargo xtask <command>
       --write  --pr-body <file>  --results <dir>  --budgets <file>
   fixtures list|fetch|verify|path|licences [names…] [--force]
                              fixtures/manifest.toml: fetch pinned projects, generate files
-  demo shaders|windows|check [opts]
-                             build the Windows demo zip on Linux (`cargo xtask demo help`)
+  demo windows|shaders|check [opts]
+                             build the Windows demo zip, on Windows or Linux (`cargo xtask demo help`)
   demo macos [opts]          on a Mac: build, sign and package Iridis.app
   demo linux [opts]          build the Linux .tar.gz in an Ubuntu 22.04 container
   demo linux-smoke [opts]    install and start it in fresh distribution containers

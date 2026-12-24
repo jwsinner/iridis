@@ -207,70 +207,166 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// User names too common to search for as a word (they occur in ordinary strings).
-const COMMON_USERS: [&str; 8] = [
-    "root", "user", "admin", "build", "builder", "runner", "ubuntu", "debian",
+/// User names too common to search for as a word (they occur in ordinary strings). Compared
+/// without case.
+const COMMON_USERS: [&str; 11] = [
+    "root",
+    "user",
+    "admin",
+    "build",
+    "builder",
+    "runner",
+    "ubuntu",
+    "debian",
+    "owner",
+    "administrator",
+    "guest",
 ];
 
+/// Whether `p` is a Windows path (`C:\…`, `C:/…` or `\\server\…`): compared without case.
+fn is_windows_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+        || p.starts_with("\\\\")
+}
+
+/// UTF-16LE bytes of `s`: how Windows code (and MSVC's `assert`) stores wide strings.
+fn utf16le(s: &str) -> Vec<u8> {
+    s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Offsets of `needle` in `hay`, ASCII case ignored if `fold`.
+fn find_all(hay: &[u8], needle: &[u8], fold: bool) -> Vec<usize> {
+    let mut out = Vec::new();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return out;
+    }
+    let first = needle[0];
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        let c = hay[i];
+        let w = &hay[i..i + needle.len()];
+        let hit = if fold {
+            c.eq_ignore_ascii_case(&first) && w.eq_ignore_ascii_case(needle)
+        } else {
+            c == first && w == needle
+        };
+        if hit {
+            out.push(i);
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Where `bytes` holds the build machine's home folder (`home`) or the user name `user` as
-/// a whole word: `(offset, the text around it)`. Empty means clean.
+/// a whole word: `(offset, the text around it)`, in offset order. Empty means clean. Both
+/// are searched as UTF-8 and as UTF-16LE; a Windows home (`C:\Users\…`) also with `/`
+/// separators, and Windows names without case.
 pub fn private_traces(bytes: &[u8], home: &str, user: &str) -> Vec<(usize, String)> {
-    let mut hits = Vec::new();
+    const MAX: usize = 20;
+    let fold = is_windows_path(home);
     let context = |i: usize, len: usize| {
         let s = i.saturating_sub(24);
         let e = (i + len + 40).min(bytes.len());
         String::from_utf8_lossy(&bytes[s..e])
             .chars()
+            .filter(|c| *c != '\0')
             .map(|c| if c.is_control() { '.' } else { c })
             .collect::<String>()
     };
-    let home = home.trim_end_matches('/');
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut hits = Vec::new();
+    let home = home.trim_end_matches(['/', '\\']);
     if home.len() > 1 {
-        let n = home.as_bytes();
-        let mut i = 0;
-        while let Some(p) = bytes[i..].windows(n.len()).position(|w| w == n) {
-            hits.push((i + p, context(i + p, n.len())));
-            i += p + n.len();
-            if hits.len() >= 20 {
-                return hits;
+        let mut forms = vec![home.to_owned()];
+        if fold {
+            forms.push(home.replace('\\', "/"));
+        }
+        for form in &forms {
+            for needle in [form.as_bytes().to_vec(), utf16le(form)] {
+                for at in find_all(bytes, &needle, fold) {
+                    if hits.len() >= MAX {
+                        break;
+                    }
+                    if !spans.iter().any(|&(s, l)| s <= at && at < s + l) {
+                        spans.push((at, needle.len()));
+                        hits.push((at, context(at, needle.len())));
+                    }
+                }
             }
         }
     }
     let word = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
-    if user.len() >= 4 && !COMMON_USERS.contains(&user) {
-        let n = user.as_bytes();
-        let mut i = 0;
-        while let Some(p) = bytes[i..].windows(n.len()).position(|w| w == n) {
-            let at = i + p;
-            let before = at.checked_sub(1).and_then(|j| bytes.get(j));
-            if !word(before)
-                && !word(bytes.get(at + n.len()))
-                && !hits.iter().any(|h| h.0 <= at && at < h.0 + home.len())
-            {
-                hits.push((at, context(at, n.len())));
-                if hits.len() >= 20 {
+    let common = COMMON_USERS.iter().any(|c| c.eq_ignore_ascii_case(user));
+    if user.len() >= 4 && !common {
+        for (needle, wide) in [(user.as_bytes().to_vec(), false), (utf16le(user), true)] {
+            for at in find_all(bytes, &needle, fold) {
+                if hits.len() >= MAX {
                     break;
                 }
+                let end = at + needle.len();
+                // A wide character is the low byte then 0.
+                let (before, after) = if wide {
+                    (
+                        at.checked_sub(2)
+                            .filter(|&j| bytes[j + 1] == 0)
+                            .and_then(|j| bytes.get(j)),
+                        bytes.get(end).filter(|_| bytes.get(end + 1) == Some(&0)),
+                    )
+                } else {
+                    (at.checked_sub(1).and_then(|j| bytes.get(j)), bytes.get(end))
+                };
+                if !word(before)
+                    && !word(after)
+                    && !spans.iter().any(|&(s, l)| s <= at && at < s + l)
+                {
+                    spans.push((at, needle.len()));
+                    hits.push((at, context(at, needle.len())));
+                }
             }
-            i = at + n.len();
         }
     }
+    hits.sort_by_key(|h| h.0);
     hits
 }
 
-/// The build machine's home folder and user name, for [`private_traces`].
+/// The build machine's home folder and user name, for [`private_traces`]: `HOME` and `USER`
+/// on Unix, `USERPROFILE` and `USERNAME` on Windows.
 pub fn build_identity() -> (String, String) {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let user = std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .ok()
-        .filter(|u| !u.is_empty())
-        .or_else(|| {
-            Path::new(&home)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-        })
-        .unwrap_or_default();
+    identity_from(|k| std::env::var(k).ok(), cfg!(windows))
+}
+
+/// [`build_identity`] from the environment lookup `get`.
+pub(super) fn identity_from(
+    get: impl Fn(&str) -> Option<String>,
+    windows: bool,
+) -> (String, String) {
+    let first = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| get(k).filter(|v| !v.trim().is_empty()))
+    };
+    let home = if windows {
+        first(&["USERPROFILE", "HOME"])
+    } else {
+        first(&["HOME"])
+    }
+    .unwrap_or_default();
+    let user = if windows {
+        first(&["USERNAME", "USER"])
+    } else {
+        first(&["USER", "LOGNAME"])
+    }
+    .or_else(|| {
+        home.trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|n| !n.is_empty() && !n.ends_with(':'))
+            .map(str::to_owned)
+    })
+    .unwrap_or_default();
     (home, user)
 }
 
@@ -379,26 +475,38 @@ pub struct LinuxOpts {
     pub screenshot: Option<PathBuf>,
 }
 
-fn image_tag(dockerfile: &[u8]) -> String {
-    format!("{IMAGE_NAME}:{}", &super::sha256_hex(dockerfile)[..12])
+/// `<name>:<first 12 hex digits of the Dockerfile's SHA-256>`.
+pub(super) fn image_tag(name: &str, dockerfile: &[u8]) -> String {
+    format!("{name}:{}", &super::sha256_hex(dockerfile)[..12])
 }
 
 /// The build image, built from [`DOCKERFILE`] if it is not there yet.
 fn ensure_image(o: &LinuxOpts) -> Res<String> {
-    if let Some(i) = &o.image {
-        return Ok(i.clone());
+    ensure_image_from(DOCKERFILE, IMAGE_NAME, o.image.as_deref(), "ubuntu:22.04")
+}
+
+/// `image` if given; otherwise `name` tagged with the hash of `dockerfile` (relative to the
+/// repository root), built once when that tag is missing. `base` names what the build pulls.
+pub(super) fn ensure_image_from(
+    dockerfile: &str,
+    name: &str,
+    image: Option<&str>,
+    base: &str,
+) -> Res<String> {
+    if let Some(i) = image {
+        return Ok(i.to_owned());
     }
-    let path = util::root().join(DOCKERFILE);
+    let path = util::root().join(dockerfile);
     let text = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let tag = image_tag(&text);
+    let tag = image_tag(name, &text);
     let have = Command::new("docker")
         .args(["image", "inspect", "--format", "{{.Id}}", &tag])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map_err(|e| format!("could not run docker: {e}"))?;
+        .map_err(|e| format!("could not run docker (is Docker installed and running?): {e}"))?;
     if !have.success() {
-        println!("building the image {tag} from {DOCKERFILE} (once; pulls ubuntu:22.04)");
+        println!("building the image {tag} from {dockerfile} (once; pulls {base})");
         let mut cmd = Command::new("docker");
         cmd.args(["build", "-t", &tag, "-"])
             .stdin(fs::File::open(&path).map_err(|e| e.to_string())?);
@@ -1353,6 +1461,62 @@ mod tests {
         for want in ["interpreter", "GLIBC_", "RUNPATH", ".debug_"] {
             assert!(e.iter().any(|x| x.contains(want)), "{want}: {e:?}");
         }
+    }
+
+    #[test]
+    fn private_traces_find_a_windows_profile_in_any_case_separator_and_utf16() {
+        let home = r"C:\Users\First Last";
+        let mut b = b"src at C:\\Users\\First Last\\.cargo\\x.rs\0".to_vec();
+        b.extend_from_slice(b"also c:/users/first last/src\0");
+        b.extend_from_slice(&utf16le(r"C:\Users\First Last\src\tree.c"));
+        b.extend_from_slice(b"\0by First Last\0FirstLastly\0");
+        let hits = private_traces(&b, home, "First Last");
+        assert_eq!(hits.len(), 4, "{hits:?}");
+        assert!(hits.windows(2).all(|w| w[0].0 < w[1].0), "in offset order");
+        assert!(
+            hits[2].1.contains("First Last"),
+            "UTF-16 context: {:?}",
+            hits[2].1
+        );
+        assert!(hits[3].1.contains("by First Last"));
+        // The remapped form is clean.
+        assert!(
+            private_traces(
+                b"/home/builder\\.cargo /cargo\\registry",
+                home,
+                "First Last"
+            )
+            .is_empty()
+        );
+        // A wide user name as a word.
+        let mut w = utf16le("user ");
+        w.extend_from_slice(&utf16le("jdoe7"));
+        w.extend_from_slice(&utf16le(" x"));
+        assert_eq!(private_traces(&w, r"C:\Users\jdoe7", "jdoe7").len(), 1);
+        // Common Windows account names are not searched as words.
+        assert!(private_traces(b"Owner of the file", r"C:\Users\Owner", "Owner").is_empty());
+    }
+
+    #[test]
+    fn identity_is_userprofile_and_username_on_windows() {
+        let env = |k: &str| match k {
+            "USERPROFILE" => Some(r"C:\Users\First Last".to_owned()),
+            "USERNAME" => Some("First Last".to_owned()),
+            "HOME" => Some("/home/alice".to_owned()),
+            "USER" => Some("alice".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            identity_from(env, true),
+            (r"C:\Users\First Last".to_owned(), "First Last".to_owned())
+        );
+        assert_eq!(
+            identity_from(env, false),
+            ("/home/alice".to_owned(), "alice".to_owned())
+        );
+        // No user variable: the profile folder's name.
+        let only_home = |k: &str| (k == "USERPROFILE").then(|| r"C:\Users\jdoe\".to_owned());
+        assert_eq!(identity_from(only_home, true).1, "jdoe");
     }
 
     #[test]

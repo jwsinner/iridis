@@ -1,13 +1,16 @@
-//! `cargo xtask demo …`: build the Windows demo package on Linux, without a Windows machine
-//! or hosted CI (ADR 0280, docs/demo/build-windows-locally.md), and the macOS app on a Mac
-//! (`demo macos`, ADR 0374, docs/demo/build-macos-locally.md), and the Linux `.tar.gz` with
-//! an install script (`demo linux`, ADRs 1210-1213, docs/demo/build-linux-locally.md).
+//! `cargo xtask demo …`: build the Windows demo package, natively on Windows or cross-built on
+//! Linux, without hosted CI (ADRs 0280 and 1233, docs/demo/build-windows-locally.md), the
+//! macOS app on a Mac (`demo macos`, ADR 0374, docs/demo/build-macos-locally.md), and the
+//! Linux `.tar.gz` with an install script (`demo linux`, ADRs 1210-1213,
+//! docs/demo/build-linux-locally.md).
 //!
-//! GPUI's D3D11 renderer embeds HLSL compiled by `fxc.exe`, which only runs on Windows. Its
-//! build script accepts precompiled `.cso` files in `GPUI_SHADERS_DIR`, so we take them out of
-//! a known-good exe built on Windows from the same `shaders.hlsl` (`demo shaders`), cross-build
-//! with `cargo xwin` in Docker, check the result and zip it the way `demo.yml` did
-//! (`demo windows`).
+//! On Windows, `demo windows` is a plain MSVC release build: gpui's build script compiles its
+//! D3D11 shaders with the Windows SDK's `fxc.exe` (`msvc.rs`). On Linux there is no `fxc.exe`,
+//! so the build script takes the precompiled `.cso` files committed under
+//! `xtask/assets/d3d11-shaders/` (`GPUI_SHADERS_DIR`; extracted with `demo shaders` from an exe
+//! built on Windows), and `cargo xwin` cross-builds in a Docker image made from
+//! `xtask/docker/windows-cross.Dockerfile`. Both check the exe and zip it the way `demo.yml`
+//! did.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,6 +25,7 @@ pub mod dxbc;
 pub mod elf;
 pub mod linux;
 pub mod macos;
+pub mod msvc;
 pub mod pe;
 pub mod tar;
 pub mod zip;
@@ -29,20 +33,26 @@ pub mod zip;
 /// Usage of `cargo xtask demo`.
 pub const USAGE: &str = "usage: cargo xtask demo <command>
 
+  windows [opts]
+        build iridis.exe (release, x86_64-pc-windows-msvc), check it and package
+        Iridis-demo-windows-x86_64.zip with the README, notices and sample project.
+        On Windows: a native MSVC build (needs rustup and Visual Studio Build Tools with
+        \"Desktop development with C++\"). On Linux: a cross-build with cargo xwin in Docker
+        (needs Docker and rustup; the image is built on first use)
+      --target-dir <dir>     cargo target dir (default target, or target/xwin on Linux)
+      --out <dir>            where the zip goes (default target/demo)
+      --reference <exe>      also compare imports, size, manifest and shaders with this exe
+      --allow-dirty          package uncommitted changes (the zip is then not one commit)
+    Linux only:
+      --shaders <dir>        precompiled .cso files
+                             (default xtask/assets/d3d11-shaders/<renderer>-<version>)
+      --shaders-from <exe>   extract them first from this exe into that dir
+      --image <name>         build image (default: built from xtask/docker/windows-cross.Dockerfile)
+      --host                 run cargo xwin on the host instead of in Docker
   shaders --from <exe> [--out <dir>]
         extract the 16 D3D11 shaders of gpui_renderer_d3d11 from a Windows-built iridis.exe
-        (e.g. the published demo) into <dir> (default target/demo/shaders/<renderer>)
-  windows [opts]
-        cross-build iridis.exe (release, x86_64-pc-windows-msvc) and package
-        Iridis-demo-windows-x86_64.zip as demo.yml did
-      --shaders <dir>        precompiled .cso files (default: the `shaders` output dir)
-      --shaders-from <exe>   extract them first from this exe
-      --target-dir <dir>     cargo target dir for the cross-build (default target/xwin)
-      --out <dir>            where the zip goes (default target/demo)
-      --image <name>         Docker image with clang-cl/lld-link/llvm-lib (default iridis-xwin:spike)
-      --host                 run cargo xwin on the host instead of in Docker
-      --reference <exe>      compare imports, size and shaders with a Windows-built exe
-      --allow-dirty          package uncommitted changes (the zip is then not one commit)
+        into <dir> (default xtask/assets/d3d11-shaders/<renderer>-<version>); needed only
+        when the gpui pin moves
   check <exe> [--shaders <dir>] [--reference <exe>]
         the checks `windows` runs on its output, for any exe
   macos [opts]          (on a Mac)
@@ -160,18 +170,80 @@ pub fn cmd(sub: &str, o: Opts) -> Res<()> {
                 return Err(format!("demo check needs one exe\n\n{USAGE}"));
             };
             let shaders = load_shader_dir(&o.shaders.unwrap_or_else(default_shaders_dir))?;
-            check(Path::new(exe), &shaders, o.reference.as_deref()).map(|r| println!("{r}"))
+            check(
+                Path::new(exe),
+                &shaders,
+                ShaderRule::Exact,
+                o.reference.as_deref(),
+            )
+            .map(|r| println!("{r}"))
         }
         _ => Err(USAGE.into()),
     }
 }
 
+/// Where the committed shader folders live, relative to the repository root.
+pub const SHADER_ASSETS: &str = "xtask/assets/d3d11-shaders";
+
+/// The committed `.cso` files for the pinned renderer.
 fn default_shaders_dir() -> PathBuf {
-    util::target_dir().join("demo/shaders").join(format!(
-        "{}-{}",
+    util::root().join(SHADER_ASSETS).join(shader_folder_name())
+}
+
+fn shader_folder_name() -> String {
+    format!("{}-{}", dxbc::RENDERER, dxbc::RENDERER_VERSION)
+}
+
+/// What to do when ide-ui's Windows build no longer uses the renderer the shader table and
+/// the committed `.cso` files were made for (a gpui pin change).
+fn pin_change_help(found: &str) -> String {
+    format!(
+        "ide-ui's Windows build now uses {found}, but the shader table in \
+         xtask/src/demo/dxbc.rs and the shaders in {SHADER_ASSETS}/{} are for {} {}. \
+         To update them (once per gpui pin):\n\
+         \x20 1. In xtask/src/demo/dxbc.rs, set RENDERER_VERSION and SHADERS_HLSL_SHA256 \
+         (the SHA-256 of the new crate's src/shaders.hlsl), and update SPECS if its modules \
+         or resources changed.\n\
+         \x20 2. On Windows, run `cargo xtask demo windows --allow-dirty`: fxc compiles the \
+         new shaders and the check maps them onto the new table.\n\
+         \x20 3. Run `cargo xtask demo shaders --from \
+         target\\x86_64-pc-windows-msvc\\release\\iridis.exe` (on Windows or Linux): it writes \
+         {SHADER_ASSETS}/<renderer>-<new version>/. Move the README.md across, delete the \
+         old folder and commit.\n\
+         See docs/demo/build-windows-locally.md, \"When the gpui pin moves\".",
+        shader_folder_name(),
         dxbc::RENDERER,
-        dxbc::RENDERER_VERSION
-    ))
+        dxbc::RENDERER_VERSION,
+    )
+}
+
+/// The first line of `cargo tree -i <renderer>` must name the pinned version.
+fn check_renderer_line(first_line: &str) -> Res<()> {
+    let want = format!("{} v{}", dxbc::RENDERER, dxbc::RENDERER_VERSION);
+    if first_line.trim() == want {
+        Ok(())
+    } else {
+        let found = match first_line.trim() {
+            "" => format!("no {}", dxbc::RENDERER),
+            l => l.to_owned(),
+        };
+        Err(pin_change_help(&found))
+    }
+}
+
+/// The renderer's `shaders.hlsl` must be the one the table was written for.
+fn check_hlsl_hash(path: &Path, got: &str) -> Res<()> {
+    if got == dxbc::SHADERS_HLSL_SHA256 {
+        Ok(())
+    } else {
+        Err(pin_change_help(&format!(
+            "a {} {} whose {} has SHA-256 {got} (the table expects {})",
+            dxbc::RENDERER,
+            dxbc::RENDERER_VERSION,
+            path.display(),
+            dxbc::SHADERS_HLSL_SHA256
+        )))
+    }
 }
 
 fn read(path: &Path) -> Res<Vec<u8>> {
@@ -202,15 +274,10 @@ fn check_renderer_source() -> Res<()> {
                 .args(["-p", "ide-ui", "-i", pkg]),
         )
     };
-    let ours = tree(dxbc::RENDERER)?;
+    // `cargo tree -i` fails when the package is not in the graph at all.
+    let ours = tree(dxbc::RENDERER).unwrap_or_default();
+    check_renderer_line(ours.lines().next().unwrap_or(""))?;
     let want = format!("{} v{}", dxbc::RENDERER, dxbc::RENDERER_VERSION);
-    if !ours.lines().next().is_some_and(|l| l.trim() == want) {
-        return Err(format!(
-            "ide-ui's Windows build does not use {want} (cargo tree: {:?}); the shader table in \
-             xtask/src/demo/dxbc.rs must be redone for the new renderer",
-            ours.lines().next().unwrap_or("")
-        ));
-    }
     if !tree("gpui-fast-d3d11")?.trim().is_empty() {
         return Err(
             "ide-ui's Windows build links gpui-fast-d3d11, whose shaders the table does \
@@ -233,15 +300,7 @@ fn check_renderer_source() -> Res<()> {
         .and_then(|p| p["manifest_path"].as_str())
         .ok_or_else(|| format!("{want} is not in cargo metadata"))?;
     let hlsl = Path::new(manifest).with_file_name("src/shaders.hlsl");
-    let got = sha256_hex(&read(&hlsl)?);
-    if got != dxbc::SHADERS_HLSL_SHA256 {
-        return Err(format!(
-            "{} has SHA-256 {got}, the shader table was written for {}",
-            hlsl.display(),
-            dxbc::SHADERS_HLSL_SHA256
-        ));
-    }
-    Ok(())
+    check_hlsl_hash(&hlsl, &sha256_hex(&read(&hlsl)?))
 }
 
 fn print_mapping(m: &dxbc::Mapping, distinct: usize) {
@@ -306,7 +365,11 @@ fn load_shader_dir(dir: &Path) -> Res<BTreeMap<String, Vec<u8>>> {
     for spec in &dxbc::SPECS {
         let name = spec.file_name();
         let data = read(&dir.join(&name)).map_err(|e| {
-            format!("{e}\n(run `cargo xtask demo shaders --from <Windows-built iridis.exe>`)")
+            format!(
+                "{e}\n(the committed shaders are in {SHADER_ASSETS}/{}; for another folder, \
+                 run `cargo xtask demo shaders --from <Windows-built iridis.exe> --out <dir>`)",
+                shader_folder_name()
+            )
         })?;
         let s = dxbc::parse(&data, 0).map_err(|e| format!("{name}: {e}"))?;
         if s.bytes.len() != data.len() {
@@ -314,6 +377,11 @@ fn load_shader_dir(dir: &Path) -> Res<BTreeMap<String, Vec<u8>>> {
         }
         shaders.push(s);
         files.insert(name, data);
+    }
+    let sums = dir.join("SHA256SUMS");
+    if sums.is_file() {
+        let text = String::from_utf8_lossy(&read(&sums)?).into_owned();
+        verify_sums(&text, &files).map_err(|e| format!("{}: {e}", sums.display()))?;
     }
     let m = dxbc::map(&shaders)?;
     if m.files != files {
@@ -331,8 +399,62 @@ fn load_shader_dir(dir: &Path) -> Res<BTreeMap<String, Vec<u8>>> {
     Ok(files)
 }
 
+/// Checks `files` against a `SHA256SUMS` text (`<hex>  <name>` lines, `#` comments, LF or
+/// CRLF): every file must be listed with its hash, and every listed name must be a file.
+fn verify_sums(text: &str, files: &BTreeMap<String, Vec<u8>>) -> Res<()> {
+    let mut listed = BTreeMap::new();
+    for line in text.lines().map(str::trim_end) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (hash, name) = line
+            .split_once("  ")
+            .or_else(|| line.split_once(" *"))
+            .ok_or_else(|| format!("not a `<sha256>  <name>` line: {line:?}"))?;
+        listed.insert(name.trim().to_owned(), hash.trim().to_ascii_lowercase());
+    }
+    let mut wrong = Vec::new();
+    for (name, data) in files {
+        match listed.get(name) {
+            Some(h) if *h == sha256_hex(data) => {}
+            Some(_) => wrong.push(format!("{name} (hash differs)")),
+            None => wrong.push(format!("{name} (not listed)")),
+        }
+    }
+    wrong.extend(
+        listed
+            .keys()
+            .filter(|n| !files.contains_key(*n))
+            .map(|n| format!("{n} (listed, not a shader file)")),
+    );
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the shader files do not match their checksums: {}. If git converted their line \
+             endings, check them out again (`git checkout -- {SHADER_ASSETS}`).",
+            wrong.join(", ")
+        ))
+    }
+}
+
+/// How the embedded shaders are compared with the expected ones in [`check`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ShaderRule {
+    /// They must be the bytes given (`GPUI_SHADERS_DIR` of a cross-build): an error otherwise.
+    Exact,
+    /// They were compiled by this build's fxc: they must map onto the table, and a difference
+    /// from the committed files is a warning.
+    Compiled,
+}
+
 /// Checks a Windows exe; returns a report, or fails on anything that would make it unusable.
-fn check(exe: &Path, shaders: &BTreeMap<String, Vec<u8>>, reference: Option<&Path>) -> Res<String> {
+fn check(
+    exe: &Path,
+    shaders: &BTreeMap<String, Vec<u8>>,
+    rule: ShaderRule,
+    reference: Option<&Path>,
+) -> Res<String> {
     let bytes = read(exe)?;
     let mut report = Vec::new();
     let mut errors = Vec::new();
@@ -383,8 +505,23 @@ fn check(exe: &Path, shaders: &BTreeMap<String, Vec<u8>>, reference: Option<&Pat
     let embedded = dxbc::scan(&bytes)?;
     match dxbc::map(&embedded) {
         Ok(m) if &m.files == shaders => report.push(format!(
-            "shaders: {} DXBC blobs embedded, all 16 names byte-identical to GPUI_SHADERS_DIR",
-            embedded.len()
+            "shaders: {} DXBC blobs embedded, all 16 names byte-identical to {}",
+            embedded.len(),
+            match rule {
+                ShaderRule::Exact => "GPUI_SHADERS_DIR",
+                ShaderRule::Compiled => "the committed fxc output",
+            }
+        )),
+        Ok(m) if rule == ShaderRule::Compiled => report.push(format!(
+            "shaders: {} DXBC blobs embedded and mapped onto the 16 names; WARNING {} differ \
+             from the committed files (another fxc, or no files for this pin yet)",
+            embedded.len(),
+            m.files
+                .iter()
+                .filter(|(n, d)| shaders.get(*n) != Some(*d))
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
         Ok(m) => errors.push(format!(
             "embedded shaders differ from GPUI_SHADERS_DIR: {}",
@@ -476,10 +613,63 @@ fn app_manifest(exe: &[u8]) -> Option<&[u8]> {
     Some(&exe[i..i + len + end.len()])
 }
 
+/// The user's home folder: `HOME` on Unix; `USERPROFILE` on Windows, where cargo and rustup
+/// put `.cargo` and `.rustup` (Git Bash may set `HOME` too, in its own form).
 fn home() -> Res<PathBuf> {
-    std::env::var_os("HOME")
+    home_from(|k| std::env::var_os(k), cfg!(windows))
+}
+
+fn home_from(get: impl Fn(&str) -> Option<std::ffi::OsString>, windows: bool) -> Res<PathBuf> {
+    let keys: &[&str] = if windows {
+        &["USERPROFILE", "HOME"]
+    } else {
+        &["HOME"]
+    };
+    keys.iter()
+        .find_map(|k| get(k).filter(|v| !v.is_empty()))
         .map(PathBuf::from)
-        .ok_or_else(|| "HOME is not set".into())
+        .ok_or_else(|| format!("{} is not set", keys[0]))
+}
+
+/// `CARGO_ENCODED_RUSTFLAGS` for the remap pairs: one `--remap-path-prefix` per pair, split by
+/// 0x1f, so paths with spaces (`C:\Users\First Last`) stay one argument.
+fn remap_rustflags(maps: &[(PathBuf, &str)]) -> String {
+    maps.iter()
+        .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
+        .collect::<Vec<_>>()
+        .join("\x1f")
+}
+
+/// Makes sure the pinned toolchain has the Rust standard library for [`TARGET`], adding it
+/// with `rustup target add` (printing what it does) when it is missing. `rustup` is the
+/// program to run; it runs in the repository root, so `rust-toolchain.toml` picks the
+/// toolchain. Returns whether it added the target.
+fn ensure_target(rustup: &std::ffi::OsStr, root: &Path) -> Res<bool> {
+    let installed = util::output(Command::new(rustup).current_dir(root).args([
+        "target",
+        "list",
+        "--installed",
+    ]))
+    .map_err(|e| {
+        format!(
+            "{e}\nrustup is needed to build the Windows demo (https://rustup.rs); \
+             the toolchain comes from rust-toolchain.toml"
+        )
+    })?;
+    if installed.lines().any(|l| l.trim() == TARGET) {
+        return Ok(false);
+    }
+    println!(
+        "the pinned toolchain has no {TARGET} standard library: running \
+         `rustup target add {TARGET}` (once)"
+    );
+    util::run(
+        Command::new(rustup)
+            .current_dir(root)
+            .args(["target", "add", TARGET]),
+        "rustup target add",
+    )?;
+    Ok(true)
 }
 
 fn env_dir(var: &str, default: impl FnOnce() -> Res<PathBuf>) -> Res<PathBuf> {
@@ -503,7 +693,12 @@ fn xwin_args() -> [&'static str; 8] {
     ]
 }
 
-fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path) -> Res<PathBuf> {
+/// The cross-build image's Dockerfile, relative to the repository root.
+pub const CROSS_DOCKERFILE: &str = "xtask/docker/windows-cross.Dockerfile";
+/// The cross-build image's name; the tag is a hash of the Dockerfile.
+pub const CROSS_IMAGE_NAME: &str = "iridis-windows-cross";
+
+fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path, commit: &str) -> Res<PathBuf> {
     let root = util::root();
     let home = home()?;
     let cargo_home = env_dir("CARGO_HOME", || Ok(home.join(".cargo")))?;
@@ -514,10 +709,6 @@ fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path) -> Res<PathBuf> {
     // Build-machine paths → neutral ones, as the Linux build does (ADR 1211), so the exe
     // holds no home folder or user name. cargo-xwin adds its own flags to these.
     let maps = linux::remaps(&home, &cargo_home, &rustup_home, &root, target_dir);
-    let rustflags: Vec<String> = maps
-        .iter()
-        .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
-        .collect();
     // clang-cl takes clang's own flags behind `/clang:` (C code records __FILE__).
     let cflags: Vec<String> = maps
         .iter()
@@ -527,15 +718,31 @@ fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path) -> Res<PathBuf> {
         ("CARGO_TARGET_DIR", target_dir.to_path_buf()),
         ("GPUI_SHADERS_DIR", shaders.to_path_buf()),
         ("XWIN_CACHE_DIR", xwin_cache.clone()),
-        ("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f").into()),
+        ("CARGO_ENCODED_RUSTFLAGS", remap_rustflags(&maps).into()),
         ("CFLAGS", cflags.join(" ").into()),
         ("CXXFLAGS", cflags.join(" ").into()),
+        // A worktree's .git may point outside the mounts; ide-ui's build script takes this.
+        ("IRIDIS_COMMIT", commit[..commit.len().min(12)].into()),
     ];
     let mut cmd;
     if o.host {
+        if util::probe("cargo-xwin", &["--version"]).is_none() {
+            return Err(
+                "--host runs cargo xwin on this machine, and cargo-xwin is not on PATH: \
+                        drop --host (the Docker image has it), or `cargo install --locked \
+                        cargo-xwin@0.25.0`"
+                    .into(),
+            );
+        }
         cmd = util::cargo();
         cmd.current_dir(&root).args(xwin_args());
     } else {
+        let image = linux::ensure_image_from(
+            CROSS_DOCKERFILE,
+            CROSS_IMAGE_NAME,
+            o.image.as_deref(),
+            "ubuntu:24.04, LLVM 18 and cargo-xwin 0.25.0",
+        )?;
         let uid = util::output(Command::new("id").arg("-u"))?;
         let gid = util::output(Command::new("id").arg("-g"))?;
         cmd = Command::new("docker");
@@ -558,8 +765,10 @@ fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path) -> Res<PathBuf> {
                 .arg(format!("{}:{}", m.display(), m.display()));
         }
         cmd.arg("-w").arg(&root);
+        // The image's own cargo-xwin (/usr/local/bin) before anything in ~/.cargo/bin, so
+        // the pinned one runs whatever the host has; `cargo` itself is the host's rustup.
         let path = format!(
-            "{}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "/usr/local/sbin:/usr/local/bin:{}:/usr/sbin:/usr/bin:/sbin:/bin",
             cargo_home.join("bin").display()
         );
         let mut set = |k: &str, v: &str| {
@@ -571,15 +780,13 @@ fn cross_build(o: &Opts, target_dir: &Path, shaders: &Path) -> Res<PathBuf> {
         set("PATH", &path);
         set("CARGO_INCREMENTAL", "0");
         set("CARGO_TERM_COLOR", "always");
-        // cargo-xwin downloads the MSVC CRT and Windows SDK only after this; the cache is
-        // usually there already (ADR 0280 records the licence question).
+        // cargo-xwin downloads the MSVC CRT and Windows SDK (about 1.2 GB, once) only after
+        // this (ADR 0280 records the licence question).
         set("XWIN_ACCEPT_LICENSE", "1");
         for (k, v) in &env {
             set(k, &v.to_string_lossy());
         }
-        cmd.arg(o.image.as_deref().unwrap_or("iridis-xwin:spike"))
-            .arg("cargo")
-            .args(xwin_args());
+        cmd.arg(image).arg("cargo").args(xwin_args());
     }
     if o.host {
         cmd.env("CARGO_INCREMENTAL", "0")
@@ -654,23 +861,48 @@ fn windows(o: Opts) -> Res<()> {
         );
     }
     check_renderer_source()?;
+    let native = cfg!(windows);
     let shaders_dir = absolute(&o.shaders.clone().unwrap_or_else(default_shaders_dir))?;
-    if let Some(from) = &o.from {
-        extract(from, &shaders_dir)?;
-    }
-    let shaders = load_shader_dir(&shaders_dir)?;
-    println!(
-        "shaders: 16 verified .cso files in {}",
-        shaders_dir.display()
-    );
-
-    let target_dir = absolute(
-        &o.target_dir
-            .clone()
-            .unwrap_or_else(|| util::target_dir().join("xwin")),
-    )?;
-    let exe_path = cross_build(&o, &target_dir, &shaders_dir)?;
-    let report = check(&exe_path, &shaders, o.reference.as_deref())?;
+    let (exe_path, shaders, rule) = if native {
+        if o.image.is_some() || o.host || o.from.is_some() {
+            return Err(
+                "--image, --host and --shaders-from are for the Linux cross-build; on Windows, \
+                 gpui compiles the shaders with the Windows SDK's fxc"
+                    .into(),
+            );
+        }
+        let tools = msvc::check_prerequisites()?;
+        println!("{}", tools.report());
+        // Compared with the build's own fxc output; a missing folder is a warning there.
+        let shaders = match load_shader_dir(&shaders_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("WARNING committed shaders not usable for the comparison: {e}");
+                BTreeMap::new()
+            }
+        };
+        let target_dir = absolute(&o.target_dir.clone().unwrap_or_else(util::target_dir))?;
+        let exe = msvc::native_build(&tools, &target_dir, &commit)?;
+        (exe, shaders, ShaderRule::Compiled)
+    } else {
+        if let Some(from) = &o.from {
+            extract(from, &shaders_dir)?;
+        }
+        let shaders = load_shader_dir(&shaders_dir)?;
+        println!(
+            "shaders: 16 verified .cso files in {}",
+            shaders_dir.display()
+        );
+        ensure_target("rustup".as_ref(), &root)?;
+        let target_dir = absolute(
+            &o.target_dir
+                .clone()
+                .unwrap_or_else(|| util::target_dir().join("xwin")),
+        )?;
+        let exe = cross_build(&o, &target_dir, &shaders_dir, &commit)?;
+        (exe, shaders, ShaderRule::Exact)
+    };
+    let report = check(&exe_path, &shaders, rule, o.reference.as_deref())?;
     println!("{report}");
 
     let exe = read(&exe_path)?;
@@ -739,7 +971,212 @@ mod tests {
         let e = load_shader_dir(&dir).err().unwrap();
         assert!(e.contains("shadow_ps.cso"), "{e}");
         // The fake exe is not a PE.
-        assert!(check(&exe_path, &files, None).is_err());
+        assert!(check(&exe_path, &files, ShaderRule::Exact, None).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crlf_leaves_a_windows_checkout_alone() {
+        // core.autocrlf=true already gave the README CRLF: converting again changes nothing.
+        let once = crlf(b"# Iridis\n\nRun it.\n");
+        assert_eq!(crlf(&once), once);
+    }
+
+    #[test]
+    fn the_committed_shaders_are_found_and_verified() {
+        let dir = default_shaders_dir();
+        assert!(
+            dir.starts_with(util::root().join(SHADER_ASSETS)),
+            "{}",
+            dir.display()
+        );
+        let files = load_shader_dir(&dir).unwrap();
+        assert_eq!(files.len(), 16);
+        let sums = fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+        verify_sums(&sums, &files).unwrap();
+        // The known-good hash of the first file (docs/demo/build-windows-locally.md).
+        assert_eq!(
+            sha256_hex(&files["monochrome_sprite_ps.cso"]),
+            "4e167bf4b29b43f14313ff68bc1235591f3adc9f86715c44d88675ba78e15d75"
+        );
+        assert!(dir.join("README.md").is_file());
+    }
+
+    #[test]
+    fn checksums_catch_a_changed_missing_or_extra_file_and_accept_crlf() {
+        let files: BTreeMap<String, Vec<u8>> = [("a.cso", b"A".to_vec()), ("b.cso", b"B".to_vec())]
+            .into_iter()
+            .map(|(n, d)| (n.to_owned(), d))
+            .collect();
+        let good = format!(
+            "# comment\r\n{}  a.cso\r\n{}  b.cso\r\n",
+            sha256_hex(b"A"),
+            sha256_hex(b"B")
+        );
+        verify_sums(&good, &files).unwrap();
+        let changed = good.replace(&sha256_hex(b"B"), &sha256_hex(b"B\r"));
+        assert!(
+            verify_sums(&changed, &files)
+                .unwrap_err()
+                .contains("b.cso (hash differs)")
+        );
+        let missing = format!("{}  a.cso\n", sha256_hex(b"A"));
+        assert!(
+            verify_sums(&missing, &files)
+                .unwrap_err()
+                .contains("b.cso (not listed)")
+        );
+        let extra = format!("{good}{}  c.cso\n", sha256_hex(b"C"));
+        assert!(
+            verify_sums(&extra, &files)
+                .unwrap_err()
+                .contains("c.cso (listed")
+        );
+        assert!(verify_sums("garbage\n", &files).is_err());
+    }
+
+    #[test]
+    fn a_renderer_pin_change_says_what_to_do() {
+        let here = format!("{} v{}", dxbc::RENDERER, dxbc::RENDERER_VERSION);
+        check_renderer_line(&here).unwrap();
+        check_renderer_line(&format!("{here}\n")).unwrap();
+        let e = check_renderer_line("gpui_renderer_d3d11 v0.4.0").unwrap_err();
+        for step in [
+            "gpui_renderer_d3d11 v0.4.0",
+            "RENDERER_VERSION",
+            "SHADERS_HLSL_SHA256",
+            "xtask/src/demo/dxbc.rs",
+            "cargo xtask demo windows --allow-dirty",
+            "cargo xtask demo shaders --from",
+            SHADER_ASSETS,
+            "When the gpui pin moves",
+        ] {
+            assert!(e.contains(step), "missing {step:?} in:\n{e}");
+        }
+        assert!(
+            check_renderer_line("")
+                .unwrap_err()
+                .contains("no gpui_renderer_d3d11")
+        );
+        check_hlsl_hash(Path::new("s.hlsl"), dxbc::SHADERS_HLSL_SHA256).unwrap();
+        let e = check_hlsl_hash(Path::new("s.hlsl"), "00").unwrap_err();
+        assert!(
+            e.contains("SHA-256 00") && e.contains("cargo xtask demo shaders"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_cross_build_image_is_tagged_by_its_dockerfile() {
+        let text = fs::read(util::root().join(CROSS_DOCKERFILE)).unwrap();
+        let tag = linux::image_tag(CROSS_IMAGE_NAME, &text);
+        assert_eq!(
+            tag,
+            format!("iridis-windows-cross:{}", &sha256_hex(&text)[..12])
+        );
+        let mut edited = text.clone();
+        edited.extend_from_slice(b"\n# edit\n");
+        assert_ne!(linux::image_tag(CROSS_IMAGE_NAME, &edited), tag);
+        let df = String::from_utf8(text).unwrap();
+        // The recipe of iridis-xwin:spike, plus the pinned, checksummed cargo-xwin.
+        for want in [
+            "FROM ubuntu:24.04",
+            "clang-18 lld-18 llvm-18",
+            "/usr/local/bin/clang-cl",
+            "/usr/local/bin/lld-link",
+            "llvm-lib llvm-rc",
+            "cargo-xwin/releases/download/v0.25.0/",
+            "sha256sum -c",
+        ] {
+            assert!(df.contains(want), "{want}");
+        }
+    }
+
+    #[test]
+    fn home_is_the_user_profile_on_windows() {
+        let env = |k: &str| match k {
+            "USERPROFILE" => Some(r"C:\Users\First Last".into()),
+            "HOME" => Some("/c/Users/First Last".into()),
+            _ => None,
+        };
+        assert_eq!(
+            home_from(env, true).unwrap(),
+            PathBuf::from(r"C:\Users\First Last")
+        );
+        assert_eq!(
+            home_from(env, false).unwrap(),
+            PathBuf::from("/c/Users/First Last")
+        );
+        assert!(
+            home_from(|_| None, true)
+                .unwrap_err()
+                .contains("USERPROFILE")
+        );
+    }
+
+    #[test]
+    fn remap_flags_keep_a_path_with_spaces_whole() {
+        let maps = linux::remaps(
+            Path::new(r"C:\Users\First Last"),
+            Path::new(r"C:\Users\First Last\.cargo"),
+            Path::new(r"C:\Users\First Last\.rustup"),
+            Path::new(r"C:\Users\First Last\src\iridis"),
+            Path::new(r"C:\Users\First Last\src\iridis\target"),
+        );
+        let flags = remap_rustflags(&maps);
+        let args: Vec<&str> = flags.split('\x1f').collect();
+        assert_eq!(args.len(), 5);
+        assert_eq!(
+            args[0],
+            r"--remap-path-prefix=C:\Users\First Last=/home/builder"
+        );
+        assert_eq!(
+            args[4],
+            r"--remap-path-prefix=C:\Users\First Last\src\iridis\target=/target"
+        );
+    }
+
+    /// A fake `rustup`: `target list --installed` prints `$FAKE_LIST`; `target add` logs.
+    #[cfg(unix)]
+    fn fake_rustup(dir: &Path, installed: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("rustup");
+        let log = dir.join("log");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$2\" = list ]; then printf '{}'; fi\n",
+                log.display(),
+                installed
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_windows_target_is_added_and_a_present_one_left() {
+        let dir = util::target_dir().join("xtask-test-fake-rustup");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let root = util::root();
+        let rustup = fake_rustup(&dir, "x86_64-unknown-linux-gnu\\n");
+        assert!(ensure_target(rustup.as_os_str(), &root).unwrap());
+        let log = fs::read_to_string(dir.join("log")).unwrap();
+        assert_eq!(
+            log,
+            format!("target list --installed\ntarget add {TARGET}\n")
+        );
+        fs::remove_file(dir.join("log")).unwrap();
+        let rustup = fake_rustup(&dir, &format!("x86_64-unknown-linux-gnu\\n{TARGET}\\n"));
+        assert!(!ensure_target(rustup.as_os_str(), &root).unwrap());
+        let log = fs::read_to_string(dir.join("log")).unwrap();
+        assert_eq!(log, "target list --installed\n", "no add when present");
+        // No rustup at all: the error says what is needed.
+        let e = ensure_target(dir.join("none").as_os_str(), &root).unwrap_err();
+        assert!(e.contains("rustup is needed"), "{e}");
         let _ = fs::remove_dir_all(&dir);
     }
 }
