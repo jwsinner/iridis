@@ -420,6 +420,38 @@ fn paths_gone_since_the_status_still_stage_the_rest() {
     assert_eq!(status(&repo).len(), 3);
 }
 
+/// A file in a folder made unreadable since the status (a container chowned it, a chmod) is
+/// not gone: Stage must not stage its deletion, or the next commit deletes it from the repo.
+/// `git add` stages nothing for it, as before batch P's split of vanished paths.
+#[cfg(unix)]
+#[test]
+fn a_path_that_cannot_be_looked_at_is_not_staged_as_deleted() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("lead-unreadable");
+    let p = sb.repo("r", &[("d/f.txt", "f\n")]);
+    write_file(&p, "d/f.txt", "changed\n");
+    let d = p.join("d");
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let blocked = p.join("d/f.txt").symlink_metadata().is_err();
+    let repo = open(&p);
+    let cli = sb.cli(&repo, false);
+    let r = write::stage_paths(&cli, &["d/f.txt".into()], &Cancel::new());
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        return; // running as root: permissions don't apply
+    }
+    let _ = r;
+    let st = status(&repo);
+    assert!(
+        !st.iter()
+            .any(|(path, xy)| path == "d/f.txt" && xy.starts_with('D')),
+        "a file still on disk was staged as deleted: {st:?}"
+    );
+}
+
 /// VSC-19 (ADR 1093): discarding untracked work moves it to the trash, exactly what `git
 /// clean -f -d` would have removed, and it can be restored. A scratch trash, never the
 /// user's.

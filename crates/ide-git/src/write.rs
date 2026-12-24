@@ -682,9 +682,19 @@ pub fn stage_paths(cli: &GitCli, paths: &[BString], cancel: &Cancel) -> Result<(
 
 /// Whether `rel` (relative to the working tree) exists, a broken link included. A path
 /// that is not valid for this OS counts as present: `git add` judges it.
+///
+/// Only "not found" (or a parent that is now a file) means gone: a path that can't be looked
+/// at (a folder made unreadable since the status, an I/O error) is left to `git add`, which
+/// stages nothing for it. Taking it as gone staged a deletion of a file still on disk.
 fn on_disk(workdir: &Path, rel: &BStr) -> bool {
     match rel.to_path() {
-        Ok(p) => workdir.join(p).symlink_metadata().is_ok(),
+        Ok(p) => match workdir.join(p).symlink_metadata() {
+            Ok(_) => true,
+            Err(e) => !matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ),
+        },
         Err(_) => true,
     }
 }
