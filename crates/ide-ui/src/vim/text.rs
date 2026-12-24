@@ -185,6 +185,11 @@ impl<'a> Text<'a> {
         self.boundary_before(b)
     }
 
+    /// Whether `b` is a character boundary (or the end).
+    pub fn is_char_boundary(&self, b: usize) -> bool {
+        b <= self.len() && self.rope.is_char_boundary(b)
+    }
+
     /// Whether `b` is a grapheme cluster boundary (never inside a character, a cluster or a
     /// `\r\n`): where a cursor may rest.
     pub fn is_boundary(&self, b: usize) -> bool {

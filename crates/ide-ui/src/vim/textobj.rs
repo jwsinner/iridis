@@ -520,7 +520,9 @@ fn block_obj(t: &Text, b: &Block, around: bool) -> Obj {
 /// Whether the word at `b..e` is the keyword `kw` (not part of a longer name, not `do:`).
 fn keyword_at(t: &Text, b: usize, kw: &str) -> bool {
     let e = b + kw.len();
-    if e > t.len() || t.slice(b..e) != kw {
+    // `d` before `🇩`: the keyword's end would be inside the next character (found by the
+    // random keys, hardening AL).
+    if e > t.len() || !t.is_char_boundary(e) || t.slice(b..e) != kw {
         return false;
     }
     let before = if b == 0 { None } else { t.char_at(t.prev(b)) };

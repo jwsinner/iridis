@@ -92,6 +92,10 @@ struct Sim {
     natives: Vec<Key>,
     completion: Vec<i8>,
     failed_collapses: usize,
+    /// The undos each collapse made, in order.
+    collapse_undos: Vec<usize>,
+    /// The tab's buffer id (`Ctx::buffer`).
+    buffer: u64,
     /// The file is CRLF: after each step, line breaks the step inserted take `\r\n`, as
     /// the editor's line-ending check does after an edit (ADR 1112).
     crlf: bool,
@@ -153,6 +157,8 @@ impl Sim {
             natives: Vec::new(),
             completion: Vec::new(),
             failed_collapses: 0,
+            collapse_undos: Vec::new(),
+            buffer: 1,
             crlf: false,
             autopair: false,
             complete: None,
@@ -215,6 +221,26 @@ impl Sim {
         self.redo.clear();
     }
 
+    /// The editor shows another tab (`vim_keys::vim_switch`, at the next key or refresh):
+    /// the engine resets, and the text, caret, buffer and undo history are that tab's.
+    fn switch_to(&mut self, before: &str, buffer: u64) {
+        self.deliver();
+        self.vim.reset();
+        let (text, cursor) = split(before);
+        self.text = Rope::from(text.as_str());
+        self.cursor = cursor;
+        self.buffer = buffer;
+        self.undo.clear();
+        self.redo.clear();
+        self.typing = false;
+        self.expect.clear();
+        // The adapter's `vim_resume_after_switch`: after `<C-o>`'s command the insert goes on
+        // in the new tab at once (ADR 1395).
+        if self.vim.resume_pending() {
+            self.sync_now();
+        }
+    }
+
     fn crlf(mut self) -> Self {
         self.crlf = true;
         self
@@ -264,7 +290,8 @@ impl Sim {
                             ev.new_end,
                             self.cursor,
                         );
-                        self.vim.observed_edit(1, s, oe, ne, next, &ev.after);
+                        self.vim
+                            .observed_edit(self.buffer, s, oe, ne, next, &ev.after);
                     }
                     self.match_line_endings(&ev);
                 }
@@ -310,7 +337,7 @@ impl Sim {
         self.expect.skip(2);
         self.queued.push_back(Queued::Sweep(self.expect.mark()));
         for at in crate::editor::conversion_fixes(&fin[c.s..c.eb], c.s, nl) {
-            self.vim.observed_line_ending(1, at, true);
+            self.vim.observed_line_ending(self.buffer, at, true);
         }
     }
 
@@ -439,7 +466,7 @@ impl Sim {
                 syntax: syn.as_ref().map(|s| s as &dyn Syntax),
                 native_insert: self.native,
                 clipboard: &read_clip,
-                buffer: 1,
+                buffer: self.buffer,
                 dirty: self.dirty,
                 elixir: self.elixir,
                 heex: self.heex,
@@ -519,7 +546,7 @@ impl Sim {
             syntax: None,
             native_insert: self.native,
             clipboard: &read_clip,
-            buffer: 1,
+            buffer: self.buffer,
             dirty: self.dirty,
             elixir: self.elixir,
             heex: self.heex,
@@ -575,7 +602,7 @@ impl Sim {
             syntax: None,
             native_insert: self.native,
             clipboard: &read_clip,
-            buffer: 1,
+            buffer: self.buffer,
             dirty: self.dirty,
             elixir: self.elixir,
             heex: self.heex,
@@ -638,7 +665,11 @@ impl Sim {
                     self.cursor
                 );
             }
-            Effect::Collapse { before, cap } => {
+            Effect::Collapse {
+                before,
+                cap,
+                passes,
+            } => {
                 // As `vim_keys::vim_collapse`: its undos and edit are events to pass over. A
                 // change that ended where it began is undone, and no edit made (ADR 1356).
                 let fin = self.text.clone();
@@ -646,7 +677,9 @@ impl Sim {
                 let fin_cursor = self.cursor;
                 // As the adapter's loop: up to `cap` undos, counting those that changed the
                 // text; one that changed nothing found no step left (ADR 1292).
+                // On to the last of the `passes` times it meets `before` (ADR 1391).
                 let mut n = 0;
+                let (mut met, mut deepest) = (0, 0);
                 while n < cap {
                     let prev = self.text.clone();
                     self.undo_one();
@@ -655,12 +688,31 @@ impl Sim {
                     }
                     n += 1;
                     if self.text == before {
-                        break;
+                        met += 1;
+                        deepest = n;
+                        if met >= passes {
+                            break;
+                        }
+                        continue;
                     }
                     if self.text.len() == prev.len() && n > 1 && self.text == fin {
                         break;
                     }
                 }
+                self.collapse_undos.push(n);
+                let mut events = n;
+                if met > 0 {
+                    while n > deepest {
+                        let prev = self.text.clone();
+                        self.redo_one();
+                        if self.text == prev {
+                            break;
+                        }
+                        n -= 1;
+                        events += 1;
+                    }
+                }
+                let n = events;
                 if self.text == before && empty {
                     self.expect.skip(n);
                     self.cursor = fin_cursor;
@@ -2076,3 +2128,6 @@ mod hae;
 
 /// Hardening batch AH (ADRs 1350-1359).
 mod hah;
+
+/// Hardening batch AL (ADRs 1390-1399).
+mod hal;

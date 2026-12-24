@@ -560,7 +560,8 @@ fn ctrl_o_then_dot_or_a_macro_runs_their_keys_as_commands() {
 /// Vim 9.1's text and cursor (as a program, under tmux: `vim -u NONE -N`) for
 /// `yiww{start}q<C-o>{command}X<Esc>` on `¦abc def\nxyzw`: each way into insert or Replace
 /// mode, something typed, one command after `<C-o>` (the line-end cases of finding 1, `:`
-/// and `/` of finding 2, an undo), then more typed (hardening AH).
+/// and `/` of finding 2, an undo), then more typed (hardening AH); and puts of text with a
+/// line break, yanked with `vjy` (hardening AL).
 const VIM_CTRL_O: &[(&str, &str)] = &[
     ("yiwwiq<C-o>DX<Esc>", "abc q¦X\nxyzw"),
     ("yiwwiq<C-o>dwX<Esc>", "abc q¦X\nxyzw"),
@@ -672,6 +673,61 @@ const VIM_CTRL_O: &[(&str, &str)] = &[
     ("yiwwRq<C-o>/x<CR>X<Esc>", "abc qef\n¦Xyzw"),
     ("yiwwRq<C-o>uX<Esc>", "abc ¦Xef\nxyzw"),
     ("yiwwRq<C-o><Esc>X<Esc>", "abc q¦Xf\nxyzw"),
+    // Puts of charwise text with a line break, `vjy` for `yiw` (hardening AL, ADR 1392).
+    ("vjywiq<C-o>pX<Esc>", "abc qd¦Xabc def\nxef\nxyzw"),
+    ("vjywiq<C-o>PX<Esc>", "abc q¦Xabc def\nxdef\nxyzw"),
+    ("vjywiq<C-o>gpX<Esc>", "abc qdabc def\nx¦Xef\nxyzw"),
+    ("vjywiq<C-o>gPX<Esc>", "abc qabc def\nx¦Xdef\nxyzw"),
+    (
+        "vjywiq<C-o>2pX<Esc>",
+        "abc qd¦Xabc def\nxabc def\nxef\nxyzw",
+    ),
+    (
+        "vjywiq<C-o>2PX<Esc>",
+        "abc q¦Xabc def\nxabc def\nxdef\nxyzw",
+    ),
+    ("vjywaq<C-o>pX<Esc>", "abc dqe¦Xabc def\nxf\nxyzw"),
+    ("vjywaq<C-o>PX<Esc>", "abc dq¦Xabc def\nxef\nxyzw"),
+    ("vjywaq<C-o>gpX<Esc>", "abc dqeabc def\nx¦Xf\nxyzw"),
+    ("vjywaq<C-o>gPX<Esc>", "abc dqabc def\nx¦Xef\nxyzw"),
+    (
+        "vjywaq<C-o>2pX<Esc>",
+        "abc dqe¦Xabc def\nxabc def\nxf\nxyzw",
+    ),
+    (
+        "vjywaq<C-o>2PX<Esc>",
+        "abc dq¦Xabc def\nxabc def\nxef\nxyzw",
+    ),
+    ("vjywAq<C-o>pX<Esc>", "abc defq¦Xabc def\nx\nxyzw"),
+    ("vjywAq<C-o>PX<Esc>", "abc def¦Xabc def\nxq\nxyzw"),
+    ("vjywAq<C-o>gpX<Esc>", "abc defqabc def\nx¦X\nxyzw"),
+    ("vjywAq<C-o>gPX<Esc>", "abc defabc def\nx¦Xq\nxyzw"),
+    (
+        "vjywAq<C-o>2pX<Esc>",
+        "abc defq¦Xabc def\nxabc def\nx\nxyzw",
+    ),
+    (
+        "vjywAq<C-o>2PX<Esc>",
+        "abc def¦Xabc def\nxabc def\nxq\nxyzw",
+    ),
+    ("vjywIq<C-o>pX<Esc>", "qa¦Xabc def\nxbc def\nxyzw"),
+    ("vjywIq<C-o>PX<Esc>", "q¦Xabc def\nxabc def\nxyzw"),
+    ("vjywIq<C-o>gpX<Esc>", "qaabc def\nx¦Xbc def\nxyzw"),
+    ("vjywIq<C-o>gPX<Esc>", "qabc def\nx¦Xabc def\nxyzw"),
+    (
+        "vjywIq<C-o>2pX<Esc>",
+        "qa¦Xabc def\nxabc def\nxbc def\nxyzw",
+    ),
+    (
+        "vjywIq<C-o>2PX<Esc>",
+        "q¦Xabc def\nxabc def\nxabc def\nxyzw",
+    ),
+    ("vjywRq<C-o>pX<Esc>", "abc qe¦Xbc def\nxf\nxyzw"),
+    ("vjywRq<C-o>PX<Esc>", "abc q¦Xbc def\nxef\nxyzw"),
+    ("vjywRq<C-o>gpX<Esc>", "abc qeabc def\nx¦X\nxyzw"),
+    ("vjywRq<C-o>gPX<Esc>", "abc qabc def\nx¦Xf\nxyzw"),
+    ("vjywRq<C-o>2pX<Esc>", "abc qe¦Xbc def\nxabc def\nxf\nxyzw"),
+    ("vjywRq<C-o>2PX<Esc>", "abc q¦Xbc def\nxabc def\nxef\nxyzw"),
 ];
 
 /// Known differences from [`VIM_CTRL_O`], with the reason; every other case matches Vim.

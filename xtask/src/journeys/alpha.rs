@@ -7,7 +7,8 @@
 //!   runs in slices: the window answers while it runs and Esc stops it (hardening U, ADR
 //!   1228). Backspace after a move in Replace mode only moves (hardening AE, ADR 1320).
 //!   Insert mode's `<C-o>` at a line's end, with `:`, and with `o` (hardening AH, ADRs
-//!   1350, 1351, 1353).
+//!   1350, 1351, 1353). `<C-o>` then a long counted macro, and `.` of an `R` on a shorter
+//!   line (hardening AL, ADRs 1390, 1393).
 //! - `learn-elixir` (N-01): New Project → Learn Elixir; the progress strip; Run All Tests;
 //!   solve exercise 1; Keys for This View.
 //! - `editor-groups` (B-08): Split Right and Down, a mirror following every keystroke, one
@@ -528,6 +529,7 @@ fn vim_mode(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         macro_slices(a, notes, &original)?;
         replace_after_a_move(a, notes, &original)?;
         ctrl_o_line_end(a, notes, &original)?;
+        ctrl_o_macro_and_dot_of_r(a, notes, &original)?;
         Ok(())
     })
 }
@@ -600,6 +602,114 @@ fn ctrl_o_line_end(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<
         a.frames(2)?;
     }
     wait_text(a, "u took the <C-o> changes back", original)?;
+    Ok(())
+}
+
+/// Hardening AL (ADRs 1390, 1393): `<C-o>` then `20000@a` of `jk` (40,000 keys) comes back
+/// to insert mode in about the time the macro takes alone (on main each key looked through
+/// the rest of the queue for `<C-o>`'s end, so the time grew with the square of the keys);
+/// `.` of an `R` typed on a longer line replaces only the shorter line (on main it took the
+/// line break and the next line too).
+fn ctrl_o_macro_and_dot_of_r(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()> {
+    a.step("<C-o> then a long macro, and . of R on a shorter line");
+    let lines: Vec<&str> = original.lines().collect();
+    let with = |l: &[String]| l.join("\n") + if original.ends_with('\n') { "\n" } else { "" };
+    vim_cmd(a, ":6")?;
+    a.wait_state("the cursor on line 6 for <C-o>@a", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(6)
+    })?;
+    // The macro alone first, in normal mode, with an `x` after it, for the time beside.
+    let reps = 20_000u32;
+    vim_keys(a, &format!("0{reps}@"))?;
+    let t0 = Instant::now();
+    a.ok("type a")?;
+    a.ok("type x")?;
+    let mut cut: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+    cut[5] = lines[5].get(1..).unwrap_or("").to_owned();
+    let cut = with(&cut);
+    a.wait_state(
+        &format!("{reps}@a then x"),
+        Duration::from_secs(600),
+        move |st| active_text(st) == cut,
+    )?;
+    let alone = t0.elapsed();
+    vim_keys(a, "u")?;
+    wait_text(a, "u put the character back", original)?;
+    vim_keys(a, "0iq")?;
+    wait_vim(a, "INSERT")?;
+    a.key("ctrl-o")?;
+    wait_vim(a, "(INSERT)")?;
+    vim_keys(a, &format!("{reps}@"))?;
+    let t0 = Instant::now();
+    a.ok("type a")?;
+    a.wait_state(
+        &format!("<C-o>{reps}@a came back to insert mode"),
+        Duration::from_secs(600),
+        |st| st["status"]["vim"] == "INSERT",
+    )?;
+    let back = t0.elapsed();
+    vim_keys(a, "z")?;
+    a.key("escape")?;
+    let st = wait_vim(a, "NORMAL")?;
+    let line6 = active_text(&st).lines().nth(5).unwrap_or("").to_owned();
+    let want6 = format!("qz{}", lines[5]);
+    notes.push(format!(
+        "<C-o>{reps}@a of jk (~{} keys): insert mode again after {back:.2?}; {reps}@a then \
+         x alone: the x landed after {alone:.2?}",
+        reps * 2
+    ));
+    if line6 != want6 {
+        return Err(format!(
+            "0iq<C-o>{reps}@az<Esc> left line 6 {line6:?}, not {want6:?}"
+        ));
+    }
+    for _ in 0..4 {
+        if text_now(a) == original {
+            break;
+        }
+        vim_keys(a, "u")?;
+        a.frames(2)?;
+    }
+    wait_text(a, "u took the <C-o>@a insert back", original)?;
+    // Line 3 is longer than line 4 (`  """`): `R` of eight characters on 3, then `j0.`.
+    vim_cmd(a, ":3")?;
+    a.wait_state("the cursor on line 3 for R", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(3)
+    })?;
+    vim_keys(a, "0Rabcdefgh")?;
+    a.key("escape")?;
+    let after_r = active_text(&wait_vim(a, "NORMAL")?).to_owned();
+    vim_keys(a, "j0.")?;
+    let mut want: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+    want[2] = format!("abcdefgh{}", lines[2].get(8..).unwrap_or(""));
+    want[3] = "abcdefgh".into();
+    let want = with(&want);
+    let w = want.clone();
+    let st = a.wait_state("the repeated R changed the text", MIN, move |st| {
+        active_text(st) == w || active_text(st) != after_r
+    })?;
+    let now = active_text(&st).to_owned();
+    if now != want {
+        let l = |t: &str, i: usize| t.lines().nth(i).unwrap_or("").to_owned();
+        return Err(format!(
+            ". of R on a shorter line: lines 4-6 {:?} {:?} {:?}, not {:?} {:?} {:?}",
+            l(&now, 3),
+            l(&now, 4),
+            l(&now, 5),
+            l(&want, 3),
+            l(&want, 4),
+            l(&want, 5)
+        ));
+    }
+    notes.push(". of R on a shorter line kept its line break and the next line".into());
+    for _ in 0..4 {
+        if text_now(a) == original {
+            break;
+        }
+        vim_keys(a, "u")?;
+        a.frames(2)?;
+    }
+    wait_text(a, "u took both R changes back", original)?;
     Ok(())
 }
 

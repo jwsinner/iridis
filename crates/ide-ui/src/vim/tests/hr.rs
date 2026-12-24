@@ -434,10 +434,10 @@ fn every_case_table_gives_the_same_result_on_crlf_text() {
 // ----- Standing defence: random keys over hard texts -----
 
 /// A small fixed-seed generator (xorshift64*), so a failure names its seed and reproduces.
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
@@ -446,7 +446,7 @@ impl Rng {
         x.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
 
-    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+    pub(super) fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
         of[(self.next() % of.len() as u64) as usize]
     }
 }
@@ -678,6 +678,23 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
         "iX<C-o>3l<Esc>\".p",
         "R",
         "<C-o>",
+        // Hardening AL (ADRs 1390-1395): `.` of `R` on another line, a change that came back
+        // to its start, a put of lines after `<C-o>`, macros with inserts and `<C-o>` run
+        // from `<C-o>`, marks after a count, a mapped action after `<C-o>`.
+        "Rab<Esc>j0.",
+        "2Rab<CR><Esc>.",
+        "2Rab<CR><Esc>j.",
+        "ia<BS>b<BS><Esc>u",
+        "Rx<BS>y<BS><Esc>u",
+        "vjy$a<C-o>pZ<Esc>",
+        "vjyi<C-o>P",
+        "qaix<C-o>ly<Esc>q",
+        "qaix<Esc>q",
+        "iQ<C-o>@aZ<Esc>",
+        "RQ<C-o>2@a",
+        "3iab<Esc>`.",
+        "3Rab<Esc>`^",
+        "i<C-o>gd",
     ];
     // An IDE edit (a format, a reload, a code action), in the file's own line ending as
     // those edits arrive.
@@ -767,6 +784,20 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
                 // it goes back to (hardening AH, ADR 1353).
                 if s.vim.status().mode == "(INSERT)" && s.vim.insert.is_none() {
                     return Err(format!("after key {i} {k:?}: (INSERT) with no insert"));
+                }
+                // One counted `<C-o>` end marker for each in the queue (hardening AL, ADR
+                // 1393).
+                let markers = s
+                    .vim
+                    .queue
+                    .iter()
+                    .filter(|q| q.key == super::super::insert::CTRL_O_END)
+                    .count();
+                if s.vim.ctrl_o_frames.len() != markers {
+                    return Err(format!(
+                        "after key {i} {k:?}: {} counted end markers, {markers} queued",
+                        s.vim.ctrl_o_frames.len()
+                    ));
                 }
             }
             Ok(())

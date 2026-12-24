@@ -126,6 +126,8 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - In insert mode a click does not start a new undo step or `.` record (Vim's `i_<LeftMouse>` does), and during `<C-o>`'s command from Replace mode the status bar shows `(INSERT)`.
 - `<C-o>.` repeats the text typed before `<C-o>`; Vim's repeats the change before the insert.
 - After a change that ends as it began (text typed and all taken back), `u` takes back the change before it, where Vim's first `u` takes back the empty change; `<C-r>` right after can bring back its first step.
+- After a counted insert of text with characters of more than one byte (`2iaé`), `'.` can be one character from Vim's.
+- When the language server answers `<C-o>gd` only after the next key, the tab it opens is in normal mode.
 
 ### Bring your Neovim: import mappings, leader and options [V-02]
 

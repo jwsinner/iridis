@@ -659,9 +659,11 @@ impl Editors {
                 );
                 state.update(cx, |s, cx| s.set_selections(sels, cx));
             }
-            Effect::Collapse { before, cap } => {
-                self.vim_collapse(ix, state, before, cap, window, cx)
-            }
+            Effect::Collapse {
+                before,
+                cap,
+                passes,
+            } => self.vim_collapse(ix, state, before, (cap, passes), window, cx),
             Effect::Undo(n) | Effect::Redo(n) => {
                 let undo = matches!(e, Effect::Undo(_));
                 let fh = state.read(cx).focus_handle(cx);
@@ -748,13 +750,15 @@ impl Editors {
     /// edited meanwhile), the undos are redone and the steps stay as they are. A change that
     /// ended where it began (text typed and all taken back, Replace mode's `<C-u>`) is no
     /// step: its steps are undone, so `u` next takes back the change before it, not half of
-    /// what was typed and deleted (hardening AH, ADR 1356).
+    /// what was typed and deleted (hardening AH, ADR 1356). A change that came back to
+    /// `before` on the way meets it `passes` times: the undo goes on to the last, the
+    /// change's start, so no step of it is left behind (hardening AL, ADR 1391).
     fn vim_collapse(
         &mut self,
         ix: usize,
         state: &Entity<EditorState>,
         before: Rope,
-        cap: usize,
+        (cap, passes): (usize, usize),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -771,6 +775,9 @@ impl Editors {
         // nothing found no step left (the editor's history keeps 1,000), and made none
         // (hardening AB, ADR 1292).
         let mut n = 0;
+        // The undos that reached `before`, and how many it took to reach it the last time.
+        let mut met = 0;
+        let mut deepest = 0;
         while n < cap {
             let prev = state.read(cx).text().clone();
             fh.dispatch_action(&Undo, window, cx);
@@ -780,12 +787,32 @@ impl Editors {
             }
             n += 1;
             if *s.text() == before {
-                break;
+                met += 1;
+                deepest = n;
+                if met >= passes {
+                    break;
+                }
+                continue;
             }
             if s.text().len() == prev.len() && n > 1 && *s.text() == fin {
                 break;
             }
         }
+        // Past the last `before` met (the count was high, or the editor joined steps): back
+        // to it. Each undo and redo made an event.
+        let mut events = n;
+        if met > 0 {
+            while n > deepest {
+                let prev = state.read(cx).text().clone();
+                fh.dispatch_action(&Redo, window, cx);
+                if *state.read(cx).text() == prev {
+                    break;
+                }
+                n -= 1;
+                events += 1;
+            }
+        }
+        let n = events;
         if *state.read(cx).text() == before && empty {
             self.vim.expect.skip(n);
             state.update(cx, |st, cx| st.set_selected_range(cursor..cursor, cx));
@@ -1079,10 +1106,46 @@ impl Editors {
             let state = self.tabs[ix].state.clone();
             if self.vim.buffer != Some(state.entity_id()) {
                 self.vim_switch(state.entity_id());
+                self.vim_resume_after_switch(&state, cx);
             }
             self.vim_paint(&state, cx);
         }
         self.vim_publish(cx);
+    }
+
+    /// `<C-o>`'s command opened this tab (`:e`, `gd`): the insert goes on here now, so the
+    /// badge, the caret and the keys typed next are insert mode's (hardening AL, ADR 1395).
+    fn vim_resume_after_switch(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+        let Some(vim) = self.vim.vim.as_mut() else {
+            return;
+        };
+        if !vim.resume_pending() {
+            return;
+        }
+        let (text, cursor) = {
+            let s = state.read(cx);
+            (s.text().clone(), s.cursor())
+        };
+        let read_clip = || None;
+        let paths = |_: &str| Vec::new();
+        let ctx = Ctx {
+            text: &text,
+            cursor,
+            view: View::default(),
+            syntax: None,
+            native_insert: true,
+            clipboard: &read_clip,
+            buffer: state.entity_id().as_u64(),
+            dirty: false,
+            elixir: false,
+            heex: false,
+            paths: &paths,
+        };
+        for e in vim.sync(&ctx) {
+            if let Effect::Cursor(c) = e {
+                state.update(cx, |s, cx| s.set_selected_range(c..c, cx));
+            }
+        }
     }
 
     /// The block cursor in normal mode, and the search matches near the visible lines.
