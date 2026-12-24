@@ -4352,8 +4352,8 @@ Running log of ticket work, decisions and deviations, newest first.
   - Two windows end to end: Iridis cannot open a second workspace window, so only the store is tested.
   - The Mac and Windows checks are the founder's: "Review of the system end (hardening AF)" in `docs/demo/README-macos.md` and `README-windows.md`.
 - **Checks** (Linux):
-  - fmt; `perf check-budgets` (51, valid); xtask tests (135); `check-hot`; `check-private` (2,583 tracked files clean before the docs commit, rerun after it); `known-limitations` (regenerated: unchanged) and `--check`; `cargo deny check`: all pass.
+  - fmt; `perf check-budgets` (51, valid); xtask tests (135); `check-hot`; `check-private` (2,588 tracked files clean); `known-limitations` (regenerated: unchanged) and `--check`; `cargo deny check`: all pass.
   - Workspace tests without ide-ui: 1,394 passed, 0 failed, 146 ignored (main about 1,391; the 3 new `ide-doc` tests). No gated Elixir suite covers `ide-doc`, `ide-ui` or `xtask`.
   - ide-ui in Docker: clippy with and without `--features driver`: clean; tests 427 passed, 2 ignored (main 425). Journeys 19/19 (load 8–16) and crash cases 18/18 (14 + `sighup-twice-mid-edit`, `sigterm-then-sighup-mid-edit`, `terminal-closed-mid-edit`, `sigterm-many-dirty`; load 9–15), each with redaction.
-  - Windows xwin clippy `--all-targets` for ide-doc, ide-ui and xtask, and `check-macos`: see the hand-off (run last, in folders of their own).
+  - Windows xwin clippy `--all-targets` for ide-doc, ide-ui and xtask: clean. `check-macos` (both passes): clean.
 - **Upstream, worth filing (not filed; GitHub is read-only here):** gpui-kit's driver quits through `App::quit` with nothing an `on_app_quit` hook can see; a flag or a reason would let an app tell a driven quit from the platform's.
