@@ -2221,6 +2221,28 @@ Expected:
 If you skip the Build Tools, the command should stop before building, name what is
 missing and print the `winget` line that installs it.
 
+### Checks added by WX-02 (ADRs 1236 and 1238)
+
+These need a Windows PC. Where a step expects a message, the command should print it
+before the build starts. Report any step that behaves differently, with the full output.
+
+1. **Privacy check.** In the checkout, run `cargo xtask check-private`. Expected: `… tracked
+   files: no home folder or user name of this machine`, even if your Windows user name is an
+   ordinary word (Mark, Will, Grace). Then run `whoami > who.txt`, then `cargo xtask
+   check-private --file who.txt`. Expected: one trace, your `machine\name`. Delete
+   `who.txt`.
+2. **GNU host (optional).** Run `rustup set default-host x86_64-pc-windows-gnu`, then
+   `cargo xtask demo windows`. Expected: "the Rust toolchain is x86_64-pc-windows-gnu, a
+   GNU (MinGW) one" with the `rustup set default-host x86_64-pc-windows-msvc` line, and no
+   `rustup target add`. Run that line to switch back.
+3. **Visual Studio Preview only (if you have it).** On a PC where the C++ tools are
+   installed only through Visual Studio Preview, the `MSVC:` line should show the Preview
+   folder, and the build should go ahead.
+4. **ARM64 PC (if you have one).** Without "MSVC v143 - VS 2022 C++ ARM64/ARM64EC build
+   tools", the message should name that component and
+   `rustup set default-host x86_64-pc-windows-msvc`. With the component installed, the build
+   should go ahead.
+
 ## Vim Replace mode with an input method (hardening Z)
 
 Batch Z fixed 5 findings of a review of batch U and one its tests found (ADRs 1270–1274).

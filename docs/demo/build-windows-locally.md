@@ -13,8 +13,12 @@ cross-builds in Docker ([ADR 0280](../adr/0280-local-windows-demo-cross-build.md
 ### You need
 
 - Windows 10 or 11 on an x64 PC, with [Git for Windows](https://git-scm.com/download/win).
+  An ARM64 PC works too: see "ARM64 PCs" below.
 - [rustup](https://rustup.rs) (`rustup-init.exe`, default options). The pinned Rust version
-  comes from `rust-toolchain.toml` and installs itself on the first `cargo` command.
+  comes from `rust-toolchain.toml` and installs itself on the first `cargo` command. Its
+  host must be MSVC (the default). If you chose the GNU (MinGW) host, the command stops and
+  tells you to run `rustup set default-host x86_64-pc-windows-msvc`
+  ([ADR 1238](../adr/1238-the-windows-checks-know-preview-gnu-and-arm64.md)).
 - Visual Studio Build Tools 2022 (free) with the **Desktop development with C++**
   workload. It brings the MSVC compiler and linker and the Windows SDK, whose `fxc.exe`
   compiles GPUI's shaders. From PowerShell:
@@ -25,8 +29,8 @@ cross-builds in Docker ([ADR 0280](../adr/0280-local-windows-demo-cross-build.md
 
   Or download it from <https://visualstudio.microsoft.com/downloads/> (under "Tools for
   Visual Studio"), tick "Desktop development with C++" and install. If you already have
-  Visual Studio with C++, you need nothing more. rustup's installer offers to install the
-  same workload.
+  Visual Studio with C++, you need nothing more (a Preview install counts). rustup's
+  installer offers to install the same workload.
 - About 6 GB free for the build (the release target folder), plus about 7 GB for the
   Build Tools. A first build compiles about 500 crates; later builds of a new commit
   rebuild only what changed.
@@ -58,9 +62,19 @@ checks the exe, and writes:
 - `target\demo\Iridis-demo-windows-x86_64.build.txt` (the commit, the zip's SHA-256 and
   the check results)
 
-If something is missing, it stops before building and says what, with the install
-command above. Without the Build Tools at all, `cargo xtask` itself can't link, and Rust
-says `linker 'link.exe' not found`. The fix is the same.
+If something is missing, it stops before building and says what. When the Build Tools
+would fix it, it also prints the install command above. Without the Build Tools at all,
+`cargo xtask` itself can't link, and Rust says `linker 'link.exe' not found`. The fix is
+the same.
+
+### ARM64 PCs
+
+rustup installs the ARM64 Rust toolchain there (`aarch64-pc-windows-msvc`), which builds
+the build scripts for ARM64. They need the ARM64 C++ tools as well as the x64 ones. In the
+Visual Studio Installer, choose Modify, then Individual components, and tick "MSVC v143 -
+VS 2022 C++ ARM64/ARM64EC build tools (Latest)". Or use the x64 toolchain, which Windows
+runs emulated: `rustup set default-host x86_64-pc-windows-msvc`. The command checks for
+this and says the same.
 
 Options: `--target-dir <dir>` (default `target`), `--out <dir>` (default `target\demo`),
 `--reference <exe>` (also compare with another exe, such as the last published one), and
@@ -84,14 +98,23 @@ Options: `--target-dir <dir>` (default `target`), `--out <dir>` (default `target
 
 ### You need
 
-- Docker, and [rustup](https://rustup.rs). Nothing else.
+- An x86_64 Linux machine with Docker, and [rustup](https://rustup.rs). Nothing else.
+  The command refuses other machines before starting: an ARM64 one (the image's cargo-xwin
+  is the x86_64 release binary) and a Mac (its Rust toolchain can't run in a Linux
+  container).
 - On the first run, the command builds the image `iridis-windows-cross:<hash>` from
-  `xtask/docker/windows-cross.Dockerfile`: Ubuntu 24.04, LLVM 18 (`clang-cl`, `lld-link`,
-  `llvm-lib`, `llvm-rc`) and cargo-xwin 0.25.0, checked against its published SHA-256.
-  This takes 1–2 minutes and about 1.2 GB. It adds the `x86_64-pc-windows-msvc` target to
-  the pinned toolchain if it is missing (`rustup target add`, printed). cargo-xwin then
-  downloads the MSVC CRT and Windows SDK libraries into `~/.cache/cargo-xwin` (about
-  1.2 GB, under Microsoft's licence, [ADR 0280](../adr/0280-local-windows-demo-cross-build.md)).
+  `xtask/docker/windows-cross.Dockerfile`: Ubuntu 24.04 pinned by digest, LLVM 18.1.3
+  pinned by version (`clang-cl`, `lld-link`, `llvm-lib`, `llvm-rc`), and cargo-xwin
+  0.25.0, checked against its published SHA-256
+  ([ADR 1237](../adr/1237-the-cross-build-pins-what-it-downloads.md)). This takes 1–2
+  minutes and about 1.2 GB. It adds the `x86_64-pc-windows-msvc` target to the pinned
+  toolchain if it is missing (`rustup target add`, printed). cargo-xwin then downloads
+  the MSVC CRT 14.44.17.14 and Windows SDK 10.0.26100 libraries into `~/.cache/cargo-xwin`
+  (about 1.2 GB, under Microsoft's licence,
+  [ADR 0280](../adr/0280-local-windows-demo-cross-build.md)). These are the versions the
+  published zip was built with. If that folder already holds other versions, the command
+  stops: cargo-xwin would use them as they are. Point `XWIN_CACHE_DIR` at an empty folder,
+  or move the old one aside.
 - About 6 GB free for the release target folder.
 
 ### Build
@@ -101,9 +124,9 @@ cargo xtask demo windows
 # → target/demo/Iridis-demo-windows-x86_64.zip (+ .build.txt with commit, sha256, checks)
 ```
 
-A clean build on the 16-core dev machine took 6 min 52 s, including building the image,
-with a load average of 20–25 from other work, and with the CRT/SDK cache and the registry
-already there. The compile itself took 5 min 17 s. A rebuild of the same commit takes
+A clean build on the 16-core dev machine took 6 min 10 s. That included building the
+image and downloading the CRT/SDK into an empty cache (51 s), with a load average of 4–26
+from other work and the crate registry already there. The compile itself took 4 min 17 s. A rebuild of the same commit takes
 seconds. GPUI's D3D11 shaders can't be compiled on Linux (`fxc.exe`
 runs only on Windows), so the build uses the 16 `.cso` files committed in
 `xtask/assets/d3d11-shaders/gpui_renderer_d3d11-0.3.0/`. They were taken from an exe built
@@ -143,8 +166,12 @@ steps:
 - **Exe:** PE32+ x86-64, Windows GUI subsystem, no debug CRT DLLs, and the gpui application
   manifest (PerMonitorV2, Common Controls 6). With `--reference`, it also checks for the same
   DLL set, the same manifest and the same shaders, and reports the size ratio.
-- **Privacy:** no trace of the home folder or user name (UTF-8 or UTF-16; on Windows also
-  with `/` and in any case). This is a warning.
+- **Privacy:** no trace of the home folder or user name, in UTF-8 or UTF-16. On Windows
+  the scan also looks for the home folder with `/`, in `file://` URIs, as Git Bash writes
+  it (`/c/Users/…`) and as its 8.3 name, in any case. There the user name counts only after
+  `\` or before `@` and a machine name
+  ([ADR 1236](../adr/1236-check-private-matches-the-user-name-where-it-names-the-account.md)).
+  This is a warning.
 - **Zip:** reads back to its inputs (CRC-checked). Entries get the commit time, so a given exe
   always zips to the same bytes.
 

@@ -435,8 +435,7 @@ fn check_binary(exe: &Path, arch: Arch) -> Res<Vec<String>> {
     }
     report.push(format!("minimum macOS: {}", minos.join(", ")));
     if let Ok(bytes) = fs::read(exe) {
-        let (home, user) = super::linux::build_identity();
-        let traces = super::linux::private_traces(&bytes, &home, &user);
+        let traces = super::linux::private_traces(&bytes, &super::linux::build_identity());
         if !traces.is_empty() {
             // A warning only: the build remaps the paths it knows (ADR 1211); a trace here is
             // one it missed.
