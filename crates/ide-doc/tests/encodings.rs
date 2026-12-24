@@ -83,7 +83,11 @@ fn multi_byte_characters_across_the_write_buffer_round_trip() {
     assert!(!text.is_char_boundary(CHUNK) && !text.is_char_boundary(2 * CHUNK));
     for bom in [false, true] {
         let p = tmp.path().join(format!("big-{bom}.txt"));
-        let mut bytes = if bom { b"\xEF\xBB\xBF".to_vec() } else { Vec::new() };
+        let mut bytes = if bom {
+            b"\xEF\xBB\xBF".to_vec()
+        } else {
+            Vec::new()
+        };
         bytes.extend_from_slice(text.as_bytes());
         fs::write(&p, &bytes).unwrap();
         let dir = tmp.path().join(format!("rec-{bom}"));
@@ -103,7 +107,14 @@ fn multi_byte_characters_across_the_write_buffer_round_trip() {
         assert!(s.snapshot_all(WAIT));
         let rec = recovery::scan(&dir).unwrap().remove(0).1.unwrap();
         assert_eq!(rec.text, format!("€{text}"), "bom {bom}: snapshot");
-        assert_eq!(rec.encoding, if bom { Encoding::Utf8Bom } else { Encoding::Utf8 });
+        assert_eq!(
+            rec.encoding,
+            if bom {
+                Encoding::Utf8Bom
+            } else {
+                Encoding::Utf8
+            }
+        );
     }
 }
 
@@ -111,8 +122,16 @@ fn multi_byte_characters_across_the_write_buffer_round_trip() {
 fn utf16_and_8_bit_files_open_read_only_and_are_never_written() {
     let tmp = common::TempDir::new();
     let cases: [(&str, &[u8], NotText); 4] = [
-        ("utf16le", b"\xFF\xFEd\x00e\x00f\x00\r\x00\n\x00", NotText::Utf16Le),
-        ("utf16be", b"\xFE\xFF\x00d\x00e\x00f\x00\n", NotText::Utf16Be),
+        (
+            "utf16le",
+            b"\xFF\xFEd\x00e\x00f\x00\r\x00\n\x00",
+            NotText::Utf16Le,
+        ),
+        (
+            "utf16be",
+            b"\xFE\xFF\x00d\x00e\x00f\x00\n",
+            NotText::Utf16Be,
+        ),
         ("latin1", b"caf\xE9 cr\xE8me\n", NotText::Invalid),
         ("cp1252", b"\x93quoted\x94\r\n", NotText::Invalid),
     ];
@@ -129,7 +148,10 @@ fn utf16_and_8_bit_files_open_read_only_and_are_never_written() {
         assert!(d.insert(0, "x").is_err(), "{name}: edits refused");
         assert!(matches!(d.save(), Err(SaveError::ReadOnly)), "{name}");
         assert!(
-            matches!(d.save_as_job(tmp.path().join("copy")), Err(SaveError::ReadOnly)),
+            matches!(
+                d.save_as_job(tmp.path().join("copy")),
+                Err(SaveError::ReadOnly)
+            ),
             "{name}"
         );
         assert_eq!(fs::read(&p).unwrap(), bytes, "{name}: untouched");

@@ -246,8 +246,14 @@ mod tests {
         assert_eq!(crlf.convert("a\nb\r\nc\n"), "a\r\nb\r\nc\r\n");
         assert_eq!(crlf.convert("\n"), "\r\n");
         assert_eq!(crlf.convert("\n\n"), "\r\n\r\n");
-        assert!(matches!(crlf.convert("a\r\nb"), std::borrow::Cow::Borrowed(_)));
-        assert!(matches!(crlf.convert("plain"), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(
+            crlf.convert("a\r\nb"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            crlf.convert("plain"),
+            std::borrow::Cow::Borrowed(_)
+        ));
         assert_eq!(crlf.convert("é\n😀\n"), "é\r\n😀\r\n");
         // A lone CR is not a line break this changes.
         assert_eq!(crlf.convert("a\rb"), "a\rb");

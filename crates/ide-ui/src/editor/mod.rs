@@ -48,10 +48,10 @@ mod test_menu;
 mod toggles;
 mod vim_keys;
 
-pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
-pub use toggles::EditorToggle;
 #[cfg(test)]
 pub(crate) use line_endings::map_offset;
+pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
+pub use toggles::EditorToggle;
 #[cfg(test)]
 pub(crate) use vim_keys::apply_keymap;
 pub use vim_keys::{VimKeymap, VimSetting, register_keys_provider};
@@ -1027,9 +1027,8 @@ impl Editors {
             state.update(cx, |s, cx| s.set_readonly(true, cx));
             // A toolchain file says so through the runtime's own notice (ADR 0345).
             if lossy || !toolchain {
-                let notice = not_text.map_or("File is not valid UTF-8: opened read-only", |k| {
-                    k.notice()
-                });
+                let notice =
+                    not_text.map_or("File is not valid UTF-8: opened read-only", |k| k.notice());
                 cx.emit(EditorsEvent::Notice(notice.into()));
             }
         } else if let Some(k) = not_text {

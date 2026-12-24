@@ -390,6 +390,34 @@ fn literal_replace_is_verbatim_and_case_insensitive_matches_all() {
     );
 }
 
+/// JB-14 (ADR 1112): a replacement with line breaks keeps each file's line ending: CRLF in
+/// a CRLF file, LF in an LF file, never mixed.
+#[test]
+fn a_multi_line_replacement_takes_each_files_line_ending() {
+    let d = TempDir::new();
+    let crlf = d.path().join("crlf.ex");
+    let lf = d.path().join("lf.ex");
+    std::fs::write(&crlf, "defmodule A do\r\n  foo()\r\nend\r\n").unwrap();
+    std::fs::write(&lf, "defmodule B do\n  foo()\nend\n").unwrap();
+    let files = [crlf.clone(), lf.clone()];
+    let q = SearchQuery::literal("foo()");
+    let (_, batches, _) = run(&q, &files, d.path(), None, &[], one_thread());
+    for with in ["a()\n  b()", "a()\r\n  b()"] {
+        let plan = ReplacePlan::new(&q.compile().unwrap(), with, &files, &targets(&batches), &[]);
+        assert!(plan.conflicts.is_empty());
+        let text = |i: u32| {
+            let fp = plan.files.iter().find(|p| p.file == i).unwrap();
+            String::from_utf8(fp.new_text()).unwrap()
+        };
+        assert_eq!(
+            text(0),
+            "defmodule A do\r\n  a()\r\n  b()\r\nend\r\n",
+            "{with:?}"
+        );
+        assert_eq!(text(1), "defmodule B do\n  a()\n  b()\nend\n", "{with:?}");
+    }
+}
+
 #[test]
 fn replace_refuses_files_changed_since_the_search() {
     let (d, files) = project();

@@ -238,7 +238,11 @@ impl LoadedFile {
             }
             Err(e) => {
                 let not_text = NotText::of(e.as_bytes(), false);
-                (String::from_utf8_lossy(e.as_bytes()).into_owned(), true, not_text)
+                (
+                    String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                    true,
+                    not_text,
+                )
             }
         };
         LoadedFile {
@@ -537,8 +541,14 @@ mod tests {
         let kind = |b: &[u8]| LoadedFile::decode(None, b.to_vec(), None).not_text();
         assert_eq!(kind(b"\xFF\xFEa\x00b\x00"), Some(NotText::Utf16Le));
         assert_eq!(kind(b"\xFE\xFF\x00a\x00b"), Some(NotText::Utf16Be));
-        assert_eq!(kind(b"\xFF\xFE\x00\x00a\x00\x00\x00"), Some(NotText::Utf32Le));
-        assert_eq!(kind(b"\x00\x00\xFE\xFF\x00\x00\x00a"), Some(NotText::Utf32Be));
+        assert_eq!(
+            kind(b"\xFF\xFE\x00\x00a\x00\x00\x00"),
+            Some(NotText::Utf32Le)
+        );
+        assert_eq!(
+            kind(b"\x00\x00\xFE\xFF\x00\x00\x00a"),
+            Some(NotText::Utf32Be)
+        );
         assert_eq!(kind(b"caf\xE9"), Some(NotText::Invalid));
         // UTF-16 without a byte order mark of ASCII text is valid UTF-8 with NULs.
         assert_eq!(kind(b"a\x00b\x00"), Some(NotText::Nul));
@@ -546,7 +556,10 @@ mod tests {
         assert_eq!(kind(b"\xEF\xBB\xBFx"), None);
         assert_eq!(kind(b""), None);
         for b in [&b"\xFF\xFEa\x00"[..], b"\xFE\xFF\x00a", b"caf\xE9"] {
-            assert!(LoadedFile::decode(None, b.to_vec(), None).is_lossy(), "{b:?}");
+            assert!(
+                LoadedFile::decode(None, b.to_vec(), None).is_lossy(),
+                "{b:?}"
+            );
         }
         assert!(!LoadedFile::decode(None, b"a\x00".to_vec(), None).is_lossy());
     }

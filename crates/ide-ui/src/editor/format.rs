@@ -115,7 +115,9 @@ impl Editors {
         }
         let state = tab.state.clone();
         let parse = tab.parse.clone();
-        state.update(cx, |s, cx| apply_plan(s, plan, old, parse.as_ref(), window, cx));
+        state.update(cx, |s, cx| {
+            apply_plan(s, plan, old, parse.as_ref(), window, cx)
+        });
         Ok(Applied {
             hunks: plan.hunks(),
         })

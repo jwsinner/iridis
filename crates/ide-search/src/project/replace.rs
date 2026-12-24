@@ -208,6 +208,10 @@ impl FilePlan {
                 (bom, raw)
             }
         };
+        // The replacement's line breaks take the file's ending (JB-14, ADR 1112), so a CRLF
+        // file never gets bare `\n`s (nor an LF file `\r\n`s).
+        let nl = ide_doc::LineEndings::detect(&original).dominant();
+        let replacement: &str = &nl.convert(replacement);
         let mut edits = Vec::new();
         let mut text = Vec::new();
         let mut line = 0u32;
