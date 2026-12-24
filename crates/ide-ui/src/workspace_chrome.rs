@@ -350,10 +350,42 @@ fn add_key_list_locked(dir: &std::path::Path) -> Result<(), String> {
         .map_err(|e| ide_write::describe(&e))
 }
 
+/// Writes a commented starting `name` (`settings.txt` or `keymap.txt`) in `dir` if there is
+/// none, and adds the key list to a settings file without it. Both steps under the settings
+/// lock (ADR 1188): another Iridis may be writing the file at this moment, and a starting
+/// file must not replace one it just made. Blocks on the lock: off the UI thread (ADR 1201).
+fn make_user_file(dir: &std::path::Path, name: &'static str) -> Result<(), String> {
+    let path = dir.join(name);
+    crate::settings::with_lock(dir, || {
+        if name == crate::settings::FILE
+            && let Err(e) = add_key_list_locked(dir)
+        {
+            log::warn!(
+                "settings: could not add the key list to {}: {e}",
+                path.display()
+            );
+        }
+        if path.exists() {
+            return Ok(());
+        }
+        let text = if name == crate::keymap::FILE {
+            crate::keymap::template()
+        } else {
+            let mut t = crate::settings::Settings::load().to_text();
+            t.push_str(SETTINGS_HELP);
+            t
+        };
+        const OPTS: ide_write::Options = ide_write::Options::new("iridis-settings");
+        ide_write::write(&path, text.as_bytes(), &OPTS)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
 impl Workspace {
     /// Opens `settings.txt` or `keymap.txt` from the app-data directory in an editor tab,
     /// writing a commented starting file first if there is none (one small write, on a
-    /// command).
+    /// command, off the UI thread).
     pub(crate) fn open_user_file(
         &mut self,
         name: &'static str,
@@ -364,38 +396,24 @@ impl Workspace {
             return;
         };
         let path = dir.join(name);
-        // Both steps under the settings lock (ADR 1188): another Iridis may be writing the
-        // file at this moment, and a starting file must not replace one it just made.
-        let made = crate::settings::with_lock(&dir, || {
-            if name == crate::settings::FILE
-                && let Err(e) = add_key_list_locked(&dir)
-            {
-                log::warn!(
-                    "settings: could not add the key list to {}: {e}",
-                    path.display()
-                );
-            }
-            if path.exists() {
-                return Ok(());
-            }
-            let text = if name == crate::keymap::FILE {
-                crate::keymap::template()
-            } else {
-                let mut t = crate::settings::Settings::load().to_text();
-                t.push_str(SETTINGS_HELP);
-                t
-            };
-            const OPTS: ide_write::Options = ide_write::Options::new("iridis-settings");
-            ide_write::write(&path, text.as_bytes(), &OPTS)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        });
-        if let Err(e) = made {
-            let msg = format!("Could not create {}: {e}", path.display());
-            self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
-            return;
-        }
-        self.open_file(path, None, window, cx);
+        // Off the UI thread (ADR 1201): the lock waits for whoever holds it, another Iridis
+        // or this one's import, across its fsync.
+        let work = cx
+            .background_executor()
+            .spawn(async move { make_user_file(&dir, name) });
+        cx.spawn_in(window, async move |this, cx| {
+            let made = work.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(e) = made {
+                    let msg = format!("Could not create {}: {e}", path.display());
+                    this.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+                    return;
+                }
+                this.open_file(path, None, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// A saved editor file: the settings file applies its appearance at once; the keymap

@@ -6,8 +6,11 @@
 //!   (dirty: it is not what is on disk), redo puts the disk's text back (clean again, by
 //!   content). Typing and undoing is clean. Then, with unsaved text, a `touch` and a
 //!   rewrite with the same bytes through a rename (a `git checkout` of the same content)
-//!   show no banner and keep the text. Last (hardening Q, ADR 1187): Reload on the banner,
-//!   keys typed while the file is read: kept, and the banner asks again.
+//!   show no banner and keep the text. Then (hardening Q, ADR 1187): Reload on the banner,
+//!   keys typed while the file is read: kept, and the banner asks again. Then (hardening S):
+//!   Open Settings File while another holder has the settings lock keeps the window
+//!   answering (ADR 1201), and a reread older than the user's save leaves the saved text,
+//!   clean (ADR 1204).
 //! - `crlf-line-endings` (VSC-13, JB-14, ZED-10, VIM-05): a CRLF `money.ex`; Enter, a
 //!   paste of lines copied from an LF file, and Vim's `o`, `O`, `A`, `J` and `yyp`; after
 //!   the save the file has no bare LF and each change is in it.
@@ -73,6 +76,7 @@ pub fn reload_keeps_undo(
     let gate = spec.dir.join("reload-gate");
     spec.env
         .push(("IRIDIS_JOURNEY_RELOAD_GATE".into(), s(&gate)));
+    let settings_dir = spec.data_dir();
     drive(env, &spec, 0, steps, notes, |a, notes| {
         wait_open(a, &project)?;
         a.wait_state("the editor has focus", MIN, |st| st["focus"] == "editor")?;
@@ -213,8 +217,112 @@ pub fn reload_keeps_undo(
         a.wait_state("reloaded: the disk's text, clean", MIN, move |st| {
             active_text(st) == want && clean(st)
         })?;
+
+        // 8. Hardening S (finding 2, ADR 1201): Open Settings File while another holder
+        // (another Iridis, an import) has the settings lock: the window keeps answering,
+        // and the file opens once the lock is free. On main the UI thread waited.
+        settings_lock_does_not_block(a, &settings_dir, notes)?;
+        go_to_file(a, "money.ex", "lib/sample_bank/money.ex")?;
+
+        // 9. Hardening S (finding 3, ADR 1204): a reload that read the file before the
+        // user's save must not put that older text in the buffer and mark it clean. Another
+        // program writes the file and writes it back (the reread has read the first write);
+        // the user types and saves; then the reread lands. On main the buffer showed the
+        // other program's text, clean, while the disk held the user's.
+        a.step("a reread holds the other program's text; type and save meanwhile");
+        let held = {
+            let mut h = gate.as_os_str().to_owned();
+            h.push(".held");
+            std::path::PathBuf::from(h)
+        };
+        std::fs::write(&gate, "").map_err(|e| e.to_string())?;
+        let fourth = format!("# fourth\n{third}");
+        std::fs::write(&money, &fourth).map_err(|e| e.to_string())?;
+        let until = std::time::Instant::now() + MIN;
+        while !held.exists() {
+            if std::time::Instant::now() > until {
+                let _ = std::fs::remove_file(&gate);
+                return Err("no reread read the other program's write".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        write_by_rename(&money, &third)?;
+        settle(a)?;
+        a.key("secondary-end")?;
+        type_q(a, "# saved during the read")?;
+        a.key("enter")?;
+        a.wait_state("typed", MIN, |st| {
+            active_text(st).contains("# saved during the read")
+        })?;
+        save(a)?;
+        let mine = read(&money)?;
+        if !mine.contains("# saved during the read") {
+            let _ = std::fs::remove_file(&gate);
+            return Err("the save did not reach the disk".into());
+        }
+        let _ = std::fs::remove_file(&gate);
+        let st = settle(a)?;
+        if active_text(&st) != mine || !clean(&st) {
+            return Err(format!(
+                "after a reread older than the save the buffer is not the saved file: dirty {}, has the other program's line {}, has the saved line {}",
+                st["active"]["dirty"],
+                active_text(&st).contains("# fourth"),
+                active_text(&st).contains("# saved during the read")
+            ));
+        }
+        notes.push("a reread older than the user's save: the saved text stays, clean".into());
         Ok(())
     })
+}
+
+/// Step 8 of `reload-keeps-undo`: Open Settings File while this harness holds
+/// `settings.lock`. The command's round trip and a frame must come back while the lock is
+/// held (well under the 10 s the holder keeps it), and `settings.txt` opens once it is free.
+fn settings_lock_does_not_block(a: &mut App, dir: &Path, notes: &mut Vec<String>) -> Res<()> {
+    a.step("Open Settings File while another holder has the settings lock");
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("settings.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.lock()
+        .map_err(|e| format!("cannot take the settings lock: {e}"))?;
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _ = rx.recv_timeout(Duration::from_secs(10));
+        drop(lock);
+    });
+    let t0 = std::time::Instant::now();
+    let r = a.palette("Open Settings File").and_then(|()| a.frames(2));
+    let took = t0.elapsed();
+    let opened_early = a
+        .state()
+        .and_then(|st| st["active"]["path"].as_str().map(str::to_owned))
+        .is_some_and(|p| p.ends_with("settings.txt"));
+    let _ = tx.send(());
+    let _ = holder.join();
+    r?;
+    notes.push(format!(
+        "Open Settings File with the settings lock held: the window answered in {} ms",
+        took.as_millis()
+    ));
+    if took > Duration::from_secs(5) {
+        return Err(format!(
+            "the window stopped answering while another holder had the settings lock ({} ms)",
+            took.as_millis()
+        ));
+    }
+    if opened_early {
+        return Err("settings.txt opened while the lock was held".into());
+    }
+    a.wait_state("settings.txt opened once the lock was free", MIN, |st| {
+        st["active"]["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("settings.txt"))
+    })?;
+    Ok(())
 }
 
 /// The line `O`, `A`, `o`, `J` make (twice after `yyp`), indented as `o` indents it.

@@ -1995,9 +1995,11 @@ impl Editors {
     /// Puts a reread file's text in tab `ix` (ADR 1110): as one undoable edit when the
     /// buffer is still the text the edit was planned from, every view keeping its cursor
     /// and scroll; whole otherwise (a file over the diff limit, or a buffer changed since the
-    /// read but back to its saved text), still keeping each view's cursor and scroll. The
+    /// read but back to its saved text, which is the file read), still keeping each view's
+    /// cursor and scroll. The
     /// document is clean afterwards. A buffer typed in since the read is never replaced: it
-    /// gets the changed-on-disk banner instead (ADR 1187).
+    /// gets the changed-on-disk banner instead (ADR 1187); one saved since is read again
+    /// (ADR 1204).
     fn apply_reload(
         &mut self,
         ix: usize,
@@ -2045,6 +2047,26 @@ impl Editors {
             cx.emit(EditorsEvent::DirtyChanged);
             cx.notify();
             return;
+        }
+        // Clean, but not the buffer the read was planned for (ADR 1204): the user typed and
+        // saved while the file was read (or typed and undid). The read may then be older than
+        // the save, and putting it in would show text that is not on disk, marked clean.
+        // Unless the read is the file the document last saw (its content is the buffer's),
+        // read again, for the buffer as it is now.
+        if !current {
+            let seen = self.store.get(doc).and_then(|d| d.disk_stamp());
+            let same = matches!(
+                (file.stamp(), seen),
+                (Some(a), Some(b)) if a.len == b.len && a.hash == b.hash
+            );
+            if !same {
+                log::info!(
+                    "{} changed while it was reloaded: reading it again",
+                    self.tabs[ix].path.display()
+                );
+                self.reload(ix, window, cx);
+                return;
+            }
         }
         match plan {
             reload::Plan::Edit { old, plan } if current => {
