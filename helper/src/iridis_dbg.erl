@@ -157,6 +157,9 @@
 -define(RESTORER, iridis_dbg_restorer).
 -define(RESTORE_POLL_MS, 1000).
 -define(RESTORE_FULL_MS, 30000).
+%% With no blocking process known (old code held only by a fun or a literal), the restore
+%% is tried this often.
+-define(RESTORE_IDLE_MS, 5000).
 %% ExUnit's table of the running test processes (ExUnit.OnExitHandler, Elixir 1.18-1.20).
 -define(EXUNIT_TAB, 'Elixir.ExUnit.Server').
 %% A module instrumented for steps (no breakpoint of its own) is restored once no step has
@@ -2421,7 +2424,11 @@ restore_loop(Entries) ->
     end.
 
 restore_try({#{module := M} = Info, Pids, Tried} = E, Now) ->
-    case Now - Tried < ?RESTORE_FULL_MS andalso iridis_dbg_compile:runs_old_code(M, Pids) of
+    Wait = case Pids of
+               [] -> Now - Tried < ?RESTORE_IDLE_MS;
+               _ -> Now - Tried < ?RESTORE_FULL_MS andalso iridis_dbg_compile:runs_old_code(M, Pids)
+           end,
+    case Wait of
         true ->
             {true, E};
         false ->

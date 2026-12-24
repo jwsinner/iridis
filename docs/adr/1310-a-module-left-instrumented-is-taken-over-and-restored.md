@@ -61,7 +61,8 @@ module that has a spawned loop, clear, detach, attach again a minute later.
   registered process of its own. It keeps going until they are restored, with no
   deadline. Once a second it checks only the processes that blocked the last try
   (`runs_old_code/2`, at most 16). It tries the restore, whose `soft_purge` checks every
-  process, when they are clear, and at least every 30 s. It logs at `notice` (domain
+  process, when they are clear, and at least every 30 s (every 5 s when no blocking
+  process is known, as when only a fun holds the old code). It logs at `notice` (domain
   `[iridis, debugger]`, so the Logs view shows it) which modules wait and for which
   processes, and logs again when each is back.
 - **Takeover.** A new agent asks the restorer for its modules at start
