@@ -13,7 +13,8 @@ use gpui_kit::*;
 use ide_doc::{LineEnding, Reformat, Rope};
 
 use super::Editors;
-use super::syntax::Split;
+use super::syntax::{SharedParse, Split};
+use gpui_kit::component::input::EditorState;
 
 /// Whether `path` is a file the formatter handles: Elixir sources and scripts and HEEx
 /// templates (Phoenix's formatter plugin claims `.heex`).
@@ -114,64 +115,7 @@ impl Editors {
         }
         let state = tab.state.clone();
         let parse = tab.parse.clone();
-        let range = plan.range();
-        state.update(cx, |s, cx| {
-            let selections: Vec<(Range<usize>, bool)> = s
-                .selections()
-                .into_iter()
-                .map(|(r, rev)| (plan.map(old, r.start)..plan.map(old, r.end), rev))
-                .collect();
-            // Keep the first visible line where it is: shift the scroll offset by the lines
-            // the edit adds or removes above it.
-            let y = s.scroll_y_f64();
-            let shift = s.line_height().map(|lh| {
-                let lh = f64::from(f32::from(lh));
-                let rope = s.text();
-                let lt = ide_doc::ropey::LineType::LF;
-                let top = ((-y / lh).floor().max(0.0) as usize).min(rope.len_lines(lt) - 1);
-                let at = rope.line_to_byte_idx(top, lt);
-                let new_at = plan.map(old, at);
-                // Lines in the new text before `new_at`: the old count, adjusted by the
-                // newlines the edit removed and added before it.
-                let removed = old[range.start.min(at)..range.end.min(at)]
-                    .bytes()
-                    .filter(|&b| b == b'\n')
-                    .count() as f64;
-                let added = if new_at > range.start {
-                    let n = (new_at - range.start).min(plan.text().len());
-                    plan.text().as_bytes()[..n]
-                        .iter()
-                        .filter(|&&b| b == b'\n')
-                        .count() as f64
-                } else {
-                    0.0
-                };
-                (added - removed) * lh
-            });
-            // The highlighter reparses only the changed regions, not the whole span, and
-            // off the UI thread when there are many (ADRs 0361, 0431).
-            if let Some(parse) = &parse
-                && plan.hunks() >= 2
-            {
-                parse.borrow_mut().split = Some(Split {
-                    start: range.start,
-                    old_end: range.end,
-                    new_end: range.start + plan.text().len(),
-                    pieces: plan.pieces(old).map(|(r, t)| (r, t.to_owned())).collect(),
-                });
-            }
-            s.set_selected_range(range.clone(), cx);
-            s.replace(plan.text().to_owned(), window, cx);
-            if let Some(parse) = &parse {
-                parse.borrow_mut().split = None;
-            }
-            s.set_selections(selections, cx);
-            if let Some(dy) = shift
-                && dy != 0.0
-            {
-                s.set_scroll_y_f64((y - dy).min(0.0), cx);
-            }
-        });
+        state.update(cx, |s, cx| apply_plan(s, plan, old, parse.as_ref(), window, cx));
         Ok(Applied {
             hunks: plan.hunks(),
         })
@@ -190,6 +134,90 @@ impl Editors {
             .filter(|t| !t.read_only && formattable(&t.path))
             .map(|t| t.path.clone())
     }
+}
+
+/// Applies `plan`, made from `old` (the view's text), to the view as one edit (one undo
+/// step): selections move with the code they were on (`Reformat::map`) and the first
+/// visible line stays where it is. With a parse, a plan of several regions reparses only
+/// them (ADRs 0361, 0431). Shared by formatting and reloading a file (ADR 1110).
+pub(super) fn apply_plan(
+    s: &mut EditorState,
+    plan: &Reformat,
+    old: &str,
+    parse: Option<&SharedParse>,
+    window: &mut Window,
+    cx: &mut Context<EditorState>,
+) {
+    let range = plan.range();
+    let selections = map_selections(s.selections(), plan, old);
+    let y = s.scroll_y_f64();
+    let shift = scroll_shift(s, plan, old);
+    if let Some(parse) = parse
+        && plan.hunks() >= 2
+    {
+        parse.borrow_mut().split = Some(Split {
+            start: range.start,
+            old_end: range.end,
+            new_end: range.start + plan.text().len(),
+            pieces: plan.pieces(old).map(|(r, t)| (r, t.to_owned())).collect(),
+        });
+    }
+    s.set_selected_range(range.clone(), cx);
+    s.replace(plan.text().to_owned(), window, cx);
+    if let Some(parse) = parse {
+        parse.borrow_mut().split = None;
+    }
+    s.set_selections(selections, cx);
+    if let Some(dy) = shift
+        && dy != 0.0
+    {
+        s.set_scroll_y_f64((y - dy).min(0.0), cx);
+    }
+}
+
+/// `sels` (offsets in `old`) moved through `plan`.
+pub(super) fn map_selections(
+    sels: Vec<(Range<usize>, bool)>,
+    plan: &Reformat,
+    old: &str,
+) -> Vec<(Range<usize>, bool)> {
+    sels.into_iter()
+        .map(|(r, rev)| {
+            let (a, b) = (r.start.min(old.len()), r.end.min(old.len()));
+            (plan.map(old, a)..plan.map(old, b), rev)
+        })
+        .collect()
+}
+
+/// How far (in pixels) `plan` moves the view's first visible line: the lines it adds or
+/// removes above it. `None` before the view's first layout.
+pub(super) fn scroll_shift(s: &EditorState, plan: &Reformat, old: &str) -> Option<f64> {
+    let range = plan.range();
+    let y = s.scroll_y_f64();
+    s.line_height().map(|lh| {
+        let lh = f64::from(f32::from(lh));
+        let rope = s.text();
+        let lt = ide_doc::ropey::LineType::LF;
+        let top = ((-y / lh).floor().max(0.0) as usize).min(rope.len_lines(lt) - 1);
+        let at = rope.line_to_byte_idx(top, lt).min(old.len());
+        let new_at = plan.map(old, at);
+        // Lines in the new text before `new_at`: the old count, adjusted by the newlines
+        // the edit removed and added before it.
+        let removed = old[range.start.min(at)..range.end.min(at)]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count() as f64;
+        let added = if new_at > range.start {
+            let n = (new_at - range.start).min(plan.text().len());
+            plan.text().as_bytes()[..n]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count() as f64
+        } else {
+            0.0
+        };
+        (added - removed) * lh
+    })
 }
 
 #[cfg(test)]

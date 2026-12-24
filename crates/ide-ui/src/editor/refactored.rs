@@ -110,6 +110,7 @@ impl Editors {
         if old != file.text() {
             let (span, repl) = changed_span(&old, file.text());
             let repl = repl.to_owned();
+            self.tabs[ix].file_text_edits += 1;
             state.update(cx, |s, cx| {
                 let keep = s.selected_range();
                 s.set_selected_range(span.clone(), cx);
@@ -175,6 +176,7 @@ impl Editors {
         }
         let (span, repl) = changed_span(&old, text);
         let repl = repl.to_owned();
+        self.tabs[ix].file_text_edits += 1;
         state.update(cx, |s, cx| {
             s.set_selected_range(span.clone(), cx);
             s.replace(repl, window, cx);

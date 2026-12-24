@@ -429,9 +429,13 @@ pub fn substitute(text: &str, re: &Regex, rep: &str, global: bool) -> (String, u
     let mut count = 0;
     let mut lines = 0;
     for line in text.split_inclusive('\n') {
-        let (body, nl) = match line.strip_suffix('\n') {
-            Some(b) => (b, "\n"),
-            None => (line, ""),
+        // A CRLF line's `\r` is its line break, not text `$` comes after (VIM-05).
+        let (body, nl) = match line.strip_suffix("\r\n") {
+            Some(b) => (b, "\r\n"),
+            None => match line.strip_suffix('\n') {
+                Some(b) => (b, "\n"),
+                None => (line, ""),
+            },
         };
         let mut last = 0;
         let mut changed = false;

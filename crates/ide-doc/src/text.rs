@@ -41,6 +41,70 @@ impl LineEnding {
             LineEnding::CrLf => "\r\n",
         }
     }
+
+    /// `text` with its line breaks made this terminator (ADR 1112): for CRLF every bare `\n`
+    /// gets its `\r`, for LF every `\r\n` loses it. Lone `\r`s are left alone. Borrows when
+    /// nothing changes (one `memchr` pass).
+    pub fn convert(self, text: &str) -> std::borrow::Cow<'_, str> {
+        match self {
+            LineEnding::CrLf => {
+                let b = text.as_bytes();
+                let bare = memchr::memchr_iter(b'\n', b).any(|i| i == 0 || b[i - 1] != b'\r');
+                if !bare {
+                    return std::borrow::Cow::Borrowed(text);
+                }
+                let mut out = String::with_capacity(text.len() + text.len() / 16 + 2);
+                let mut at = 0;
+                for i in memchr::memchr_iter(b'\n', b) {
+                    if i == 0 || b[i - 1] != b'\r' {
+                        out.push_str(&text[at..i]);
+                        out.push_str("\r\n");
+                        at = i + 1;
+                    }
+                }
+                out.push_str(&text[at..]);
+                std::borrow::Cow::Owned(out)
+            }
+            LineEnding::Lf => {
+                if memchr::memmem::find(text.as_bytes(), b"\r\n").is_none() {
+                    std::borrow::Cow::Borrowed(text)
+                } else {
+                    std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
+                }
+            }
+        }
+    }
+
+    /// Where byte offset `o` of `text` is in [`convert`](Self::convert)`(text)`: shifted by
+    /// the bytes the conversion added (CRLF) or removed (LF) before it. An offset between a
+    /// `\r` and its `\n` maps to after the pair's converted form.
+    pub fn convert_offset(self, text: &str, o: usize) -> usize {
+        let mut at = o.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let b = text.as_bytes();
+        match self {
+            LineEnding::CrLf => {
+                let added = memchr::memchr_iter(b'\n', &b[..at])
+                    .filter(|&i| i == 0 || b[i - 1] != b'\r')
+                    .count();
+                o + added
+            }
+            LineEnding::Lf => {
+                let removed = memchr::memmem::find_iter(&b[..at], b"\r\n").count();
+                // Between `\r` and `\n`: the `\r` goes too.
+                let split = at > 0 && at < b.len() && b[at - 1] == b'\r' && b[at] == b'\n';
+                o - removed - usize::from(split)
+            }
+        }
+    }
+
+    /// Whether `text` holds a line break of the other kind (one this terminator's
+    /// [`convert`](Self::convert) would change).
+    pub fn foreign_in(self, text: &str) -> bool {
+        matches!(self.convert(text), std::borrow::Cow::Owned(_))
+    }
 }
 
 /// Line terminators counted in a text.
@@ -174,5 +238,34 @@ mod tests {
         assert_eq!(LineEndings::detect(b"no breaks").dominant(), LineEnding::Lf);
         assert!(!LineEndings::detect(b"a\r\nb\r\n").is_mixed());
         assert_eq!(LineEndings::detect(b"\r").cr, 1);
+    }
+
+    #[test]
+    fn converts_line_breaks_to_a_terminator() {
+        let crlf = LineEnding::CrLf;
+        assert_eq!(crlf.convert("a\nb\r\nc\n"), "a\r\nb\r\nc\r\n");
+        assert_eq!(crlf.convert("\n"), "\r\n");
+        assert_eq!(crlf.convert("\n\n"), "\r\n\r\n");
+        assert!(matches!(crlf.convert("a\r\nb"), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(crlf.convert("plain"), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(crlf.convert("é\n😀\n"), "é\r\n😀\r\n");
+        // A lone CR is not a line break this changes.
+        assert_eq!(crlf.convert("a\rb"), "a\rb");
+        let lf = LineEnding::Lf;
+        assert_eq!(lf.convert("a\r\nb\nc\r\n"), "a\nb\nc\n");
+        assert!(matches!(lf.convert("a\nb"), std::borrow::Cow::Borrowed(_)));
+        assert!(crlf.foreign_in("x\n") && !crlf.foreign_in("x\r\n"));
+        // Offsets follow the conversion.
+        let t = "ab\nc\nd";
+        let c = crlf.convert(t);
+        for (o, want) in [(0, 0), (2, 2), (3, 4), (4, 5), (5, 7), (6, 8)] {
+            assert_eq!(crlf.convert_offset(t, o), want, "{o}");
+            assert_eq!(&c[want..], &t[o..].replace('\n', "\r\n"), "{o}");
+        }
+        let t = "a\r\nb\r\n";
+        for (o, want) in [(0, 0), (1, 1), (2, 2), (3, 2), (4, 3), (6, 4)] {
+            assert_eq!(lf.convert_offset(t, o), want, "{o}");
+        }
+        assert!(lf.foreign_in("x\r\n") && !lf.foreign_in("x\n"));
     }
 }

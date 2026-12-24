@@ -30,6 +30,7 @@ mod framework;
 mod git_marks;
 pub mod groups;
 mod journey;
+mod line_endings;
 mod lint_sync;
 mod live_marks;
 mod lsp_sync;
@@ -37,6 +38,7 @@ mod macro_marks;
 mod parked;
 pub use parked::ParkId;
 mod refactored;
+mod reload;
 mod session_view;
 mod split;
 pub mod suspect;
@@ -48,6 +50,8 @@ mod vim_keys;
 
 pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
 pub use toggles::EditorToggle;
+#[cfg(test)]
+pub(crate) use line_endings::map_offset;
 #[cfg(test)]
 pub(crate) use vim_keys::apply_keymap;
 pub use vim_keys::{VimKeymap, VimSetting, register_keys_provider};
@@ -204,8 +208,26 @@ pub struct Tab {
     mirrors: Vec<split::Mirror>,
     /// The HEEx component-call check in flight (C-23).
     heex_task: Option<Task<()>>,
+    /// A reload applied to the editor as an edit, waiting for that edit to reach the
+    /// document (ADR 1110): then the document takes the file's metadata and is clean.
+    reloading: Option<PendingReload>,
+    /// Edits on their way that put a file's own text in the editor (a generator's or a
+    /// refactoring's write, adopted): their line breaks are the file's, never converted
+    /// (ADR 1112).
+    file_text_edits: u8,
     _subs: [Subscription; 1],
 }
+
+/// A reload's edit on its way to the document (see [`Tab::reloading`]).
+struct PendingReload {
+    file: LoadedFile,
+    /// Each other view's selections and scroll offset, moved through the edit: set after
+    /// the views have followed it (following moves a cursor inside the edit to its end).
+    mirrors: Vec<(EntityId, Selections, Option<f64>)>,
+}
+
+/// A view's selections: byte ranges, and whether each is reversed.
+type Selections = Vec<(std::ops::Range<usize>, bool)>;
 
 /// Files above this size ask before opening (VSC-04, ADR 1078): 64 MiB, about 2.5 million
 /// lines of code; a BEAM crash dump of a busy node is often larger.
@@ -409,6 +431,11 @@ struct DiskCheck {
     stamp: DiskStamp,
     /// The watcher paired a rename of this path.
     moved: Option<PathBuf>,
+    /// The buffer's version and text (an O(1) copy), and whether it was clean: a clean
+    /// buffer's reload is planned on the check's thread (ADR 1110).
+    base: ide_doc::Version,
+    rope: ide_doc::Rope,
+    clean: bool,
 }
 
 impl EventEmitter<EditorsEvent> for Editors {}
@@ -955,6 +982,8 @@ impl Editors {
             ..
         } = loaded;
         let lossy = file.is_lossy();
+        // UTF-16, 8-bit or binary: named in the notice (VSC-25, JB-35; ADR 1113).
+        let not_text = file.not_text();
         let toolchain = self.read_only_next.contains(&path);
         let mut read_only = lossy || toolchain;
         self.read_only_next.retain(|p| p != &path);
@@ -998,10 +1027,13 @@ impl Editors {
             state.update(cx, |s, cx| s.set_readonly(true, cx));
             // A toolchain file says so through the runtime's own notice (ADR 0345).
             if lossy || !toolchain {
-                cx.emit(EditorsEvent::Notice(
-                    "File is not valid UTF-8: opened read-only".into(),
-                ));
+                let notice = not_text.map_or("File is not valid UTF-8: opened read-only", |k| {
+                    k.notice()
+                });
+                cx.emit(EditorsEvent::Notice(notice.into()));
             }
+        } else if let Some(k) = not_text {
+            cx.emit(EditorsEvent::Notice(k.notice().into()));
         }
         let sub = cx.subscribe_in(
             &state,
@@ -1051,6 +1083,8 @@ impl Editors {
             live_error: None,
             mirrors: Vec::new(),
             heex_task: None,
+            reloading: None,
+            file_text_edits: 0,
             _subs: [sub],
         };
         // Tab order lives in the groups (B-08): the document list is in opening order.
@@ -1119,6 +1153,8 @@ impl Editors {
         let Some(doc) = self.store.get_mut(tab.doc) else {
             return;
         };
+        // The text before the edit (O(1)), for the line-ending check (ADR 1112).
+        let before = doc.rope().clone();
         let synced = doc.sync_from_view(ev.edits().iter().map(|(e, after)| ViewEdit {
             start: e.start_byte,
             old_end: e.old_end_byte,
@@ -1134,7 +1170,10 @@ impl Editors {
             let _ = doc.resync_from_view(state.read(cx).text());
         }
         let dirty = doc.is_dirty();
-        if dirty != tab.dirty {
+        let reloaded = tab.reloading.is_some();
+        let file_text = tab.file_text_edits > 0;
+        tab.file_text_edits = tab.file_text_edits.saturating_sub(1);
+        if dirty != tab.dirty && !reloaded {
             tab.dirty = dirty;
             cx.emit(EditorsEvent::DirtyChanged);
             cx.notify();
@@ -1157,11 +1196,23 @@ impl Editors {
         self.diags_follow_edits(ix, ev.edits(), cx);
         if resynced {
             self.git_rediff(ix, cx);
-        } else {
+        } else if !reloaded {
+            // A reload diffs against git again when it lands (`reload_landed`).
             self.git_follow_edits(ix, ev.edits(), cx);
         }
         self.blame_follow_edits(ix, ev.edits());
         self.debug_follow_edits(ix, ev.edits(), cx);
+        if reloaded && let Some((_, after)) = ev.edits().last() {
+            let after = after.clone();
+            self.reload_edit_synced(ix, &after, window, cx);
+        } else if !resynced
+            && !file_text
+            // New line breaks take the file's ending (VSC-13, JB-14, ZED-10; ADR 1112).
+            // Converted: the converted edit's own event comes next and carries on.
+            && self.match_line_endings(ix, &before, ev, window, cx)
+        {
+            return;
+        }
         if snippet && let [(e, after)] = ev.edits() {
             let inserted = after.slice(e.start_byte..e.new_end_byte).to_string();
             self.select_snippet_placeholder(ix, e.start_byte, &inserted, cx);
@@ -1905,10 +1956,14 @@ impl Editors {
     fn reload(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(ix) else { return };
         let (doc, path) = (tab.doc, tab.path.clone());
+        let Some((base, rope)) = self.store.get(doc).map(|d| (d.version(), d.rope().clone()))
+        else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
             let read = cx
                 .background_executor()
-                .spawn(async move { LoadedFile::read(&path) })
+                .spawn(async move { reload::reread(&path, base, rope) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 if let Some(ix) = this.tabs.iter().position(|t| t.doc == doc) {
@@ -1920,51 +1975,144 @@ impl Editors {
         .detach();
     }
 
+    /// Puts a reread file's text in tab `ix` (ADR 1110): as one undoable edit when the
+    /// buffer is still the text the edit was planned from, every view keeping its cursor
+    /// and scroll; whole otherwise (a file over the diff limit, or a buffer edited since the
+    /// read), still keeping each view's cursor and scroll. The document is clean afterwards.
     fn apply_reload(
         &mut self,
         ix: usize,
-        read: std::io::Result<LoadedFile>,
+        read: std::io::Result<reload::Reread>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.tabs.get(ix) else { return };
-        match read {
-            Ok(file) => {
-                let state = tab.state.clone();
-                let lossy = file.is_lossy();
+        let read = match read {
+            Ok(r) => r,
+            Err(e) => {
+                cx.emit(EditorsEvent::Notice(
+                    format!("Could not reload: {e}").into(),
+                ));
+                return;
+            }
+        };
+        let reload::Reread { file, base, plan } = read;
+        let lossy = file.is_lossy();
+        if lossy
+            && !tab.read_only
+            && let Some(kind) = file.not_text()
+        {
+            cx.emit(EditorsEvent::Notice(kind.notice().into()));
+        }
+        let state = tab.state.clone();
+        let current = self.store.get(tab.doc).is_some_and(|d| d.version() == base);
+        // A reload in flight is replaced by this one (its edit, if any, is in the editor).
+        self.tabs[ix].reloading = None;
+        match plan {
+            reload::Plan::Edit { old, plan } if current => {
+                let parse = self.tabs[ix].parse.clone();
+                let mirrors = self.tabs[ix]
+                    .mirrors
+                    .iter()
+                    .map(|m| {
+                        let s = m.state.read(cx);
+                        let sels = format::map_selections(s.selections(), &plan, &old);
+                        let y = format::scroll_shift(s, &plan, &old)
+                            .map(|dy| (s.scroll_y_f64() - dy).min(0.0));
+                        (m.state.entity_id(), sels, y)
+                    })
+                    .collect();
+                // The edit reaches the document through `on_edits`, which then finishes
+                // the reload (`reload_landed`).
+                self.tabs[ix].reloading = Some(PendingReload { file, mirrors });
                 state.update(cx, |s, cx| {
-                    s.set_value(SharedString::from(file.text().to_owned()), window, cx);
+                    format::apply_plan(s, &plan, &old, parse.as_ref(), window, cx);
                     s.set_readonly(lossy, cx);
                 });
-                let view = state.read(cx).text().clone();
-                let tab = &mut self.tabs[ix];
-                if let Some(doc) = self.store.get_mut(tab.doc)
-                    && let Err(e) = doc.reload_from_view(file, &view)
-                {
-                    log::error!("reload {:?}: {e}", tab.path);
-                }
-                tab.dirty = false;
-                tab.read_only = lossy;
-                tab.conflict = None;
-                tab.deleted = false;
-                // `set_value` reports no edit: the other views take the text whole.
-                self.resync_mirrors(ix, window, cx);
-                let tab = &mut self.tabs[ix];
-                // Expert gets the new text now; the old diagnostics no longer apply. Credo's
-                // and Dialyzer's are for the file on disk: back where they were reported.
-                tab.diags.clear();
-                self.lsp_flush_tab(ix);
-                self.lint_reloaded(ix, cx);
-                self.apply_diags(ix, cx);
-                self.git_rediff(ix, cx);
-                cx.emit(EditorsEvent::EditsDiscarded(self.tabs[ix].path.clone()));
-                cx.emit(EditorsEvent::DirtyChanged);
-                cx.notify();
+                // `on_edits` runs once this update's effects flush; nothing more here.
+                self.tabs[ix].read_only = lossy;
+                return;
             }
-            Err(e) => cx.emit(EditorsEvent::Notice(
-                format!("Could not reload: {e}").into(),
-            )),
+            reload::Plan::Same if current => {}
+            _ => {
+                // Whole: each view keeps its selections (clamped) and scroll offset.
+                let text = SharedString::from(file.text().to_owned());
+                state.update(cx, |s, cx| {
+                    let v = split::ViewState::of(s);
+                    s.set_value(text.clone(), window, cx);
+                    v.apply(s, cx);
+                });
+            }
         }
+        state.update(cx, |s, cx| s.set_readonly(lossy, cx));
+        let view = state.read(cx).text().clone();
+        if let Some(doc) = self.store.get_mut(self.tabs[ix].doc)
+            && let Err(e) = doc.reload_from_view(file, &view)
+        {
+            log::error!("reload {:?}: {e}", self.tabs[ix].path);
+        }
+        self.tabs[ix].read_only = lossy;
+        // `set_value` reports no edit: the other views take the text whole.
+        self.resync_mirrors(ix, window, cx);
+        self.reload_landed(ix, cx);
+    }
+
+    /// A reload's text is in the document (ADR 1110): clean, and everything derived from
+    /// the old text follows.
+    fn reload_landed(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[ix];
+        tab.dirty = self.store.get(tab.doc).is_some_and(|d| d.is_dirty());
+        tab.conflict = None;
+        tab.deleted = false;
+        // Expert gets the new text now; the old diagnostics no longer apply. Credo's and
+        // Dialyzer's are for the file on disk: back where they were reported.
+        tab.diags.clear();
+        self.lsp_flush_tab(ix);
+        self.lint_reloaded(ix, cx);
+        self.apply_diags(ix, cx);
+        self.git_rediff(ix, cx);
+        cx.emit(EditorsEvent::EditsDiscarded(self.tabs[ix].path.clone()));
+        cx.emit(EditorsEvent::DirtyChanged);
+        cx.notify();
+    }
+
+    /// The reload's edit reached the document in `on_edits`: adopt the file's metadata
+    /// (clean, stamp, encoding), put the other views' cursors where the code went, finish.
+    /// `after`: the editor's text after the edit.
+    fn reload_edit_synced(
+        &mut self,
+        ix: usize,
+        after: &ide_doc::Rope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.tabs[ix].reloading.take() else {
+            return;
+        };
+        let doc = self.tabs[ix].doc;
+        let Some(d) = self.store.get_mut(doc) else {
+            return;
+        };
+        if let Err(e) = d.reload_from_view(p.file, after) {
+            // Something else edited in between: the buffer stays dirty (the safe side).
+            log::warn!("reload of {:?} not adopted: {e}", self.tabs[ix].path);
+        }
+        for (id, sels, y) in p.mirrors {
+            if let Some(m) = self.tabs[ix]
+                .mirrors
+                .iter()
+                .find(|m| m.state.entity_id() == id)
+            {
+                m.state.update(cx, |s, cx| {
+                    s.set_selections(sels, cx);
+                    if let Some(y) = y {
+                        s.set_scroll_y_f64(y, cx);
+                    }
+                });
+            }
+        }
+        let _ = window;
+        self.reload_landed(ix, cx);
     }
 
     /// A save of `doc` at `version` ended (`ok`: and was finished into the document). The
@@ -2083,11 +2231,15 @@ impl Editors {
                         _ => None,
                     })
                 });
+                let d = self.store.get(t.doc)?;
                 Some(DiskCheck {
                     doc: t.doc,
                     path: t.path.clone(),
                     stamp,
                     moved,
+                    base: d.version(),
+                    rope: d.rope().clone(),
+                    clean: !d.is_dirty(),
                 })
             })
             .collect()
@@ -2105,10 +2257,12 @@ impl Editors {
                         .into_iter()
                         .map(|c| {
                             let state = ide_doc::disk_state(&c.path, &c.stamp);
-                            // Read the new content here, so a clean reload does no I/O on
-                            // the UI thread.
+                            // Read the new content and plan the edit here, so a clean
+                            // reload does no I/O and no diff on the UI thread.
                             let file = match &state {
-                                Ok(DiskState::Modified(_)) => Some(LoadedFile::read(&c.path)),
+                                Ok(DiskState::Modified(_)) if c.clean => {
+                                    Some(reload::reread(&c.path, c.base, c.rope.clone()))
+                                }
                                 _ => None,
                             };
                             (c, state, file)
@@ -2130,7 +2284,7 @@ impl Editors {
         &mut self,
         c: DiskCheck,
         state: std::io::Result<DiskState>,
-        file: Option<std::io::Result<LoadedFile>>,
+        file: Option<std::io::Result<reload::Reread>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2178,9 +2332,13 @@ impl Editors {
                     self.tabs[ix].conflict = Some(s);
                     self.tabs[ix].deleted = false;
                     cx.notify();
-                } else if let Some(read) = file {
+                } else {
                     log::info!("{} changed on disk: reloaded", c.path.display());
-                    self.apply_reload(ix, read, window, cx);
+                    match file {
+                        Some(read) => self.apply_reload(ix, read, window, cx),
+                        // Edited when checked, undone since: read it now.
+                        None => self.reload(ix, window, cx),
+                    }
                     cx.emit(EditorsEvent::Notice(
                         format!("Reloaded {title}: it changed on disk").into(),
                     ));
@@ -2494,15 +2652,46 @@ impl Editors {
             return;
         }
         let state = tab.state.clone();
-        state.update(cx, |s, cx| {
-            s.replace_all(SharedString::from(rec.text.clone()), window, cx)
-        });
+        let parse = tab.parse.clone();
+        // One undoable edit from the file's text to the recovered one, the cursor kept (the
+        // reload's plan, ADR 1110). Small: a snapshot is the user's edits on top of a file.
+        let old = state.read(cx).text().to_string();
+        if let Some(plan) = ide_doc::Reformat::plan(&old, &rec.text, None) {
+            state.update(cx, |s, cx| {
+                format::apply_plan(s, &plan, &old, parse.as_ref(), window, cx)
+            });
+        }
+        // The file changed on disk after the snapshot's session read it (VSC-17, ADR 1115):
+        // the restored text must not silently overwrite that change. The tab shows the
+        // changed-on-disk banner (Reload, Keep Mine, Compare: both texts), and a save asks
+        // first, as it does for any file changed under unsaved edits.
+        let doc = tab.doc;
+        let title = tab.title.clone();
+        let changed = match (rec.disk, self.store.get(doc).and_then(|d| d.disk_stamp())) {
+            (Some(then), Some(now)) => then.len != now.len || then.hash != now.hash,
+            _ => false,
+        };
+        if changed && let Some(d) = self.store.get_mut(doc) {
+            let now = d.disk_stamp();
+            d.set_disk_stamp(rec.disk);
+            self.tabs[ix].conflict = now;
+            log::info!(
+                "recovery: {:?} changed on disk since the snapshot; asking",
+                self.tabs[ix].path
+            );
+        }
         if let Err(e) = rec.discard() {
             log::warn!("discard {:?}: {e}", rec.file);
         }
         cx.emit(EditorsEvent::Notice(
-            format!("Restored unsaved changes to {}", tab.title).into(),
+            if changed {
+                format!("Restored unsaved changes to {title}; the file changed on disk since")
+            } else {
+                format!("Restored unsaved changes to {title}")
+            }
+            .into(),
         ));
+        cx.notify();
     }
 }
 

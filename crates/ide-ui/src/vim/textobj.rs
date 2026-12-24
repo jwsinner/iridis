@@ -276,11 +276,11 @@ fn close_after(t: &Text, b: usize, o: char, c: char) -> Option<usize> {
 fn inner_lines(t: &Text, open_end: usize, close: usize) -> Obj {
     let mut s = open_end;
     let mut linewise = false;
-    if t.char_at(s) == Some('\n') {
+    if t.at_line_break(s) {
         let cl = t.line_of(close);
         let before_close = t.slice(t.line_start(cl)..close);
         if before_close.trim().is_empty() && t.line_of(s) < cl {
-            s = t.next(s);
+            s = t.line_end_incl(t.line_of(s));
             let e = t.line_start(cl);
             if s >= e {
                 return Obj {

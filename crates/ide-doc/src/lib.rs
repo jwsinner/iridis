@@ -29,7 +29,7 @@ pub use document::{Applied, Document, EditError, Snapshot, SyncError, Transactio
 pub use history::HistoryLimits;
 pub use id::{DocId, Version};
 pub use io::{
-    DiskStamp, DiskState, LoadedFile, SaveDone, SaveError, SaveJob, content_hash, disk_state,
+    DiskStamp, DiskState, LoadedFile, NotText, SaveDone, SaveError, SaveJob, content_hash, disk_state,
     time_is_fine,
 };
 pub use log::{Changes, Cursor, Edit, EditIter, LogLimits};

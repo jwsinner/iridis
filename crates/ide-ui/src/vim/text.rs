@@ -71,11 +71,17 @@ impl<'a> Text<'a> {
         self.rope.line_to_byte_idx(l, LT)
     }
 
-    /// The end of line `l`, before its line break.
+    /// The end of line `l`, before its line break: before the `\r` of a CRLF pair too, so
+    /// `$`, `A`, `x`, `J` and the rest never take the `\r` for text (VIM-05, ADR 1112).
     pub fn line_end(&self, l: usize) -> usize {
         let l = l.min(self.last_line());
         if l + 1 < self.rope.len_lines(LT) {
-            self.rope.line_to_byte_idx(l + 1, LT) - 1
+            let nl = self.rope.line_to_byte_idx(l + 1, LT) - 1;
+            if nl > self.rope.line_to_byte_idx(l, LT) && self.rope.byte(nl - 1) == b'\r' {
+                nl - 1
+            } else {
+                nl
+            }
         } else {
             self.len()
         }
@@ -101,6 +107,15 @@ impl<'a> Text<'a> {
     pub fn last_char(&self, l: usize) -> usize {
         let (s, e) = (self.line_start(l), self.line_end(l));
         if e > s { self.prev(e) } else { s }
+    }
+
+    /// Whether `b` is at a line break: a `\n`, or the `\r` of a CRLF pair (ADR 1112).
+    pub fn at_line_break(&self, b: usize) -> bool {
+        match self.char_at(b) {
+            Some('\n') => true,
+            Some('\r') => self.char_at(b + 1) == Some('\n'),
+            _ => false,
+        }
     }
 
     /// The character at `b` (`None` at the end).

@@ -158,7 +158,8 @@ impl Vim {
                 // The cursor stays at the start, off a line break left behind.
                 let l = t.line_of(r.start);
                 let after = t.char_at(r.end);
-                let c = if matches!(after, None | Some('\n')) && r.start > t.line_start(l) {
+                let c = if (after.is_none() || t.at_line_break(r.end)) && r.start > t.line_start(l)
+                {
                     t.prev(r.start)
                 } else {
                     r.start
@@ -571,7 +572,7 @@ impl Vim {
             self.mode = Mode::Normal;
             let map = |s: &str| {
                 s.chars()
-                    .map(|x| if x == '\n' { x } else { c })
+                    .map(|x| if x == '\n' || x == '\r' { x } else { c })
                     .collect::<String>()
             };
             let (span, new, start) = match region {
