@@ -4,7 +4,7 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -37,10 +37,21 @@ impl AppSpec {
     }
 }
 
+/// The process under test.
+enum Under {
+    /// A child of this harness.
+    Child(Child),
+    /// Linux: the foreground job of `bash -i` in a terminal (`script`'s pty), as a user
+    /// starts it from a terminal window ([`App::start_in_terminal`]). `term` is `script`;
+    /// the job writes Iridis's exit code to `status`.
+    #[cfg(target_os = "linux")]
+    Terminal { term: Child, status: PathBuf },
+}
+
 /// A running app.
 pub struct App {
-    child: Child,
-    stdin: Option<ChildStdin>,
+    under: Under,
+    stdin: Option<Box<dyn std::io::Write + Send>>,
     replies: Receiver<String>,
     state_path: PathBuf,
     pub log: PathBuf,
@@ -69,34 +80,22 @@ impl App {
         let mut c = Command::new(&spec.exe);
         c.args(&spec.args)
             .current_dir(&spec.cwd)
-            .env("IRIDIS_DATA_DIR", spec.data_dir())
-            .env("IRIDIS_JOURNEY_STATE", &state_path)
-            .env("GPUI_KIT_DRIVER", "stdin")
-            .env("GPUI_KIT_DRIVER_SIZE", "1440x900")
-            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .envs(app_env(spec))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(log_file);
-        if let Some(d) = &spec.display {
-            c.env("DISPLAY", d);
-        }
         let mut child = c
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", spec.exe.display()))?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { return };
-                if tx.send(line).is_err() {
-                    return;
-                }
-            }
-        });
+        let rx = read_replies(stdout);
         let pid = child.id();
         Ok(App {
-            stdin: child.stdin.take(),
-            child,
+            stdin: child
+                .stdin
+                .take()
+                .map(|s| Box::new(s) as Box<dyn std::io::Write + Send>),
+            under: Under::Child(child),
             replies: rx,
             state_path,
             log,
@@ -106,6 +105,157 @@ impl App {
             seen: Vec::new(),
             started: Instant::now(),
         })
+    }
+
+    /// Starts the app as a user does from a terminal window (Linux): `bash -i` runs in a
+    /// pseudo-terminal (`script`), and Iridis is its foreground job, in a process group of
+    /// its own that the terminal's hangup reaches. The driver talks through two FIFOs
+    /// (the job's input and output), so the terminal is the job's only by being its
+    /// controlling one. [`Self::close_terminal`] closes the window.
+    #[cfg(target_os = "linux")]
+    pub fn start_in_terminal(spec: &AppSpec, n: u32) -> Res<App> {
+        std::fs::create_dir_all(spec.data_dir()).map_err(|e| e.to_string())?;
+        let state_path = spec.state_path();
+        let _ = std::fs::remove_file(&state_path);
+        let log = spec.log_path(n);
+        let tty = spec.dir.join(format!("terminal-{n}"));
+        std::fs::create_dir_all(&tty).map_err(|e| e.to_string())?;
+        let (fin, fout, status) = (tty.join("in"), tty.join("out"), tty.join("status"));
+        for f in [&fin, &fout, &status] {
+            let _ = std::fs::remove_file(f);
+        }
+        for f in [&fin, &fout] {
+            let ok = Command::new("mkfifo")
+                .arg(f)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                return Err(format!("mkfifo {}", f.display()));
+            }
+        }
+        // Read and write both: opening does not wait for the other end, and the job's
+        // input never ends (an end would be the driver's quit).
+        let open = |p: &Path| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(p)
+                .map_err(|e| format!("{}: {e}", p.display()))
+        };
+        let input = open(&fin)?;
+        let output = open(&fout)?;
+        let q = |p: &str| format!("'{}'", p.replace('\'', "'\\''"));
+        let mut line = String::from("( trap true HUP; ");
+        line.push_str(&q(&spec.exe.to_string_lossy()));
+        for a in &spec.args {
+            line.push(' ');
+            line.push_str(&q(a));
+        }
+        // The subshell waits for Iridis through both hangups (its trap is not inherited:
+        // exec resets it) and writes its exit code.
+        line.push_str(&format!(
+            " <{} >{} 2>{}; echo $? >{} )\n",
+            q(&fin.to_string_lossy()),
+            q(&fout.to_string_lossy()),
+            q(&log.to_string_lossy()),
+            q(&status.to_string_lossy())
+        ));
+        let screen = std::fs::File::create(tty.join("screen.txt")).map_err(|e| e.to_string())?;
+        // `script` runs `$SHELL -c`: `exec` makes the interactive bash the session leader,
+        // as a terminal window's shell is (the one the hangup reaches, which passes it on).
+        let mut term = Command::new("script")
+            .args(["-qfc", "exec bash --norc --noprofile -i", "/dev/null"])
+            .current_dir(&spec.cwd)
+            .envs(app_env(spec))
+            .env("SHELL", "/bin/bash")
+            .env("HISTFILE", "/dev/null")
+            .env("PS1", "$ ")
+            .env("TERM", "dumb")
+            .stdin(Stdio::piped())
+            .stdout(screen)
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot start script (util-linux): {e}"))?;
+        let mut keys = term.stdin.take().ok_or("no terminal input")?;
+        keys.write_all(line.as_bytes())
+            .and_then(|()| keys.flush())
+            .map_err(|e| format!("typing into the terminal: {e}"))?;
+        // Iridis among the terminal's descendants.
+        let exe = spec.exe.to_string_lossy().into_owned();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let pid = loop {
+            if let Some(p) = super::procs::descendants(term.id())
+                .into_iter()
+                .find(|p| p.args.starts_with(&exe))
+            {
+                break p.pid;
+            }
+            if Instant::now() > deadline {
+                let _ = term.kill();
+                let _ = term.wait();
+                return Err("the terminal did not start Iridis within 30 s".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let leader = super::procs::table()
+            .into_iter()
+            .find(|p| p.ppid == term.id())
+            .map(|p| p.args)
+            .unwrap_or_default();
+        Ok(App {
+            stdin: Some(Box::new(input)),
+            under: Under::Terminal {
+                term,
+                status: status.clone(),
+            },
+            replies: read_replies(output),
+            state_path,
+            log,
+            pid,
+            failed_commands: 0,
+            steps: vec![format!(
+                "in a terminal: {leader:?} leads the session, Iridis {pid} is its foreground job"
+            )],
+            seen: Vec::new(),
+            started: Instant::now(),
+        })
+    }
+
+    /// Closes the terminal Iridis runs in, as closing its window does: the terminal program
+    /// ends (`kill -9`), the pseudo-terminal hangs up, bash passes `SIGHUP` to its jobs and
+    /// exits, and the kernel sends `SIGHUP` to the foreground job again.
+    #[cfg(target_os = "linux")]
+    pub fn close_terminal(&mut self) -> Res<()> {
+        super::track_descendants(self.pid, &mut self.seen);
+        let Under::Terminal { term, .. } = &mut self.under else {
+            return Err("not started in a terminal".into());
+        };
+        let id = term.id();
+        term.kill().map_err(|e| e.to_string())?;
+        let _ = term.wait();
+        self.step(&format!(
+            "the terminal closed (kill -9 {id}, its pty hung up)"
+        ));
+        Ok(())
+    }
+
+    /// Whether the app has exited, and how.
+    fn try_exit(&mut self) -> Res<Option<ExitStatus>> {
+        match &mut self.under {
+            Under::Child(c) => c.try_wait().map_err(|e| e.to_string()),
+            #[cfg(target_os = "linux")]
+            Under::Terminal { term, status } => {
+                let _ = term.try_wait();
+                let Ok(text) = std::fs::read_to_string(&*status) else {
+                    return Ok(None);
+                };
+                let Ok(code) = text.trim().parse::<i32>() else {
+                    return Ok(None);
+                };
+                use std::os::unix::process::ExitStatusExt as _;
+                Ok(Some(ExitStatus::from_raw((code & 0xff) << 8)))
+            }
+        }
     }
 
     /// Notes a step (printed and kept for the report).
@@ -146,7 +296,7 @@ impl App {
     }
 
     fn exit_note(&mut self) -> String {
-        match self.child.try_wait() {
+        match self.try_exit() {
             Ok(Some(st)) => format!(" (exited: {st})"),
             _ => String::new(),
         }
@@ -324,7 +474,7 @@ impl App {
                 super::track_descendants(self.pid, &mut self.seen);
                 return Ok(s);
             }
-            if let Ok(Some(st)) = self.child.try_wait() {
+            if let Ok(Some(st)) = self.try_exit() {
                 return Err(format!("{what}: the app exited ({st}) while waiting"));
             }
             if Instant::now() > deadline {
@@ -361,7 +511,7 @@ impl App {
             if self.log_count(needle) > seen {
                 return Ok(());
             }
-            if let Ok(Some(st)) = self.child.try_wait() {
+            if let Ok(Some(st)) = self.try_exit() {
                 return Err(format!("log {needle:?}: the app exited ({st})"));
             }
             if Instant::now() > deadline {
@@ -391,7 +541,7 @@ impl App {
         let _ = self.cmd_within("key secondary-q", Duration::from_secs(10));
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
-            if let Some(st) = self.child.try_wait().map_err(|e| e.to_string())? {
+            if let Some(st) = self.try_exit()? {
                 self.stdin = None;
                 return Ok((st, None));
             }
@@ -420,7 +570,7 @@ impl App {
     pub fn wait_exit(&mut self, timeout: Duration) -> Res<ExitStatus> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(st) = self.child.try_wait().map_err(|e| e.to_string())? {
+            if let Some(st) = self.try_exit()? {
                 self.stdin = None;
                 return Ok(st);
             }
@@ -436,16 +586,14 @@ impl App {
 
     /// Whether the process is still running.
     pub fn running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        matches!(self.try_exit(), Ok(None))
     }
 
     /// SIGKILL (Unix) / TerminateProcess (Windows) on this app, by its pid: a crash.
     pub fn kill(&mut self) -> Res<()> {
         super::track_descendants(self.pid, &mut self.seen);
         self.step(&format!("kill -9 {}", self.pid));
-        self.child.kill().map_err(|e| e.to_string())?;
-        let _ = self.child.wait();
-        self.stdin = None;
+        self.stop();
         Ok(())
     }
 
@@ -454,6 +602,10 @@ impl App {
     pub fn signal(&mut self, sig: &str) -> Res<()> {
         super::track_descendants(self.pid, &mut self.seen);
         self.step(&format!("kill -{sig} {}", self.pid));
+        self.send(sig)
+    }
+
+    fn send(&self, sig: &str) -> Res<()> {
         let st = Command::new("kill")
             .args([format!("-{sig}"), self.pid.to_string()])
             .status()
@@ -462,6 +614,33 @@ impl App {
             return Err(format!("kill -{sig} {}: {st}", self.pid));
         }
         Ok(())
+    }
+
+    /// Sends `sigs` one after another, about `gap` apart (a closed terminal: bash's
+    /// `SIGHUP`, then the kernel's; a logout: `SIGTERM`, then `SIGHUP`). Returns the gaps
+    /// as sent.
+    pub fn signals(&mut self, sigs: &[&str], gap: Duration) -> Res<Vec<Duration>> {
+        super::track_descendants(self.pid, &mut self.seen);
+        self.step(&format!(
+            "kill -{} {}, {} ms apart",
+            sigs.join(", then -"),
+            self.pid,
+            gap.as_millis()
+        ));
+        let mut gaps = Vec::new();
+        let mut last: Option<Instant> = None;
+        for sig in sigs {
+            if last.is_some() {
+                std::thread::sleep(gap);
+            }
+            self.send(sig)?;
+            let now = Instant::now();
+            if let Some(t) = last {
+                gaps.push(now - t);
+            }
+            last = Some(now);
+        }
+        Ok(gaps)
     }
 
     /// A screenshot of the X screen (Linux under Xvfb, ImageMagick's `import`; best effort).
@@ -480,12 +659,70 @@ impl App {
     }
 }
 
+impl App {
+    /// Ends the app (and its terminal) at once, if it still runs.
+    fn stop(&mut self) {
+        match &mut self.under {
+            Under::Child(c) => {
+                if matches!(c.try_wait(), Ok(None)) {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Under::Terminal { term, .. } => {
+                if super::procs::table()
+                    .iter()
+                    .any(|p| p.pid == self.pid && !p.zombie)
+                {
+                    let _ = super::procs::kill9(self.pid);
+                }
+                let _ = term.kill();
+                let _ = term.wait();
+            }
+        }
+        self.stdin = None;
+    }
+}
+
+/// The environment the app runs with.
+fn app_env(spec: &AppSpec) -> Vec<(String, String)> {
+    let mut env = vec![
+        (
+            "IRIDIS_DATA_DIR".to_owned(),
+            spec.data_dir().to_string_lossy().into_owned(),
+        ),
+        (
+            "IRIDIS_JOURNEY_STATE".to_owned(),
+            spec.state_path().to_string_lossy().into_owned(),
+        ),
+        ("GPUI_KIT_DRIVER".to_owned(), "stdin".to_owned()),
+        ("GPUI_KIT_DRIVER_SIZE".to_owned(), "1440x900".to_owned()),
+    ];
+    env.extend(spec.env.iter().cloned());
+    if let Some(d) = &spec.display {
+        env.push(("DISPLAY".to_owned(), d.clone()));
+    }
+    env
+}
+
+/// The driver's replies, a line each, read on a thread of their own.
+fn read_replies(out: impl std::io::Read + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else { return };
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
 impl Drop for App {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        self.stop();
     }
 }
 
