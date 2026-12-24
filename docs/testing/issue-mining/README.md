@@ -51,6 +51,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | AF: review of batch AC (a closed terminal's two `SIGHUP`s, more than 16 unsaved files, the recovery folder released per window, the snapshots' budget, the quit guard) | No catalogued class: five review findings | Merged (ADRs 1330–1334); verdicts below; Mac and Windows checks in the demo READMEs |
 | AG: review of batch AD (a stepping test not held, a raise after holding, adopted modules' per-second scans, restorer hand-over races, detach order, a compile failure wiping a pass) | No catalogued class: six review findings | Merged (ADRs 1340–1345); verdicts below |
 | AI: review of batch AF (a moved file's snapshot, a save in flight at a system end, the logger's lock on the ways out, ends with no signal unbounded, an older failed snapshot, kept tabs' count, the quit guard, two crash-case gaps) | No catalogued class: six review findings and two gaps | Merged (ADRs 1360–1367); verdicts below; Mac and Windows checks in the demo READMEs |
+| AH: review of batch AE (`<C-o>` at the line's end, `<C-o>:` and `<C-o>/`, an input method after `<C-o>`, the badge after `<C-o>o`, a count on `R`, `".` after an empty insert, Replace mode's `<C-u>` and the undo cap) | VIM-07, VIM-09, VIM-11 reopened by the review (7 findings), and two more its tests found | Merged (ADRs 1350–1358); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -253,6 +254,26 @@ branch's hooks) and passes now.
 | Refresh Project ends terminals and the run without asking (data loss) | Exposed, fixed: it asks first while something works (ADR 1230) | journey `new-project`, step "refresh project while the terminal runs a command" (main's refresh: the question never came, the `sleep 600` terminal ended); `ide-proc/tests/unix.rs::pty_says_when_its_shell_runs_a_command`; `workspace_refresh::tests` |
 | A closing panel takes the focus from a file just opened (Go to File after the fetch panel) | Exposed, fixed (ADR 1231): the next-frame focus check ran before the new editor was drawn | journey `new-project` with `IRIDIS_JOURNEY_LATE_FOCUS_CHECK` (main: "lib/f03a_app.ex active and focused: not reached within 60 s … focus=\"workspace\""); `workspace.rs` `focus_lost_tests::a_closing_view_never_takes_the_focus_from_an_editor_just_focused` (main: `!focus_lost(Some(&1), Some((&2, false)))` failed) |
 | Two Experts build one engine cache at once; the loser says "ready" (ELS-style shared-cache race, like ELS-10) | Exposed, fixed for Iridis's own Experts (ADR 1232); another editor's Expert is not covered | gated `ide-lsp/tests/expert.rs::two_experts_build_one_engine_cache_in_turn` (main: 2 of 18 rounds lost the engine, "Engine build script exited with status: 1", definition never answered, nothing reported); `engine::tests`, `tests::a_second_session_on_the_cache_folder_waits_for_the_first_engine`, `tests::an_engine_failure_in_the_log_is_reported_and_frees_the_lock`, `services.rs::expert_state_tests::a_failed_engine_never_shows_as_ready` |
+
+### Batch AH verdicts
+A read-only review of batch AE found 7 items; fixing them found two more (`<C-o>` then `.` or
+a macro, and a jump inside a character, by the random-keys test). Each defect was confirmed
+by a test that failed on main b7975ba (the branch's tests against main's `vim/engine.rs`,
+`vim/insert.rs`, `vim/ops.rs`, `vim/text.rs` and `editor/vim_keys.rs`) and passes now. Tests
+are in `crates/ide-ui/src/vim/tests/hah.rs` unless named otherwise.
+
+| Class | Verdict after batch AH | Test (how it failed on main) |
+|---|---|---|
+| VIM-07 (`<C-o>` at the line's end) | Exposed (the insert started before the last character after `D`, `dw`, `$`, a put; from past the end the caret stayed past it for the command), fixed (ADR 1350) | `a_ctrl_o_command_that_ends_at_the_line_end_starts_the_insert_after_it` (main: 100 of 132, `ia<C-o>Db<Esc>` gave `ba`); `ctrl_o_commands_match_vim`, 110 Vim results (main: 204 of 440); journey `vim-mode` step "<C-o> at the line's end, <C-o>: and <C-o>o" (main: 8 of 8, `zq` for `qz`) |
+| VIM-07 (`<C-o>:`, `<C-o>/`) | Exposed (normal mode after the command line, badge `(INSERT)`, typed text ran as commands), fixed (ADR 1351) | `ctrl_o_then_a_command_line_returns_to_insert_mode` (main: 40 of 40) |
+| VIM-09 (an input method after `<C-o>`) | Exposed (its text was taken as the insert's starting text: `.` and `u` missed it), fixed (ADR 1352); the simulator now syncs as the app does | `text_an_input_method_commits_right_after_ctrl_o_is_part_of_the_insert` (main: 20 of 24); founder step "Vim Ctrl-o (hardening AH)" |
+| VIM-07 (`<C-o>` with its own insert) | Exposed (badge `(INSERT)` in normal mode, Esc kept from the IDE), fixed (ADR 1353) | `a_ctrl_o_command_that_starts_its_own_insert_ends_with_its_esc`; `hr::random_keys_over_hard_texts_never_panic_or_split_a_cluster` (main: 186 runs) |
+| VIM-11 (a count on `R`) | Exposed (ignored), fixed (ADR 1354) | `a_count_on_r_repeats_the_text_replacing` (main: 32 of 36) |
+| VIM-07 (`".`, `'.` after an empty insert) | Exposed (emptied and moved), fixed (ADR 1355) | `an_empty_insert_after_ctrl_o_keeps_the_dot_register_and_mark` (main: 28 of 40) |
+| VIM-11 (Replace `<C-u>`, the undo cap) | Exposed (1200 steps for 600 characters; the collapse failed and `u` brought one back), fixed: one edit, amends ADR 1321 (ADR 1356) | `ctrl_u_in_replace_mode_after_many_characters_is_one_edit` |
+| VIM-07 (`<C-o>` then `.` or `@a`; found here) | Exposed (their keys were typed as text), fixed (ADR 1357) | `ctrl_o_then_dot_or_a_macro_runs_their_keys_as_commands` (main: 20 of 20) |
+| VIM-11 (graphemes: a jump inside a character; found by the random keys) | Exposed (a caret inside 👍 handed to the editor), fixed (ADR 1358) | `a_jump_back_never_lands_inside_a_character` |
+| Known differences | Listed: `<C-o>.` repeats the text typed before `<C-o>`; `u` after a change that came to nothing | `docs/alpha/vim-mode.md` |
 
 ### Batch AE verdicts
 A read-only review of batch AB found 5 items; fixing the first found one more (Replace mode's

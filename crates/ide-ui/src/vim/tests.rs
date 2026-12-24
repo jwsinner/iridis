@@ -73,6 +73,9 @@ struct Sim {
     /// their own (`EditIntent::Typing`, `EditIntent::Backspace`), each coalescing only with
     /// its own kind (hardening AE).
     backspacing: bool,
+    /// The open typing step's span (its start and the end of its text), or the start of
+    /// Backspace's last deletion: where the next edit must be to coalesce.
+    typed_span: Option<(usize, usize)>,
     clip: RefCell<Option<String>>,
     /// Insert-mode keys go to the "editor" (as in the app) instead of the engine.
     native: bool,
@@ -113,6 +116,9 @@ struct Sim {
     /// The action [`Queued::Jump`] stands for (`NextDiagnostic`): its caret move is deferred
     /// as in the app, instead of being only recorded.
     jump_action: Option<&'static str>,
+    /// Sync the engine at every run's end, in every mode (the simulator before hardening AH),
+    /// instead of only where the app does ([`Sim::settle_and_deliver`]).
+    sync_always: bool,
 }
 
 /// Whether `c` is a grapheme cluster boundary of `s` (UAX #29, extended clusters: `\r\n`
@@ -133,6 +139,7 @@ impl Sim {
             redo: Vec::new(),
             typing: false,
             backspacing: false,
+            typed_span: None,
             clip: RefCell::new(None),
             native: false,
             elixir: false,
@@ -155,6 +162,7 @@ impl Sim {
             expect: Default::default(),
             slice: None,
             jump_action: None,
+            sync_always: false,
         }
     }
 
@@ -481,7 +489,26 @@ impl Sim {
     /// events and the deferred keystrokes and actions arrive, then what is still expected of
     /// the run's edits goes (ADR 1292).
     fn settle_and_deliver(&mut self) {
-        // As the editor reports a caret it moved itself (an undo).
+        // As the app syncs the engine when a run ends: `vim_keys::vim_settle` only when the
+        // caret is inside a cluster, and the caret observer (`vim_keys::vim_caret_moved`, for
+        // a caret the editor moved itself, as an undo does) outside insert, Replace and
+        // command-line modes. Syncing in every mode hid what the engine left for a sync the
+        // app never makes (hardening AH).
+        let at = self.cursor.min(self.text.len());
+        let observed = !matches!(
+            self.vim.mode(),
+            Mode::Insert | Mode::Replace | Mode::Cmdline(_)
+        );
+        if self.sync_always || observed || !super::text::Text::new(&self.text).is_boundary(at) {
+            self.sync_now();
+        }
+        // The keystroke's update is over: the editor's events arrive.
+        self.queued.push_back(Queued::Sweep(self.expect.mark()));
+        self.deliver();
+    }
+
+    /// `Vim::sync` with the editor's text and caret.
+    fn sync_now(&mut self) {
         let clip = &self.clip;
         let read_clip = || clip.borrow().clone();
         let paths = |_: &str| Vec::new();
@@ -502,9 +529,6 @@ impl Sim {
         for e in effects {
             self.apply(e);
         }
-        // The keystroke's update is over: the editor's events arrive.
-        self.queued.push_back(Queued::Sweep(self.expect.mark()));
-        self.deliver();
     }
 
     /// [`Queued::Jump`] lands: the caret goes to the next line's start, and the adapter's
@@ -615,11 +639,10 @@ impl Sim {
                 );
             }
             Effect::Collapse { before, cap } => {
-                // As `vim_keys::vim_collapse`: its undos and edit are events to pass over.
+                // As `vim_keys::vim_collapse`: its undos and edit are events to pass over. A
+                // change that ended where it began is undone, and no edit made (ADR 1356).
                 let fin = self.text.clone();
-                if fin == before {
-                    return;
-                }
+                let empty = fin == before;
                 let fin_cursor = self.cursor;
                 // As the adapter's loop: up to `cap` undos, counting those that changed the
                 // text; one that changed nothing found no step left (ADR 1292).
@@ -638,7 +661,10 @@ impl Sim {
                         break;
                     }
                 }
-                if self.text == before {
+                if self.text == before && empty {
+                    self.expect.skip(n);
+                    self.cursor = fin_cursor;
+                } else if self.text == before {
                     let (s, ea, eb) = diff(&before, &fin);
                     let new = fin.to_string()[s..eb].to_owned();
                     self.push_undo();
@@ -773,14 +799,35 @@ impl Sim {
 
     /// The editor's typing edit: typing coalesces into one undo step, Backspace into one of
     /// its own, and a line break is a step of its own (gpui-base's `EditIntent::Atomic`).
+    /// Only an edit next to the step's last one coalesces (gpui-base's `is_adjacent`): typing
+    /// that ends where the step's text ends, Backspace that ends where the last one began
+    /// (hardening AH).
     fn type_text_native(&mut self, range: std::ops::Range<usize>, text: &str) {
         let atomic = text.contains(['\n', '\r']);
         let backspace = text.is_empty() && !range.is_empty();
-        if !self.typing || atomic || backspace != self.backspacing {
+        let adjacent = match self.typed_span {
+            Some((s, _)) if backspace => range.end == s,
+            Some((s, e)) => s <= range.start && range.end == e,
+            None => false,
+        };
+        let new_step = !self.typing || atomic || backspace != self.backspacing || !adjacent;
+        if new_step {
             self.push_undo();
         }
         self.typing = !atomic;
         self.backspacing = backspace;
+        self.typed_span = if atomic || (!backspace && !range.is_empty()) {
+            // A line break, or a completion over typed text: the next typing starts a step.
+            None
+        } else if backspace {
+            Some((range.start, range.start))
+        } else {
+            let s = match self.typed_span {
+                Some((s, _)) if !new_step => s,
+                _ => range.start,
+            };
+            Some((s, range.start + text.len()))
+        };
         self.edit_text(range, text);
     }
 
@@ -2026,3 +2073,6 @@ mod hab;
 
 /// Hardening batch AE (ADRs 1320-1329).
 mod hae;
+
+/// Hardening batch AH (ADRs 1350-1359).
+mod hah;

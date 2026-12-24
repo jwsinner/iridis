@@ -2376,6 +2376,18 @@ any step that fails, with a screenshot and Iridis's log.
    Iridis ends itself within about 4 seconds. Its log (`iridis.log`) ends with "system end:
    still running 4.0 s after a quit Iridis did not start …: exiting now", or a clean end.
 
+## Vim Ctrl-o (hardening AH)
+
+Batch AH fixed the findings of a review of batch AE (ADRs 1350–1358). Linux runs them in
+tests and the `vim-mode` journey; an input method's text goes through Windows' own input
+code, which the journey cannot drive. Report any step that fails, with a screenshot.
+
+1. **An input method's text right after Ctrl-o.** Add Microsoft Pinyin (Settings →
+   Time & language → Language & region). On a line `xyz` with a line `xyz`
+   below, with your usual keyboard, `0i`, type `a`, then Ctrl-o `l`. Switch to Pinyin
+   (Win+Space), type `ni` and pick 你: the line reads `ax你yz`. Esc, then `j0.`: the second
+   line reads `你xyz` (not `axyz`). `u` twice takes both 你 back.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

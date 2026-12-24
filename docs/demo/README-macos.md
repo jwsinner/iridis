@@ -1911,6 +1911,18 @@ xtask crash` (`rename-mid-edit`, `sigterm-mid-save`, `sigint-again-mid-end`,
    with "system end: SIGINT again: exiting now" (or a clean end, if it had already
    finished).
 
+## Vim Ctrl-o (hardening AH)
+
+Batch AH fixed the findings of a review of batch AE (ADRs 1350–1358). Linux runs them in
+tests and the `vim-mode` journey; an input method's text goes through macOS's own input
+code, which the journey cannot drive. Report any step that fails, with a screenshot.
+
+1. **An input method's text right after Ctrl-o.** Add Pinyin (System Settings →
+   Keyboard → Input Sources). On a line `xyz` with a line `xyz`
+   below, with the U.S. input source, `0i`, type `a`, then Ctrl-o `l`. Switch to Pinyin
+   (the input menu in the menu bar), type `ni` and pick 你: the line reads `ax你yz`. Esc, then `j0.`: the second
+   line reads `你xyz` (not `axyz`). `u` twice takes both 你 back.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

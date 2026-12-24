@@ -122,9 +122,10 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - An IDE edit between slices of a long run is not held; the run goes on against the edited text.
 - The caret moved between slices of a long run by something that is not a click (a language server's answer to an earlier `gd`, the debugger stopping in this file) is where the next slice goes on.
 - An IDE action in a macro or mapping (keymap.txt `nmap Q input::MoveDown`, `]d`) runs after the keys that follow it in the same frame, so `Q6GA!` appends where `6G` went and can now and then put a `!` on another line.
-- `<C-o>` at the end of a line leaves the cursor after the last character, so a motion after it starts one character further right than in Vim (`Ac<C-o>hd` puts `d` before `c`).
 - After an arrow key or `<C-o>` in Replace mode, `.` replaces as `R` does; Vim's puts the text in.
 - In insert mode a click does not start a new undo step or `.` record (Vim's `i_<LeftMouse>` does), and during `<C-o>`'s command from Replace mode the status bar shows `(INSERT)`.
+- `<C-o>.` repeats the text typed before `<C-o>`; Vim's repeats the change before the insert.
+- After a change that ends as it began (text typed and all taken back), `u` takes back the change before it, where Vim's first `u` takes back the empty change; `<C-r>` right after can bring back its first step.
 
 ### Bring your Neovim: import mappings, leader and options [V-02]
 
