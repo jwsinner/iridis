@@ -104,8 +104,11 @@ when Expert brings its engine back by itself, the status goes back to ready.
   breakpoints stay armed when Phoenix or IEx `recompile` reloads the code (Toggle
   Debugger on Launch turns this off). Breakpoints move with their code as you add or
   remove lines, and are armed at the new line when you save. In a debug test run,
-  `assert_receive` waits up to 5 minutes, so a process paused at a breakpoint doesn't fail
-  the test waiting for its message. Breakpoints in Elixir's own modules, and in modules
+  the test waits while any process is paused, so a test waiting for a message from a
+  paused process doesn't fail (`assert_receive`, written timeouts and `refute_receive`
+  alike), and an `assert_receive` whose message never comes fails at its usual wait.
+  Detaching tells you when a module stays instrumented because a process still runs its
+  original code, and the next session can still break in it. Breakpoints in Elixir's own modules, and in modules
   that run code when they load (`@on_load`, NIFs), are refused with the reason, so
   nothing reloads them behind your back. The debugger needs OTP 29.
 - **Safe refactoring.** Rename a module (and its file), a function at every arity, or a
@@ -123,7 +126,9 @@ when Expert brings its engine back by itself, the status goes back to ready.
   and every result arrived: "No tests ran" when the selection matched none, "Results
   incomplete" when a result was lost. Rerun Test finds the test again after you edit the
   file, and refuses one you renamed. Run Without Saving picks the test the cursor is in by
-  its name, so an unsaved edit above it never runs its neighbour.
+  its name, so an unsaved edit above it never runs its neighbour. A test that was running
+  when its test VM stopped (a `System.halt`, a crash) shows as interrupted, not as its
+  earlier result.
 - **Runtime view.** Browse the running app's supervision tree and process table, which
   update incrementally, and inspect a process's state. Jump from a process to its
   source.

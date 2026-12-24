@@ -957,10 +957,12 @@ well as in the code it calls.
   right-click the row for *Debug …*.
 - It runs the test's own command (`mix test path:line --trace`) with the debugger. Before
   the first test starts, it waits until your breakpoints are armed. ExUnit's timeouts are
-  off while you are paused (`--trace` also runs tests one at a time). `assert_receive`
-  waits up to 5 minutes by default, so a process paused at a breakpoint does not fail the
-  test waiting for its message; a timeout you wrote (`assert_receive msg, 500`) and
-  `refute_receive` still apply. Results still go to the Tests view and the Run dock.
+  off while you are paused (`--trace` also runs tests one at a time). While any process
+  is paused, the test itself waits too, so a process paused at a breakpoint does not fail
+  the test waiting for its message (`assert_receive`, a timeout you wrote such as
+  `assert_receive msg, 500`, and `refute_receive` alike); an `assert_receive` whose
+  message never comes fails at its usual wait. Results still go to the Tests view and the
+  Run dock.
 - **Stop** (the Debug view, or the Tests view's Stop) resumes everything, then ends the
   run; the VM exits.
 - It needs OTP 29 and a trusted folder. On OTP 27/28 the Debug view explains this and

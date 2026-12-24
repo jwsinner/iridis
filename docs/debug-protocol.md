@@ -53,7 +53,8 @@ Common shapes:
 | `Result` (DBG-05) | `#{id, ok => true, expr, us, preview, value, masked, truncated, remaining}` (`value` bounded and masked as STATE's, ADR 0102; `id` names it for VALUE) or `#{ok => false, expr, us, kind, message}`; `kind` `syntax` \| `compile` \| `error` \| `exit` \| `throw` \| `timeout` \| `unreadable` \| `crashed` |
 
 Unverified reasons: `not_in_function`, `no_code_at_or_after_line`, `not_loaded`,
-`stale_beam` (the loaded code is not the `.beam` on disk), `otp_module`, `elixir_module`
+`stale_beam` (the loaded code is not the `.beam` on disk, nor the engine's own marked copy of
+it; ADR 1310), `otp_module`, `elixir_module`
 (a module of Elixir's own applications: elixir, logger, eex, ex_unit, iex, mix; ADR 1143),
 `on_load` (the module has `-on_load` or `-nifs`: reloading it would re-run its on_load;
 ADR 1143), `debugger_module`, `preloaded`, `cover_compiled`, `no_beam_file`,
@@ -71,7 +72,7 @@ ADR 1143), `debugger_module`, `preloaded`, `cover_compiled`, `no_beam_file`,
 | `{continue, Pid}` | `0x0305` CONTINUE | `pid` | `#{pid}`; on a stepping process it cancels the step: `#{pid, step_cancelled => true}` and STEP_ENDED |
 | `{frames, Pid, top \| FrameNo}` | `0x0306` FRAMES | `pid`, `frame` (`top` default) | `#{frames => [Frame], omitted, approximate}`; only the asked frame has `vars` |
 | `paused` | `0x0307` PAUSED | — | `#{paused => [Paused]}` |
-| `detach` | `0x0308` DEBUG_DETACH | — | `#{resumed, restored => [module()], pending => [module()]}`; the agent then exits |
+| `detach` | `0x0308` DEBUG_DETACH | — | `#{resumed, restored => [module()], pending => [module()]}`; the agent then exits. `pending` modules (a process still runs their original code) are restored by `iridis_dbg_restorer` once it leaves it, with no deadline; the next agent takes them over at start and lists them in DEBUG_INFO's `pending` with `op => restore` (ADR 1310) |
 | `{modules_changed, all \| [M]}` | `0x0309` MODULES_CHANGED | `modules` (`all` default, or names as binaries) | `#{modules}`; re-checks the named breakpoint modules now (the IDE's "compiled" notice) instead of at the next 1 s tick |
 | `{step, Pid, over \| into \| out}` | `0x030A` STEP | `pid`, `kind` | `#{pid, kind, depth, lines, follow, instrumented => [module()]}`; the paused process resumes running the step (RESUMED `reason => step`), and stops at its next line for it (ADR 0560). `lines` and `follow` count the temporary lines; `instrumented` lists modules a step into instrumented for this step (ADR 0562) |
 | `{run_to, Pid, M, Line}` | `0x030B` RUN_TO | `pid`, `module`, `line` | `#{pid, kind => run_to, module, requested_line, line, status}`; `status` `verified` \| `moved`: the process runs to that line (any depth); `unverified` (with `reason`, as for breakpoints): nothing to run to, the process stays paused |
@@ -221,6 +222,26 @@ ADRs 0600–0609. Features in `info` (ADR 0550): `mailbox`, `callers`, `hold_cal
   instruments them, loads the copy and re-resolves the module's breakpoints
   (BREAKPOINT_RESOLVED). The new code never runs uninstrumented. A compile in another OS
   process is caught by MODULES_CHANGED or the 1 s tick, as before. No wire change.
+
+### Debug test runs and detach (hardening AD)
+
+- **Test processes wait while something is paused (ADR 1313).** In a VM running ExUnit
+  (its `ExUnit.Server` table exists), while any process is paused the agent suspends the
+  test's and `setup_all`'s processes that are not paused or stepping themselves. Their
+  `receive … after` timers (`assert_receive`, written timeouts, `refute_receive`,
+  `GenServer.call`) do not run meanwhile. They are resumed when no process is paused, and
+  at detach. `iridis_dbg:holds_tests/0` says whether the VM has that table; the
+  formatter raises `assert_receive`'s default wait (ADR 0985) only when it does not.
+- **Modules left instrumented (ADR 1310).** Every instrumented copy carries the attribute
+  `iridis_dbg_disk_md5`, the module MD5 of the disk code it was made from. A module whose
+  loaded code is such a copy of the current `.beam` is instrumented by adopting it (the
+  same recompile gives the same binary, so nothing is loaded), not refused as `stale_beam`.
+  A module still pending restore at detach goes to `iridis_dbg_restorer` (no deadline;
+  it checks the blocking processes once a second and logs at `notice`, domain
+  `[iridis, debugger]`), and the next agent takes it over.
+- **Test-only fault hook (ADR 1312).** The persistent term `{iridis_dbg, fault}`, a list
+  of points, makes them raise (`tick`: the agent's 1 s tick). A tick that raised is armed
+  again.
 
 ### Steps (DBG-04)
 
