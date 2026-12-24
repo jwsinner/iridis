@@ -1022,7 +1022,9 @@ fn mid_save(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         old.push_str(&format!("line {i:07} of a large text file being saved\n"));
     }
     std::fs::write(&big, &old).map_err(|e| e.to_string())?;
-    let spec = env.spec("mid-save", vec![s(&project), s(&big)], &project);
+    let mut spec = env.spec("mid-save", vec![s(&project), s(&big)], &project);
+    // Trusted, as in mid-edit: the trust question would take the focus from the editor.
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
     let marker = "typed before the save ";
     let root = s(&project);
     let mut a = App::start(&spec, 0)?;
@@ -1050,9 +1052,16 @@ fn mid_save(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
     r?;
     let disk = std::fs::read(&big).map_err(|e| e.to_string())?;
     let new = format!("{marker}{old}");
+    // The save takes the buffer as it is at Ctrl+S: the last typed keys may not have landed
+    // yet, so "new" is the old text after any start of the marker.
+    let typed = disk.len().checked_sub(old.len());
     let which = if disk == old.as_bytes() {
         "the old text"
-    } else if disk == new.as_bytes() {
+    } else if let Some(n) = typed
+        && n <= marker.len()
+        && disk[..n] == marker.as_bytes()[..n]
+        && disk[n..] == *old.as_bytes()
+    {
         "the new text"
     } else {
         return Err(format!(

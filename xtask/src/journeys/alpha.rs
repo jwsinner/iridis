@@ -1907,6 +1907,15 @@ fn save_then_quit(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String
     let r = (|| -> Res<()> {
         wait_open(&mut a, &project)?;
         // Through the tree's path (the link), not the command line's (canonical) one.
+        // Restricted Mode: nothing runs, so the quit has only the save to wait for.
+        a.wait_state("the trust question", MIN, |st| {
+            st["trust_dialog"] == Value::Bool(true)
+        })?;
+        a.wait_find("id:trust-keep-restricted", MIN)?;
+        a.click_id("trust-keep-restricted")?;
+        a.wait_state("restricted mode", MIN, |st| {
+            st["trust_dialog"] == Value::Bool(false)
+        })?;
         go_to_file(&mut a, "money.ex", "lib/sample_bank/money.ex")?;
         insert_after(&mut a, "defmodule", marker)?;
         a.step("Ctrl+S, then quit without waiting for the save");
