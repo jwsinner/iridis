@@ -64,7 +64,11 @@ fn a_bom_survives_edits_saves_reloads_and_recovery() {
 fn straddling() -> String {
     let mut t = String::new();
     while t.len() < CHUNK - 1 {
-        t.push_str(if t.len().is_multiple_of(97) { "\r\n" } else { "a" });
+        t.push_str(if t.len().is_multiple_of(97) {
+            "\r\n"
+        } else {
+            "a"
+        });
     }
     t.truncate(CHUNK - 1);
     t.push('é'); // bytes CHUNK-1 and CHUNK

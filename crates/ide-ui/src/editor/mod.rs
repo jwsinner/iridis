@@ -1210,11 +1210,17 @@ impl Editors {
             // Converted: the converted edit's own event comes next and carries on.
             && self.match_line_endings(ix, &before, ev, window, cx)
         {
+            // A multi-line snippet was converted: its placeholder moves with the `\r`s.
+            if snippet && let [(e, after)] = ev.edits() {
+                let inserted = after.slice(e.start_byte..e.new_end_byte).to_string();
+                let nl = self.store.get(self.tabs[ix].doc).map(|d| d.newline());
+                self.select_snippet_placeholder(ix, e.start_byte, &inserted, nl, cx);
+            }
             return;
         }
         if snippet && let [(e, after)] = ev.edits() {
             let inserted = after.slice(e.start_byte..e.new_end_byte).to_string();
-            self.select_snippet_placeholder(ix, e.start_byte, &inserted, cx);
+            self.select_snippet_placeholder(ix, e.start_byte, &inserted, None, cx);
         }
         if let Some(t0) = t0
             && self.tabs[ix].lsp.is_some()

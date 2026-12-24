@@ -611,11 +611,14 @@ impl Editors {
     }
 
     /// The snippet selection after a completion inserted `inserted` at `start` in tab `ix`.
+    /// `converted`: the insertion was then given the file's line ending (ADR 1112), so the
+    /// placeholder's offsets move with the added or removed `\r`s.
     pub(super) fn select_snippet_placeholder(
         &mut self,
         ix: usize,
         start: usize,
         inserted: &str,
+        converted: Option<ide_doc::LineEnding>,
         cx: &mut Context<Self>,
     ) {
         let Some(p) = &self.tabs[ix].providers else {
@@ -631,7 +634,8 @@ impl Editors {
             r
         };
         let state = self.tabs[ix].state.clone();
-        let r = start + sel.start..start + sel.end;
+        let at = |o: usize| start + converted.map_or(o, |nl| nl.convert_offset(inserted, o));
+        let r = at(sel.start)..at(sel.end);
         // After the editor finished the insertion (it moves the cursor to its end).
         cx.defer(move |cx| state.update(cx, |s, cx| s.set_selected_range(r, cx)));
     }
