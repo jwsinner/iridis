@@ -7,6 +7,7 @@
 //!   with unsaved files too it is one question, never two in a row; Cancel keeps
 //!   everything, the answer that goes ahead ends the work and leaves no process. With
 //!   nothing running nothing is asked. On main each ended the `sleep` without asking.
+//!   While the quit question is open, the × and Open Folder ask nothing more (ADR 1283).
 //! - `rename-during-read` (ADR 1252): a clean file another program changes is being
 //!   reread (held by the reload gate) when it is renamed: the tab follows the rename, and
 //!   a save writes the new name. On main the rename was dropped while the read was in
@@ -283,6 +284,19 @@ pub fn leave_asks_first(
         a.step("Quit (Ctrl/Cmd+Q)");
         a.key("secondary-q")?;
         quit_asked(&mut a, "Quitting ends 1 terminal.", "")?;
+        // While the question is open, the window's × and Open Folder ask nothing more
+        // (ADR 1283). On main each stacked a question of its own.
+        let asked = a.log_count("asking first");
+        close_button(&mut a, display.as_deref())?;
+        a.driver(&format!("open-folder {}", s(&second)))?;
+        std::thread::sleep(Duration::from_secs(2));
+        let more = a.log_count("asking first") - asked;
+        if more != 0 {
+            return Err(format!(
+                "{more} more question(s) while the quit question was open"
+            ));
+        }
+        notes.push("the × and Open Folder while the quit question was open: no second".into());
         a.wait_find("id:quit-confirm", MIN)?;
         a.click_to_exit("quit-confirm");
         exited_clean(&mut a, notes)

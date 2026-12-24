@@ -144,6 +144,9 @@ fn main() {
     } else {
         window_fit::load()
     };
+    // A quit from the Dock, a logout or a restart asks first (ADR 1280).
+    #[cfg(target_os = "macos")]
+    macos::install_terminate_hook();
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
@@ -158,7 +161,7 @@ fn main() {
 
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    workspace::quit_app(cx);
                 }
             })
             .detach();

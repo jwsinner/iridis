@@ -2242,6 +2242,24 @@ screenshot.
    another line while it runs: the run stops, the caret goes where you clicked, and that
    line gets no `!`. The mouse wheel during a run scrolls and does not stop it.
 
+## Review of batches X and Y (hardening AA)
+
+Batch AA fixed a review of batches X and Y (ADRs 1280–1284). Linux runs these in tests and
+the `leave-asks-first` and `rename-during-read` journeys. Report any step that fails, with
+a screenshot.
+
+1. **One question at a time.** With `ping -n 600 127.0.0.1` running in a terminal, press
+   Ctrl+Q, then click the window's × and press Ctrl+O: only the one "Quit Iridis?" dialog
+   shows. Cancel, then Ctrl+Q again asks once more.
+2. **Two renames while a file reloads.** With a clean file open, in PowerShell run
+   `Rename-Item a.ex b.ex; Start-Sleep 2; Rename-Item b.ex c.ex` in its folder. The tab
+   ends on `c.ex`; Ctrl+S saves `c.ex` and creates no `b.ex`.
+3. **Signing out or shutting down does not ask (known, not changed).** With the ping
+   running and unsaved text, sign out: Windows ends Iridis without its question (GPUI
+   answers the system's end-of-session query itself, ADR 1280). When you sign back in and
+   start Iridis, the unsaved text is offered back from the recovery snapshots. Report if it
+   is not.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

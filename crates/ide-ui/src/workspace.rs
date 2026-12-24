@@ -116,6 +116,7 @@ mod tests_flow;
 #[path = "workspace_trash.rs"]
 mod trash_flow;
 /// Command-line splitting, shared with the run configuration editor.
+pub(crate) use leave_flow::quit_app;
 pub(crate) use tests_flow::split_args;
 #[path = "workspace_toolchain.rs"]
 mod toolchain_flow;
@@ -311,6 +312,8 @@ pub struct Workspace {
     refactor_ui: refactor_flow::RefactorUi,
     /// Go to Suspect's card, Ctrl+.'s quick fixes and their preview (O-02).
     suspect_ui: suspect_flow::SuspectUi,
+    /// The way of leaving under way: one at a time (ADR 1283).
+    leave: leave_flow::LeaveGuard,
     /// The bottom panel (PROBLEMS, REFERENCES; C-04).
     lsp_ui: LspUi,
     /// Tests and Mix jobs: TESTS navigator, RUN dock, TEST RESULTS (Phase D, C-05).
@@ -709,6 +712,7 @@ impl Workspace {
             generators_ui: Default::default(),
             refactor_ui: Default::default(),
             suspect_ui: Default::default(),
+            leave: Default::default(),
             lsp_ui,
             tests_ui,
             runtime,
@@ -1709,6 +1713,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // One way of leaving at a time (ADR 1283): a repeat while one is counted or asked
+        // about is dropped, the open question stays in front.
+        let Some(token) = self.leave_begin(if then_quit { "quit" } else { "close" }, window, cx)
+        else {
+            return false;
+        };
         // The session as it is at quit (B-06; synchronous, a few hundred bytes), and the
         // window's place (ZED-20, ADR 1157).
         self.write_session(true, cx);
@@ -1718,12 +1728,12 @@ impl Workspace {
         self.editors.update(cx, |e, cx| e.settle_saves_blocking(cx));
         let (work, sessions) = self.live_work(cx);
         if sessions.is_empty() {
-            return self.close_question(then_quit, work, window, cx);
+            return self.close_question(token, then_quit, work, window, cx);
         }
         // Terminals are open: which of them run a command is looked at off the UI thread,
         // then the window closes or the question is asked.
         self.count_terminals_then(work, sessions, window, cx, move |this, work, window, cx| {
-            if this.close_question(then_quit, work, window, cx) {
+            if this.close_question(token, then_quit, work, window, cx) {
                 this.close_now(then_quit, window, cx);
             }
         });
@@ -1734,6 +1744,7 @@ impl Workspace {
     /// anything to ask; `true` when there is not (close now).
     fn close_question(
         &mut self,
+        token: u64,
         then_quit: bool,
         work: refresh_flow::LiveWork,
         window: &mut Window,
@@ -1761,6 +1772,7 @@ impl Workspace {
                     parked.len()
                 );
             }
+            self.leave.end(token);
             self.shut_down(cx);
             return true;
         }
@@ -1768,13 +1780,23 @@ impl Workspace {
             .then(|| leave_flow::unsaved_text(dirty, &parked, can_keep));
         if let Some(running) = running {
             // One question for both (never two in a row).
-            self.ask_close(then_quit, running, work.detail(), unsaved, window, cx);
+            self.ask_close(
+                token,
+                then_quit,
+                running,
+                work.detail(),
+                unsaved,
+                window,
+                cx,
+            );
             return false;
         }
         let Some((msg, detail)) = unsaved else {
+            self.leave.end(token);
             self.shut_down(cx);
             return true;
         };
+        self.leave.stage(token, leave_flow::LeaveStage::Prompting);
         let answer = window.prompt(
             PromptLevel::Warning,
             &msg,
@@ -1783,14 +1805,18 @@ impl Workspace {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(choice) = answer.await else { return };
+            let choice = answer.await.ok();
             this.update_in(cx, |this, window, cx| match choice {
-                0 => this.save_all_and_close(then_quit, window, cx),
-                1 => {
+                Some(0) => {
+                    this.leave.end(token);
+                    this.save_all_and_close(then_quit, window, cx);
+                }
+                Some(1) => {
+                    this.leave.end(token);
                     this.shut_down(cx);
                     this.close_now(then_quit, window, cx);
                 }
-                _ => {}
+                _ => this.leave_stay(token),
             })
             .ok();
         })
@@ -1805,6 +1831,8 @@ impl Workspace {
             self.shut_down(cx);
             self.close_now(then_quit, window, cx);
         } else {
+            // Iridis stays: a quit from outside that waits is told no (ADR 1280).
+            leave_flow::answer_os_quit(false);
             let detail = failed.join("\n");
             drop(window.prompt(
                 PromptLevel::Critical,
@@ -1826,7 +1854,7 @@ impl Workspace {
     /// Quits, or closes the window (the last one: Iridis quits too).
     fn close_now(&mut self, then_quit: bool, window: &mut Window, cx: &mut Context<Self>) {
         if then_quit {
-            cx.quit();
+            leave_flow::quit_app(cx);
         } else {
             window.remove_window();
         }
@@ -2977,7 +3005,7 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 if this.confirm_close(true, window, cx) {
-                    cx.quit();
+                    leave_flow::quit_app(cx);
                 }
             }))
             .child(self.render_toolbar(window, cx))

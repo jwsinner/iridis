@@ -5051,6 +5051,7 @@ dependencies = [
  "ide-write",
  "libc",
  "log",
+ "objc2 0.6.5",
  "regex",
  "serde_json",
  "tree-sitter-heex",
