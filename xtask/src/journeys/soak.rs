@@ -295,6 +295,13 @@ fn lab_ide(env: &Env) -> Res<(AppSpec, PathBuf)> {
         &project,
     );
     tunables(&mut spec);
+    // Its own cache folder, so its Expert builds its engine there. Two Experts starting
+    // together on one cache (`~/.cache/expert`) raced: one engine build failed with
+    // "could not read file stats … consolidated/Elixir.Enumerable.beam", and that IDE ran
+    // without Expert's engine until Refresh Project (ADR 1171; upstream).
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    spec.env.push(("XDG_CACHE_HOME".into(), s(&cache)));
     Ok((spec, project))
 }
 
