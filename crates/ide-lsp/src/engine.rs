@@ -78,9 +78,11 @@ impl Default for EngineTimes {
     }
 }
 
-/// Whether CPU time `from` → `to` over `over` is work rather than an idle Expert.
+/// Whether CPU time `from` → `to` over `over` is work rather than an idle Expert. A total
+/// that fell is a tree whose worker ended between the samples (its time left the sum, and
+/// its parent may not have reaped it, or is outside the tree): work, not idle (ADR 1281).
 pub(crate) fn busy(from: Duration, to: Duration, over: Duration) -> bool {
-    to.saturating_sub(from).as_secs_f64() >= over.as_secs_f64() * BUSY_SHARE
+    to < from || (to - from).as_secs_f64() >= over.as_secs_f64() * BUSY_SHARE
 }
 
 /// Held while this session's Expert builds and starts its engine.
@@ -161,6 +163,18 @@ pub(crate) fn failure(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 1281: a worker that ends between two samples takes its CPU time out of the sum of
+    /// the live processes; a falling total is a tree that changed while it worked, not an
+    /// idle Expert.
+    #[test]
+    fn a_falling_cpu_total_is_busy() {
+        let s = Duration::from_secs;
+        assert!(busy(s(10), s(9), s(10)), "a worker ended between samples");
+        assert!(busy(s(10), s(11), s(10)));
+        assert!(!busy(s(10), s(10), s(10)));
+        assert!(!busy(s(10), Duration::from_millis(10_400), s(10)));
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ide-lsp-engine-{name}-{}", std::process::id()));

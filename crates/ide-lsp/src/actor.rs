@@ -661,12 +661,14 @@ impl Actor {
             *failed = true;
         }
         s.recover_at = None;
-        if s.engine_failed {
+        let reported = std::mem::replace(&mut s.engine_failed, true);
+        // A lock taken again for a restart (ADR 1260) goes on that start's failure too,
+        // though the failure is reported only once (ADR 1281).
+        self.release_engine("the engine failed");
+        if reported {
             return;
         }
-        s.engine_failed = true;
         let reason = line.chars().take(300).collect::<String>();
-        self.release_engine("the engine failed");
         self.emit(Event::EngineFailed { reason });
     }
 

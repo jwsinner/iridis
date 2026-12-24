@@ -1651,3 +1651,61 @@ fn a_failed_engine_that_starts_again_is_reported_running() {
     });
     drop(go_tx);
 }
+
+/// ADR 1281 (finding 3 of the review of batches X and Y): after a failed engine, Expert
+/// starts its engine again and takes the lock again (ADR 1260); when that start fails too,
+/// the lock goes at once, though the failure is not reported a second time. Before, the
+/// second failure returned early and the lock stayed until the quiet time.
+#[test]
+fn a_second_failed_engine_start_lets_the_retaken_lock_go() {
+    let dir = lock_dir("failed-again");
+    let o = || {
+        let mut o = opts();
+        // Long enough that only the failure can let the lock go within the test.
+        o.engine.quiet_max = Duration::from_secs(30);
+        o.engine.check_every = Duration::from_millis(100);
+        o
+    };
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = Arc::new(Mutex::new(go_rx));
+    let first = harness_with(o(), None, Some(dir.clone()), move |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        engine_node_progress(&mut c, "e1", false);
+        engine_log(&mut c, "[error] Engine build script exited with status: 1");
+        engine_node_progress(&mut c, "e1", true);
+        let _ = go_rx.lock().unwrap().recv_timeout(T);
+        // The restart: begins, fails, and its progress never ends.
+        engine_node_progress(&mut c, "e2", false);
+        engine_log(&mut c, "[error] Engine build script exited with status: 1");
+        while c.recv().is_some() {}
+    });
+    first.wait_ready();
+    first.wait_for("the engine failure", |e| {
+        matches!(e, Event::EngineFailed { .. })
+    });
+    first.wait_for(
+        "the first start ends",
+        |e| matches!(e, Event::Progress(p) if p.token == "e1" && p.done),
+    );
+    go_tx.send(()).unwrap();
+    first.wait_for(
+        "the restart begins",
+        |e| matches!(e, Event::Progress(p) if p.token == "e2" && !p.done),
+    );
+    // Let the failure line after the restart's begin arrive.
+    thread::sleep(Duration::from_millis(300));
+    let t0 = Instant::now();
+    let second = harness_with(o(), None, Some(dir.clone()), |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1}));
+        while c.recv().is_some() {}
+    });
+    second.wait_ready();
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    let again = first
+        .events
+        .try_iter()
+        .filter(|e| matches!(e, Event::EngineFailed { .. }))
+        .count();
+    assert_eq!(again, 0, "the second failure was reported again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
