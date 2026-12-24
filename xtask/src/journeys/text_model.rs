@@ -10,7 +10,9 @@
 //!   keys typed while the file is read: kept, and the banner asks again.
 //! - `crlf-line-endings` (VSC-13, JB-14, ZED-10, VIM-05): a CRLF `money.ex`; Enter, a
 //!   paste of lines copied from an LF file, and Vim's `o`, `O`, `A`, `J` and `yyp`; after
-//!   the save the file has no bare LF and each change is in it.
+//!   the save the file has no bare LF and each change is in it. Non-ASCII text (accents,
+//!   an emoji, CJK, a flag) typed with Vim off and on, with Enter between two of its
+//!   characters (hardening R, ADR 1190).
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -228,6 +230,27 @@ fn bare_lf(t: &str) -> usize {
         .count()
 }
 
+/// Typed with Vim off: a precomposed and a combining accent, an emoji with a skin tone,
+/// CJK. Left goes back over `字`, and Enter splits the line there.
+const WIDE: &str = "é e\u{301} 👍🏽 漢字";
+const WIDE_HEAD: &str = "é e\u{301} 👍🏽 漢";
+const WIDE_TAIL: &str = "字";
+/// Typed after Vim's `o`: Esc lands on `中`, `i` Enter splits before it, `k$x` deletes
+/// the flag before the split, both of its regional indicators.
+const VIM_WIDE: &str = "# vim ñ🇫🇷中";
+const VIM_WIDE_HEAD: &str = "# vim ñ";
+const VIM_WIDE_TAIL: &str = "中";
+
+/// Whether a line of `text` ends with `head` and the next one is `tail` after its indent,
+/// each ending with `\r\n`.
+fn split_after(text: &str, head: &str, tail: &str) -> bool {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    lines.windows(2).any(|w| {
+        w[0].strip_suffix("\r\n").is_some_and(|l| l.ends_with(head))
+            && w[1].strip_suffix("\r\n").map(str::trim_start) == Some(tail)
+    })
+}
+
 /// `crlf-line-endings`.
 pub fn crlf_line_endings(
     env: &mut Env,
@@ -258,6 +281,15 @@ pub fn crlf_line_endings(
         type_q(a, "# after Enter")?;
         a.wait_state("typed after Enter", MIN, |st| {
             active_text(st).contains("# after Enter")
+        })?;
+
+        // Non-ASCII text, and Enter between two of its characters (hardening R, ADR 1190).
+        a.key("enter")?;
+        type_q(a, WIDE)?;
+        a.key("left")?;
+        a.key("enter")?;
+        a.wait_state("Enter split the wide text", MIN, |st| {
+            split_after(active_text(st), WIDE_HEAD, WIDE_TAIL)
         })?;
 
         // A paste of two lines copied from an LF file.
@@ -309,6 +341,21 @@ pub fn crlf_line_endings(
         a.wait_state("the Vim changes are in", MIN, |st| {
             active_text(st).matches(VIM_LINE).count() == 2
         })?;
+        // Esc steps back over a whole cluster, Enter splits there, `x` takes a whole flag.
+        vim_keys(a, "o")?;
+        wait_vim(a, "INSERT")?;
+        type_q(a, VIM_WIDE)?;
+        a.key("escape")?;
+        wait_vim(a, "NORMAL")?;
+        vim_keys(a, "i")?;
+        wait_vim(a, "INSERT")?;
+        a.key("enter")?;
+        a.key("escape")?;
+        wait_vim(a, "NORMAL")?;
+        vim_keys(a, "k$x")?;
+        a.wait_state("the wide Vim line split, its flag gone", MIN, |st| {
+            split_after(active_text(st), VIM_WIDE_HEAD, VIM_WIDE_TAIL)
+        })?;
         a.palette("Toggle Vim Mode")?;
         a.frames(2)?;
 
@@ -334,6 +381,11 @@ pub fn crlf_line_endings(
             if !disk.contains(&want) {
                 return Err(format!("the saved file lacks {want:?}"));
             }
+        }
+        if !split_after(&disk, WIDE_HEAD, WIDE_TAIL)
+            || !split_after(&disk, VIM_WIDE_HEAD, VIM_WIDE_TAIL)
+        {
+            return Err("the saved file lacks the split wide lines".into());
         }
         if disk.matches(VIM_LINE).count() != 2 {
             return Err(format!("the saved file lacks two {VIM_LINE:?}"));

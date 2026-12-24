@@ -327,6 +327,49 @@ fn byte_col(line: &str, col: u32, encoding: PositionEncoding) -> usize {
     }
 }
 
+/// One incremental change of the editor's text, as the server is told it: the editor
+/// replaced bytes `range` of `text` with `new`. Returns the byte range and text that the
+/// LSP range stands for (replacing that range with that text gives the editor's result
+/// too) and the LSP start and end to send.
+///
+/// An LSP position cannot name the point between `\r` and `\n`: `to_lsp` moves it back
+/// before the `\r`, so a server would apply a different edit than the editor made (an
+/// insert there, or a reload from CRLF to LF that deletes only the `\r`). Such an end is
+/// widened over its half of the pair, and the pair's other half goes into the text sent,
+/// so the server's copy stays equal to the editor's (hardening R, ADR 1196).
+pub(crate) fn incremental_change(
+    text: &str,
+    index: &LineIndex,
+    range: std::ops::Range<usize>,
+    new: &str,
+    encoding: PositionEncoding,
+) -> (std::ops::Range<usize>, LspPosition, LspPosition, String) {
+    let len = text.len();
+    let mut s = range.start.min(len);
+    let mut e = range.end.min(len).max(s);
+    while !text.is_char_boundary(s) {
+        s -= 1;
+    }
+    while !text.is_char_boundary(e) {
+        e += 1;
+    }
+    let b = text.as_bytes();
+    let splits = |i: usize| i > 0 && i < len && b[i - 1] == b'\r' && b[i] == b'\n';
+    let mut sent = String::with_capacity(new.len() + 2);
+    if splits(s) {
+        s -= 1;
+        sent.push('\r');
+    }
+    sent.push_str(new);
+    if splits(e) {
+        e += 1;
+        sent.push('\n');
+    }
+    let start = index.to_lsp(text, s, encoding);
+    let end = index.to_lsp(text, e, encoding);
+    (s..e, start, end, sent)
+}
+
 /// The largest char boundary of `s` at or below `i` (`i <= s.len()`).
 fn floor_boundary(s: &str, mut i: usize) -> usize {
     while !s.is_char_boundary(i) {
@@ -541,6 +584,86 @@ mod tests {
             prop_assert!(t.is_char_boundary(o));
             let p = ix.pos(&t, off);
             prop_assert!(p.line < ix.line_count());
+        }
+    }
+
+    /// Hardening R (ADR 1196): a reload from CRLF to LF plans "delete 1..2" in `a\r\nb`;
+    /// sent as is it became an empty LSP range and the server kept its `\r`.
+    #[test]
+    fn a_change_between_cr_and_lf_is_widened() {
+        let at = |line, character| LspPosition { line, character };
+        let t = "a\r\nb";
+        let ix = LineIndex::new(t);
+        let (r, start, end, sent) = incremental_change(t, &ix, 1..2, "", U16);
+        assert_eq!((r, sent.as_str()), (1..3, "\n"));
+        assert_eq!((start, end), (at(0, 1), at(1, 0)));
+        let (r, start, end, sent) = incremental_change(t, &ix, 2..2, "x", U16);
+        assert_eq!((r, sent.as_str()), (1..3, "\rx\n"));
+        assert_eq!((start, end), (at(0, 1), at(1, 0)));
+        // Elsewhere the change goes as it is.
+        let (r, _, _, sent) = incremental_change(t, &ix, 3..4, "y", U16);
+        assert_eq!((r, sent.as_str()), (3..4, "y"));
+    }
+
+    /// What a server that follows LSP 3.17 does with a change: line breaks at `\n`, `\r\n`
+    /// and a lone `\r`, the range's ends found in its own copy of the text.
+    fn server_apply(
+        server: &mut String,
+        start: LspPosition,
+        end: LspPosition,
+        text: &str,
+        enc: PositionEncoding,
+    ) {
+        let ix = LineIndex::new(server);
+        let s = ix.from_lsp(server, start, enc);
+        let e = ix.from_lsp(server, end, enc).max(s);
+        server.replace_range(s..e, text);
+    }
+
+    fn edit_strategy() -> impl Strategy<Value = Vec<(usize, usize, String)>> {
+        prop::collection::vec(
+            (
+                0usize..80,
+                0usize..6,
+                prop::collection::vec(
+                    prop::sample::select(vec!["a", "\n", "\r\n", "\r", "é", "😀", "x\r", "\ny"]),
+                    0..4,
+                )
+                .prop_map(|p| p.concat()),
+            ),
+            1..12,
+        )
+    }
+
+    proptest! {
+        /// Hardening R (ADR 1196): after every change the server's text equals the
+        /// editor's, also when a change starts or ends between `\r` and `\n`, next to a
+        /// lone `\r`, or beside a multi-byte character.
+        #[test]
+        fn the_servers_text_follows_every_edit(t in text_strategy(), edits in edit_strategy()) {
+            for enc in [U8, U16] {
+                let mut editor = t.clone();
+                let mut server = t.clone();
+                for (at, del, ins) in &edits {
+                    let mut s = (*at).min(editor.len());
+                    while !editor.is_char_boundary(s) {
+                        s -= 1;
+                    }
+                    let mut e = (s + del).min(editor.len());
+                    while !editor.is_char_boundary(e) {
+                        e += 1;
+                    }
+                    let ix = LineIndex::new(&editor);
+                    let (r, start, end, sent) = incremental_change(&editor, &ix, s..e, ins, enc);
+                    // The actor keeps its copy with the widened range and text.
+                    let mut copy = editor.clone();
+                    copy.replace_range(r, &sent);
+                    editor.replace_range(s..e, ins);
+                    prop_assert_eq!(&copy, &editor);
+                    server_apply(&mut server, start, end, &sent, enc);
+                    prop_assert_eq!(&server, &editor, "{:?} {}..{} {:?} sent {:?} as {:?}..{:?}", enc, s, e, ins, sent, start, end);
+                }
+            }
         }
     }
 }

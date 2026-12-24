@@ -50,7 +50,7 @@ mod vim_input;
 mod vim_keys;
 
 #[cfg(test)]
-pub(crate) use line_endings::map_offset;
+pub(crate) use line_endings::{conversion as line_ending_conversion, map_offset};
 pub use macro_marks::{Authoring, MacroCursor, MacroMarks, line_range};
 pub use toggles::EditorToggle;
 #[cfg(test)]
@@ -1695,7 +1695,8 @@ impl Editors {
             return;
         }
         let state = tab.state.clone();
-        let (lines, cursor_shift, sel) = {
+        let left;
+        let planned = {
             let s = state.read(cx);
             let rope = s.text();
             let sel = s.selected_range();
@@ -1724,15 +1725,22 @@ impl Editors {
             } else {
                 ide_index::CommentStyle::Hash
             };
-            ide_index::toggle_comments(&old, style, &mut self.scratch);
-            if self.scratch == old {
-                return;
-            }
-            // Keep a bare cursor on its line: shift it by its line's change.
-            let first_line_old = old.split('\n').next().map_or(0, str::len);
-            let first_line_new = self.scratch.split('\n').next().map_or(0, str::len);
-            let shift = first_line_new as isize - first_line_old as isize;
-            ((start..end, self.scratch.clone()), shift, sel)
+            left = ide_index::toggle_comments(&old, style, &mut self.scratch);
+            (self.scratch != old).then(|| {
+                // Keep a bare cursor on its line: shift it by its line's change.
+                let first_line_old = old.split('\n').next().map_or(0, str::len);
+                let first_line_new = self.scratch.split('\n').next().map_or(0, str::len);
+                let shift = first_line_new as isize - first_line_old as isize;
+                ((start..end, self.scratch.clone()), shift, sel)
+            })
+        };
+        if left > 0 {
+            cx.emit(EditorsEvent::Notice(
+                crate::vim::heex_stuck_notice(left).into(),
+            ));
+        }
+        let Some((lines, cursor_shift, sel)) = planned else {
+            return;
         };
         let ((range, new_text), shift) = (lines, cursor_shift);
         let new_len = new_text.len();

@@ -19,6 +19,9 @@ pub(super) const DOT_END: Key = Key::special(Code::F(201));
 /// Internal: a macro replay puts in the next planned insert's record, as typed when it was
 /// recorded, and leaves insert mode (ADR 1131).
 pub(super) const MACRO_RECORD: Key = Key::special(Code::F(202));
+/// Internal: a running macro or `.` was interrupted; it ends what was in progress as Esc
+/// does, then says so (hardening R, ADR 1195).
+pub(super) const INTERRUPT: Key = Key::special(Code::F(203));
 
 /// The `<C-…>` keys insert mode takes from the editor.
 const INSERT_CTRL: &str = "orwutdnph[";
@@ -44,9 +47,10 @@ fn record_span(
     let hi_b = (eb + (hi_a - ea)).min(after.len());
     let tb = Text::new(before);
     let ta = Text::new(after);
+    // Counted in clusters, as `apply_record` steps (ADR 1191).
     let rec = InsertRecord {
-        back: tb.slice(lo..start).chars().count(),
-        fwd: tb.slice(start..hi_a).chars().count(),
+        back: tb.clusters(lo..start),
+        fwd: tb.clusters(start..hi_a),
         text: ta.slice(lo..hi_b),
     };
     (rec, lo..hi_b)
@@ -72,7 +76,7 @@ fn block_lines(
             out.push('\n');
         }
         let line = t.line_text(l);
-        let len = line.chars().count();
+        let len = super::text::str_clusters(&line);
         if b.to_eol {
             out.push_str(&line);
             out.push_str(text);
@@ -83,7 +87,7 @@ fn block_lines(
                 out.push_str(text);
             }
         } else {
-            let at: usize = line.chars().take(b.col).map(char::len_utf8).sum();
+            let at = super::text::str_at_cluster(&line, b.col);
             out.push_str(&line[..at]);
             out.push_str(text);
             out.push_str(&line[at..]);
@@ -345,8 +349,9 @@ impl Vim {
                 if self.mode == Mode::Replace {
                     let l = t.line_of(self.cursor);
                     if self.cursor < t.line_end(l) {
-                        let old = t.char_at(self.cursor);
                         let r = self.cursor..t.next(self.cursor);
+                        // The whole cluster, to put back on Backspace (ADR 1191).
+                        let old = Some(t.slice(r.clone()));
                         self.edit(ctx, r.clone(), c.to_string());
                         if let Some(s) = &mut self.insert {
                             s.replaced.push(old);
@@ -491,7 +496,7 @@ impl Vim {
             let restored = self.insert.as_mut().and_then(|s| s.replaced.pop());
             match restored {
                 Some(Some(old)) => {
-                    self.edit(ctx, p..self.cursor, old.to_string());
+                    self.edit(ctx, p..self.cursor, old);
                     self.set_cursor(p, t.len());
                 }
                 Some(None) => {
@@ -598,7 +603,8 @@ impl Vim {
         let at_start = s.at_start.clone().unwrap_or_else(|| ctx.text.clone());
         let (rec, span) = record_span(&at_start, ctx.text, s.start);
         let mut cursor = self.cursor.min(t.len());
-        let mut last_typed: Option<char> = None;
+        // Esc's cursor: one cluster back from the end of what went in last.
+        let mut back = None;
         if s.count > 1 && !rec.text.is_empty() && !replace {
             let piece = format!("{}{}", s.repeat_prefix, rec.text);
             let copies = piece.repeat(s.count - 1);
@@ -615,7 +621,7 @@ impl Vim {
             };
             self.edit(ctx, at..at, copies.clone());
             cursor = at + copies.len();
-            last_typed = copies.chars().last();
+            back = Some(t.back_from_insert(at, at, &copies));
         }
         if let Some(b) = s.block
             && rec.back == 0
@@ -626,8 +632,8 @@ impl Vim {
         {
             self.edit(ctx, span, new);
         }
-        let prev = last_typed.or_else(|| (cursor > 0).then(|| t.char_at(t.prev(cursor))).flatten());
-        self.end_insert(ctx, &t, cursor, prev, s.block);
+        let back = back.unwrap_or_else(|| t.back_from_insert(cursor, cursor, ""));
+        self.end_insert(ctx, &t, cursor, back, s.block);
         if !self.replaying_dot
             && let Some((keys, count)) = self.pending_dot.take()
             && !keys.is_empty()
@@ -660,27 +666,25 @@ impl Vim {
         self.end_change();
     }
 
-    /// Normal mode again: the cursor one character back (`prev`: the character before it),
-    /// or at a block insert's start.
+    /// Normal mode again: the cursor one character back (`back`, the start of the cluster
+    /// before `cursor`, a whole cluster: ADR 1191), or at a block insert's start.
     fn end_insert(
         &mut self,
         ctx: &Ctx,
         t: &Text,
         cursor: usize,
-        prev: Option<char>,
+        back: usize,
         block: Option<BlockInsert>,
     ) {
         self.mode = Mode::Normal;
         self.marks.insert((ctx.buffer, '^'), cursor);
         self.marks.insert((ctx.buffer, '.'), cursor);
         let c = match block {
-            Some(b) if !b.to_eol => {
-                t.at_col(b.first, b.col.min(t.line_text(b.first).chars().count()))
-            }
-            _ => match prev {
-                Some(p) if p != '\n' && cursor >= p.len_utf8() => cursor - p.len_utf8(),
-                _ => cursor,
-            },
+            Some(b) if !b.to_eol => t.at_col(
+                b.first,
+                b.col.min(super::text::str_clusters(&t.line_text(b.first))),
+            ),
+            _ => back,
         };
         self.cursor = c;
         self.expected = Some(c);
@@ -732,11 +736,12 @@ impl Vim {
             }
             lo + text.len()
         };
-        let prev = text
-            .chars()
-            .last()
-            .or_else(|| (lo > 0).then(|| t.char_at(t.prev(lo))).flatten());
-        self.end_insert(ctx, &t, end, prev, simple_block);
+        let back = if simple_block.is_some() {
+            end
+        } else {
+            t.back_from_insert(lo, hi, &text)
+        };
+        self.end_insert(ctx, &t, end, back, simple_block);
         if for_macro {
             if !self.replaying_dot
                 && let Some((keys, count)) = self.pending_dot.take()

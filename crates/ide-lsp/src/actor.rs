@@ -999,24 +999,16 @@ impl Actor {
                     content.push(json!({ "text": ch.text }));
                 }
                 Some(r) => {
-                    let len = doc.text.len();
-                    let mut s = r.start.min(len);
-                    let mut e = r.end.min(len).max(s);
-                    while !doc.text.is_char_boundary(s) {
-                        s -= 1;
-                    }
-                    while !doc.text.is_char_boundary(e) {
-                        e += 1;
-                    }
-                    let start = doc.index.to_lsp(&doc.text, s, encoding);
-                    let end = doc.index.to_lsp(&doc.text, e, encoding);
-                    doc.text.replace_range(s..e, &ch.text);
+                    let (span, start, end, sent) = crate::pos::incremental_change(
+                        &doc.text, &doc.index, r, &ch.text, encoding,
+                    );
+                    doc.text.replace_range(span, &sent);
                     content.push(json!({
                         "range": {
                             "start": {"line": start.line, "character": start.character},
                             "end": {"line": end.line, "character": end.character}
                         },
-                        "text": ch.text
+                        "text": sent
                     }));
                 }
             }

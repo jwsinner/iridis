@@ -466,8 +466,9 @@ pub(super) struct InsertSession {
     pub count: usize,
     /// What a count's extra copies start with (`3o`: a line break and the indent).
     pub repeat_prefix: String,
-    /// `R`: the characters replaced, to put back on Backspace (`None`: appended).
-    pub replaced: Vec<Option<char>>,
+    /// `R`: the characters (whole clusters) replaced, to put back on Backspace (`None`:
+    /// appended).
+    pub replaced: Vec<Option<String>>,
     /// A block insert (`I`/`A`/`c` in visual block mode).
     pub block: Option<BlockInsert>,
     /// `<C-o>`: one normal mode command, then back.
@@ -580,6 +581,8 @@ pub struct Vim {
     /// The buffer's word characters beyond letters, digits and `_`, for `\<` and `\>` in
     /// searches (set each step; ADR 1139).
     pub(super) word_extra: &'static str,
+    /// Why the run was interrupted, shown by the next step (ADR 1195).
+    pub(super) interrupted: Option<String>,
 }
 
 /// A macro run's changes so far (ADR 1130).
@@ -677,6 +680,7 @@ impl Vim {
             macro_plans: HashMap::new(),
             ide_ctrl: Vec::new(),
             word_extra: "",
+            interrupted: None,
         }
     }
 
@@ -707,8 +711,13 @@ impl Vim {
         self.ide_ctrl = keys;
     }
 
-    /// Queues a key typed by the user.
+    /// Queues a key typed by the user. Esc or Ctrl+C typed while a macro's or `.`'s keys
+    /// are still queued interrupts it instead (`:help CTRL-C`; ADR 1195).
     pub fn feed(&mut self, key: Key) {
+        if (key.is_escape() || key == Key::ctrl('c')) && self.queue.iter().any(|i| i.replay) {
+            self.interrupt("Macro interrupted");
+            return;
+        }
         self.queue.push_back(Input {
             key,
             remap: true,
@@ -734,6 +743,28 @@ impl Vim {
             any = true;
         }
         any
+    }
+
+    /// Ends a running macro, `.` or mapping: its queued keys go (keys the user typed stay),
+    /// and the next step ends what it was doing as Esc would, closes its undo group and
+    /// shows `why` as an error. The adapter calls it when a keystroke reaches its step cap
+    /// (a recursive macro that never fails), so the keys typed next are not queued behind
+    /// a replay that never ends (hardening R, ADR 1195).
+    pub fn interrupt(&mut self, why: &str) {
+        self.queue.retain(|i| !i.replay && !i.mapped);
+        self.held.retain(|i| !i.replay && !i.mapped);
+        self.macro_records.clear();
+        self.replaying_dot = false;
+        self.dot_insert = None;
+        self.map_depth = 0;
+        self.interrupted = Some(why.to_owned());
+        self.queue.push_front(Input {
+            key: super::insert::INTERRUPT,
+            remap: false,
+            replay: false,
+            mapped: false,
+            recorded: true,
+        });
     }
 
     /// Whether the engine takes this key in the mode it is in. Keys it leaves alone go to
@@ -954,6 +985,29 @@ impl Vim {
                 *pos = (*pos as isize + delta).max(start as isize) as usize;
             }
         }
+        // Where the insert session began moves with an edit before it that the engine did
+        // not make: the line-ending check adding the `\r` of the line `o` opened, an IDE
+        // edit. Typing at that point leaves it (hardening R, ADR 1192).
+        if !ours
+            && let Some(s) = &mut self.insert
+            && s.start > start
+            && s.start >= old_end
+        {
+            s.start = (s.start as isize + delta).max(start as isize) as usize;
+        }
+        // `gv`'s selection moves as the marks do, so it never points into the middle of a
+        // character after an edit (hardening R, ADR 1193).
+        if let Some((b, v)) = &mut self.last_visual
+            && *b == buffer
+        {
+            for pos in [&mut v.anchor, &mut v.head] {
+                if *pos >= old_end {
+                    *pos = (*pos as isize + delta).max(start as isize) as usize;
+                } else if *pos > start {
+                    *pos = start;
+                }
+            }
+        }
     }
 
     pub(super) fn message(&mut self, m: impl Into<String>) {
@@ -1035,13 +1089,30 @@ impl Vim {
     fn adopt(&mut self, ctx: &Ctx) {
         let len = ctx.text.len();
         self.cursor = self.cursor.min(len);
-        if self.expected == Some(ctx.cursor) {
+        let t = Text::new(ctx.text);
+        // The caret never rests inside a cluster or between `\r` and `\n`, whatever put it
+        // there (an edit, a mouse click, an engine slip): it goes to the cluster's start
+        // (hardening R, ADR 1190). Two byte reads for ASCII text.
+        let at = ctx.cursor.min(len);
+        let snapped = if matches!(self.mode, Mode::Cmdline(_)) {
+            at
+        } else {
+            t.snap(at)
+        };
+        if self.expected == Some(ctx.cursor) && snapped == at {
+            if let Mode::Visual(_) = self.mode {
+                let (a, h) = (self.visual.anchor.min(len), self.visual.head.min(len));
+                if !t.is_boundary(a) || !t.is_boundary(h) {
+                    self.visual.anchor = t.snap(a);
+                    self.visual.head = t.snap(h);
+                    self.show_visual(ctx);
+                }
+            }
             return;
         }
-        let t = Text::new(ctx.text);
         match self.mode {
             Mode::Normal => {
-                let c = Self::clamp_normal(&t, ctx.cursor.min(len));
+                let c = Self::clamp_normal(&t, snapped);
                 self.cursor = c;
                 self.curswant = None;
                 self.expected = Some(c);
@@ -1049,17 +1120,27 @@ impl Vim {
                     self.emit(Effect::Cursor(c));
                 }
             }
+            Mode::Visual(_) if self.expected == Some(ctx.cursor) => {
+                // Our own selection's caret, inside a cluster: the selection's ends move to
+                // the clusters' starts.
+                self.visual.anchor = t.snap(self.visual.anchor.min(len));
+                self.visual.head = t.snap(self.visual.head.min(len));
+                self.show_visual(ctx);
+            }
             Mode::Visual(_) => {
                 // Something else moved the caret: back to normal mode there.
-                let c = Self::clamp_normal(&t, ctx.cursor.min(len));
+                let c = Self::clamp_normal(&t, snapped);
                 self.mode = Mode::Normal;
                 self.cursor = c;
                 self.expected = Some(c);
                 self.emit(Effect::Cursor(c));
             }
             Mode::Insert | Mode::Replace | Mode::Cmdline(_) => {
-                self.cursor = ctx.cursor.min(len);
-                self.expected = Some(self.cursor);
+                self.cursor = snapped;
+                self.expected = Some(snapped);
+                if snapped != at {
+                    self.emit(Effect::Cursor(snapped));
+                }
             }
         }
     }
@@ -1276,6 +1357,18 @@ impl Vim {
 
     /// One key in the current mode.
     pub(super) fn key(&mut self, k: Key, ctx: &Ctx) {
+        if k == super::insert::INTERRUPT {
+            // What the run left in progress ends as Esc ends it: an insert, a pending
+            // command, the command line, visual mode.
+            if !matches!(self.mode, Mode::Normal) || !self.pend.typed.is_empty() {
+                self.key(Key::ESC, ctx);
+            }
+            self.reset_pending();
+            self.return_to_insert = false;
+            let why = self.interrupted.take().unwrap_or_default();
+            self.error(why);
+            return;
+        }
         if k == super::insert::DOT_END {
             self.replaying_dot = false;
             self.dot_insert = None;
@@ -2176,7 +2269,7 @@ impl Vim {
                 for _ in 0..n {
                     b = t.prev(b);
                     // Onto the line break of the line above: its last character instead.
-                    if t.char_at(b) == Some('\n') {
+                    if t.at_line_break(b) {
                         b = t.last_char(t.line_of(b));
                     }
                 }
@@ -2820,7 +2913,7 @@ impl Vim {
         let (s, e) = (a.min(h), a.max(h));
         let lines = t.line_of(e) - t.line_of(s) + 1;
         let cols = match v.kind {
-            VisualKind::Char if lines == 1 => t.slice(s..t.next(e)).chars().count(),
+            VisualKind::Char if lines == 1 => t.clusters(s..t.next(e)),
             VisualKind::Char => t.col(e) + 1,
             VisualKind::Line => 0,
             VisualKind::Block => t.col(a).max(t.col(h)) - t.col(a).min(t.col(h)) + 1,

@@ -17,14 +17,49 @@ pub struct Mods {
     pub platform: bool,
 }
 
-/// The character a keyboard layout composed with a modifier, when the keystroke is one:
-/// Alt is held (macOS Option, or Windows AltGr, which GPUI reports as Ctrl+Alt), Cmd is
-/// not, and the typed character `key_char` is a single printable one that is not the
-/// key's own. Alt used as Meta gives the key's own character (Alt+b on Linux and Windows
-/// is key "b" with `key_char` "b"), so it stays Meta. Linux reports AltGr as no modifier,
-/// so its characters are plain already (ZED-05, JB-09, VIM-03; ADR 1132).
+/// Whose keyboard reporting a keystroke follows: GPUI's platform code reports layout
+/// characters differently on each (ADR 1132).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyOs {
+    /// Option composes: the base `key` with `alt`, the composed character in `key_char`.
+    Mac,
+    /// AltGr composes, reported as Ctrl+Alt; Alt alone is Meta, Shift applied to `key_char`.
+    Windows,
+    /// AltGr is no modifier: `key` and `key_char` are the character already.
+    Linux,
+}
+
+impl KeyOs {
+    /// The platform this build runs on.
+    pub const CURRENT: KeyOs = if cfg!(target_os = "macos") {
+        KeyOs::Mac
+    } else if cfg!(windows) {
+        KeyOs::Windows
+    } else {
+        KeyOs::Linux
+    };
+}
+
+/// The character a keyboard layout composed with a modifier, when the keystroke is one,
+/// on this platform ([`composed_char_on`]).
 pub fn composed_char(key: &str, key_char: Option<&str>, m: Mods) -> Option<char> {
-    if !m.alt || m.platform {
+    composed_char_on(KeyOs::CURRENT, key, key_char, m)
+}
+
+/// The character a keyboard layout composed with a modifier, when the keystroke is one:
+/// Option on macOS, AltGr on Windows (which GPUI reports as Ctrl+Alt), Cmd not held, and
+/// the typed character `key_char` a single printable one that is not the key's own. Alt
+/// alone on Windows and Linux is Meta, whatever `key_char` says: Windows gives Alt+Shift+8
+/// on a US layout as key "8" with `key_char` "*", a shifted key and not a composed one
+/// (hardening R, ADR 1197). Linux reports AltGr as no modifier, so its characters are
+/// plain already (ZED-05, JB-09, VIM-03; ADR 1132).
+pub fn composed_char_on(os: KeyOs, key: &str, key_char: Option<&str>, m: Mods) -> Option<char> {
+    let composing = match os {
+        KeyOs::Mac => m.alt,
+        KeyOs::Windows => m.alt && m.ctrl,
+        KeyOs::Linux => false,
+    };
+    if !composing || m.platform {
         return None;
     }
     let mut typed = key_char?.chars();
@@ -53,10 +88,21 @@ pub fn composed_char(key: &str, key_char: Option<&str>, m: Mods) -> Option<char>
 /// `@` AltGr+Q on a German PC) is sent as that character, with no ESC prefix and no control
 /// code, as Terminal.app and iTerm2 do by default ([`composed_char`]).
 pub fn encode_key(key: &str, key_char: Option<&str>, m: Mods, app_cursor: bool) -> Option<Vec<u8>> {
+    encode_key_on(KeyOs::CURRENT, key, key_char, m, app_cursor)
+}
+
+/// [`encode_key`] for keystrokes as `os` reports them.
+pub fn encode_key_on(
+    os: KeyOs,
+    key: &str,
+    key_char: Option<&str>,
+    m: Mods,
+    app_cursor: bool,
+) -> Option<Vec<u8>> {
     if m.platform {
         return None;
     }
-    if let Some(c) = composed_char(key, key_char, m) {
+    if let Some(c) = composed_char_on(os, key, key_char, m) {
         let mut b = [0u8; 4];
         return Some(c.encode_utf8(&mut b).as_bytes().to_vec());
     }
@@ -384,6 +430,38 @@ mod tests {
     /// events are as GPUI's platform code builds them: macOS gives the base key and the
     /// composed `key_char` with `alt`; Windows gives the base key, the `key_char` and
     /// `ctrl` + `alt`; Linux reports AltGr as no modifier.
+    /// Hardening R (ADR 1197): Windows reports Alt+Shift+8 on a US layout as key "8" with
+    /// Shift and `key_char` "*". That is Alt as Meta on a shifted key, not a character the
+    /// layout composed: only AltGr (Ctrl+Alt) composes on Windows.
+    #[test]
+    fn alt_shift_digits_and_punctuation_stay_meta() {
+        let alt_shift = Mods {
+            alt: true,
+            shift: true,
+            ..Mods::default()
+        };
+        for os in [KeyOs::Windows, KeyOs::Linux] {
+            let enc = |key, kc| encode_key_on(os, key, Some(kc), alt_shift, false).unwrap();
+            assert_eq!(enc("8", "*"), b"\x1b*", "{os:?} Alt+Shift+8");
+            assert_eq!(enc("1", "!"), b"\x1b!", "{os:?} Alt+Shift+1");
+            // GPUI gives Windows' shifted punctuation as the shifted key, Shift dropped.
+            let alt = Mods {
+                shift: false,
+                ..alt_shift
+            };
+            assert_eq!(
+                encode_key_on(os, ";", Some(";"), alt, false).unwrap(),
+                b"\x1b;"
+            );
+            assert_eq!(composed_char_on(os, "8", Some("*"), alt_shift), None);
+        }
+        // Option+Shift+8 on a US Mac types the degree sign ('macmeta' off).
+        assert_eq!(
+            composed_char_on(KeyOs::Mac, "8", Some("°"), alt_shift),
+            Some('°')
+        );
+    }
+
     #[test]
     fn option_and_altgr_characters_are_sent_as_typed() {
         let alt = Mods {
@@ -442,21 +520,29 @@ mod tests {
             ("linux de {", "{", Some("{"), Mods::default(), "{"),
         ];
         for (name, key, key_char, m, want) in cases {
+            let os = match name.split(' ').next() {
+                Some("mac") => KeyOs::Mac,
+                Some("win") => KeyOs::Windows,
+                _ => KeyOs::Linux,
+            };
             assert_eq!(
-                encode_key(key, *key_char, *m, false).as_deref(),
+                encode_key_on(os, key, *key_char, *m, false).as_deref(),
                 Some(want.as_bytes()),
                 "{name}"
             );
         }
         // Alt as Meta stays Meta: Linux and Windows Alt+b, Alt+Shift+B, Alt+8.
-        assert_eq!(encode_key("b", Some("b"), alt, false).unwrap(), b"\x1bb");
-        assert_eq!(
-            encode_key("b", Some("B"), alt_shift, false).unwrap(),
-            b"\x1bB"
-        );
-        assert_eq!(encode_key("8", Some("8"), alt, false).unwrap(), b"\x1b8");
+        for os in [KeyOs::Windows, KeyOs::Linux] {
+            let enc = |key, kc, m| encode_key_on(os, key, kc, m, false).unwrap();
+            assert_eq!(enc("b", Some("b"), alt), b"\x1bb");
+            assert_eq!(enc("b", Some("B"), alt_shift), b"\x1bB");
+            assert_eq!(enc("8", Some("8"), alt), b"\x1b8");
+        }
         // A real Ctrl+Alt chord has no character (Windows gives none): a control code.
-        assert_eq!(encode_key("q", None, altgr, false).unwrap(), [0x1b, 0x11]);
+        assert_eq!(
+            encode_key_on(KeyOs::Windows, "q", None, altgr, false).unwrap(),
+            [0x1b, 0x11]
+        );
         // Cmd is never sent.
         let cmd_alt = Mods {
             platform: true,

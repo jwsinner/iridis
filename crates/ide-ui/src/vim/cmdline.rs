@@ -658,8 +658,7 @@ impl Vim {
             }
         };
         let at = insert_line_start(after);
-        let ends_without_newline =
-            at == t.len() && !t.is_empty() && t.char_at(t.len() - 1) != Some('\n');
+        let ends_without_newline = at == t.len() && !t.is_empty() && !t.ends_with_newline();
         let ins = if ends_without_newline {
             format!("\n{}", block.trim_end_matches('\n'))
         } else {

@@ -65,6 +65,59 @@ fn inserted_break_to_convert(nl: LineEnding, start: usize, new_end: usize, after
     })
 }
 
+/// What the line-ending check does after an edit turned `before` into `fin`: `fin[s..eb]`
+/// (which replaced `before[s..ea]`) becomes `text`, its line breaks in the file's ending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Conversion {
+    pub s: usize,
+    pub ea: usize,
+    pub eb: usize,
+    pub text: String,
+}
+
+/// The span of `fin` to convert to `nl` after an edit from `before`, or `None` when its
+/// line breaks are already `nl`'s.
+///
+/// The span starts as the diff's (the common prefix and suffix trimmed), then widens so the
+/// trimming can't hide a line break the edit made (hardening R, ADR 1192):
+/// - **the suffix took an inserted `\n`**: pasting `c\n` over `a\r\n` diffs as `a\r` → `c`,
+///   with the `\n` common. In `before` that `\n` closed a CRLF and in `fin` it is bare, so
+///   it is the edit's and goes into the span (CRLF files). In an LF file the mirror case is a
+///   `\r` the edit put before a common `\n`.
+/// - **the prefix took the `\r` of a pair the edit completed**: a `\n` typed after a lone
+///   `\r` makes a CRLF, which converting `\n` alone would turn into `\r\r\n`.
+pub(crate) fn conversion(before: &Rope, fin: &Rope, nl: LineEnding) -> Option<Conversion> {
+    let (mut s, mut ea, mut eb) = crate::vim::diff(before, fin);
+    let byte = |r: &Rope, i: usize| (i < r.len()).then(|| r.byte(i));
+    if byte(fin, eb) == Some(b'\n') && eb > s {
+        let cr_before = ea > 0 && byte(before, ea - 1) == Some(b'\r');
+        let cr_fin = byte(fin, eb - 1) == Some(b'\r');
+        let took = match nl {
+            // The `\r` before it was replaced (an insertion between `\r` and `\n` is not
+            // the edit's break).
+            LineEnding::CrLf => ea > s && !cr_fin && cr_before,
+            LineEnding::Lf => cr_fin && !cr_before,
+        };
+        if took {
+            ea += 1;
+            eb += 1;
+        }
+    }
+    if nl == LineEnding::CrLf
+        && s > 0
+        && s < eb
+        && byte(fin, s) == Some(b'\n')
+        && byte(fin, s - 1) == Some(b'\r')
+    {
+        s -= 1;
+    }
+    let span = fin.slice(s..eb).to_string();
+    match nl.convert(&span) {
+        std::borrow::Cow::Borrowed(_) => None,
+        std::borrow::Cow::Owned(text) => Some(Conversion { s, ea, eb, text }),
+    }
+}
+
 /// `o`, an offset in the text `fin` of which `fin[s..eb]` became its conversion to `nl`,
 /// after the conversion: unchanged before `s`, shifted by the size change after `eb`, and
 /// inside by the bytes the conversion added or removed before it.
@@ -125,9 +178,18 @@ impl Editors {
             }
             return false;
         }
-        let (s, ea, eb) = crate::vim::diff(before, &fin);
         let fin_s = fin.to_string();
-        let new = nl.convert(&fin_s[s..eb]).into_owned();
+        let Some(Conversion {
+            s,
+            ea,
+            eb,
+            text: new,
+        }) = conversion(before, &fin, nl)
+        else {
+            // The undo brought `before` back: redo the edit, it needs nothing.
+            fh.dispatch_action(&Redo, window, cx);
+            return false;
+        };
         let sels: Vec<(Range<usize>, bool)> = sels
             .into_iter()
             .map(|(r, rev)| {
@@ -148,11 +210,60 @@ impl Editors {
 
 #[cfg(test)]
 mod tests {
-    use super::{inserted_break_to_convert, map_offset};
+    use super::{conversion, inserted_break_to_convert, map_offset};
 
     use ide_doc::Rope;
 
     use ide_doc::LineEnding;
+
+    /// Hardening R (ADR 1192): the span to convert covers every line break the edit made,
+    /// also one the diff's common suffix or prefix took.
+    #[test]
+    fn the_converted_span_covers_every_break_the_edit_made() {
+        let cases: &[(&str, &str, LineEnding, &str)] = &[
+            // (before, after the edit, the file's ending, after the check)
+            ("a\r\nb\r\n", "c\nb\r\n", LineEnding::CrLf, "c\r\nb\r\n"),
+            ("a\r\nb\r\nz", "c\nb\nz", LineEnding::CrLf, "c\r\nb\r\nz"),
+            (
+                "  end\r\nend",
+                "    end\nend",
+                LineEnding::CrLf,
+                "    end\r\nend",
+            ),
+            ("ab", "a\nb", LineEnding::CrLf, "a\r\nb"),
+            ("a\rb", "a\r\nc\nb", LineEnding::CrLf, "a\r\nc\r\nb"),
+            ("a\nb", "c\r\nb", LineEnding::Lf, "c\nb"),
+            ("a\nb", "a\r\nx\r\nb", LineEnding::Lf, "a\nx\nb"),
+            // A mixed file's own bare line below the edit stays bare.
+            (
+                "a\r\nb\nc",
+                "x\ny\r\nb\nc",
+                LineEnding::CrLf,
+                "x\r\ny\r\nb\nc",
+            ),
+        ];
+        for &(before, fin, nl, want) in cases {
+            let r = Rope::from_str(before);
+            let f = Rope::from_str(fin);
+            let got = match conversion(&r, &f, nl) {
+                Some(c) => format!("{}{}{}", &before[..c.s], c.text, &before[c.ea..]),
+                None => fin.to_owned(),
+            };
+            assert_eq!(got, want, "{before:?} -> {fin:?}");
+            if let Some(c) = conversion(&r, &f, nl) {
+                assert_eq!(&fin[..c.s], &before[..c.s]);
+                assert_eq!(&fin[c.eb..], &before[c.ea..]);
+            }
+        }
+        assert_eq!(
+            conversion(
+                &Rope::from_str("a\r\nb"),
+                &Rope::from_str("a\r\nxb"),
+                LineEnding::CrLf
+            ),
+            None
+        );
+    }
 
     #[test]
     fn offsets_move_with_the_added_carriage_returns() {

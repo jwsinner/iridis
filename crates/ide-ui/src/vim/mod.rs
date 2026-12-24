@@ -28,3 +28,18 @@ pub use keys::Key;
 pub fn ex_ok(line: &str) -> bool {
     ex::parse(line).is_ok()
 }
+
+/// The notice when a HEEx comment toggle left lines holding `--%>` alone: HEEx comments
+/// don't nest, so such a line can't be wrapped (hardening R, ADR 1198).
+pub fn heex_stuck_notice(lines: usize) -> String {
+    if lines == 1 {
+        "1 line holds --%> and stays as it is: HEEx comments don't nest".to_owned()
+    } else {
+        format!("{lines} lines hold --%> and stay as they are: HEEx comments don't nest")
+    }
+}
+
+/// The error when a keystroke's replay reaches the step cap: a recursive macro that nothing
+/// in it ends (`qaqqa…@aq@a` with no failing command; hardening R, ADR 1195).
+pub const RUNAWAY_MACRO: &str =
+    "Macro stopped after 200,000 steps: nothing in it failed, so it would not end";
