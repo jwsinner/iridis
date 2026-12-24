@@ -3254,6 +3254,13 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Perf** (release, llvmpipe under Xvfb, paired and alternating, load 9–24 from other work on the host):
   - `edit.input` 10k: `input_work_frames_p95` main 0.39 / 0.42 / 0.26, branch 0.21 / 0.19 / 0.42. No regression.
   - Idle with `phoenix-with-deps` open: wakeups 92.0 / 91.8 / 90.0 per second on main, 69.8 / 70.1 / 71.9 on the branch. 64 per second are GPUI's X11 refresh loop (upstream). CPU 3–10 ticks per 20 s on both; 0 bytes written.
+- **Checks** (Linux):
+  - fmt; `perf check-budgets` (48); xtask tests (81); `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`.
+  - Workspace tests without ide-ui: 1,278 passed, 0 failed, 136 ignored (main 1,251).
+  - Gated Elixir suites: `ide-lsp --test format` (1), `ide-term --test g4` (1), `ide-proc --test elixir` (6), `ide-mix --test odd_paths` (1) and `--test warm` (3).
+  - ide-ui clippy, with and without the driver feature, and tests in Docker: 327 passed, 2 ignored (main 319). Once in four runs, `recovery::tests::a_running_instance_keeps_its_snapshots` failed under parallel load; it passed alone three times and in the next full run. It is untouched by this batch.
+  - Journeys 17/17, `save-then-quit` now starting with missing fonts, at load 10–25. Crash cases 11/11, and `mid-save` again after it began planting stale temp files. Redaction passes in both.
+  - `check-macos`, and Windows xwin clippy with `--all-targets` for ide-fs, ide-proc, ide-term, ide-index, ide-mix, ide-search, ide-lsp, ide-nvim, ide-ui and xtask.
 - **ADRs:** 1150 (watch limits, remount, open files, home root), 1151 (temp sweep), 1152 (links and trust), 1153 (odd names, `file:line`), 1154 (state files through the safe writer), 1155 (index, templates, search counts), 1156 (rows and LSP lines), 1157 (window place, platform checks), 1158 (idle, typing, soak coverage), 1159 (terminal output). No protected files changed.
 - **B-06 open items after hardening N** (watchers, saving and external changes; batch H's items carried over, JB-17's sweep now done):
   - **Not done:**
