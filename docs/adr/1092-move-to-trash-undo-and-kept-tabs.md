@@ -1,6 +1,6 @@
 # 1092 — Move to Trash asks nothing and offers Undo; Ctrl/Cmd+Z in Files; tabs kept for the last 20 deletes or 10 minutes
 
-**Status:** accepted
+**Status:** accepted; amended by ADRs 1180 (a kept tab's unsaved text is held for recovery when its window ends or at quit) and 1182 (a failed Undo stays undoable)
 **Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch J, under spec §13.0 · **Tickets:** hardening J, JB-06 · **Related:** ADRs 0372, 1020, 1090, 1093
 
 ## Context

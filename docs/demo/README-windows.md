@@ -2017,6 +2017,28 @@ Report any check that fails, with a screenshot.
    `test "50% off & ^caret"` without saving, and run it with Run Without Saving. Exactly
    that test runs, picked by its name.
 
+## Data safety (hardening Q)
+
+Batch Q fixed nine ways to lose or corrupt files or unsaved text found by a review (ADRs
+1180–1188). Report any check that fails, with a screenshot.
+
+1. **Hard links stay one file.** In a project folder, `mklink /H linked.ex money.ex` (in
+   `cmd`). Open `money.ex`, type a line and save. Open `linked.ex`: it has the line too
+   (before this batch it kept the old text). Then, in a checkout of the repository, run
+   `cargo test -p ide-write --test faults hard_links` and see it pass.
+2. **A stale `index.lock` in WSL.** In WSL, `git clone` a small repository into your Linux
+   home and `touch .git/index.lock`. Open the folder in Iridis through
+   `\\wsl.localhost\<distro>\home\<you>\…`. Commit: it says the repository is locked.
+   **Git: Remove Stale Index Lock** keeps the lock, and the message says the repository is
+   in WSL and to delete the file yourself. The same on a mapped network drive (`net use`)
+   names a network drive. On `C:` the command removes the lock.
+3. **Unsaved text in a trashed file.** Type in a file without saving, select it in Files,
+   press Del, and quit at once (Alt+F4). Iridis quits without asking. Start it again: the
+   recovery dialog offers the file; Restore and Ctrl+S write it back.
+4. **A long file name.** Create a file whose name is 240 characters (PowerShell:
+   `New-Item ("n" * 240 + ".ex")`), open it, type and save: it saves, and no temporary
+   file stays in the folder.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

@@ -44,7 +44,9 @@ the file or folder to the Trash or Recycle Bin without a dialog, and the status 
 offers Undo. Ctrl/Cmd+Z in Files works too, for the last 20 deletes or 10 minutes. Its
 tabs come back with any unsaved changes. Git Discard sends untracked files to the trash
 the same way. Where there is no trash, such as a network drive, Iridis asks before
-deleting permanently.
+deleting permanently. Unsaved text in a deleted file's tab is never thrown away: when the
+10 minutes pass, or you quit, Iridis keeps it, and **Restore Unsaved Changes…** (or the next
+start) brings it back. If an Undo can't put a file back, Undo stays there to try again.
 
 When another program changes an open file (`mix format` in the terminal, `git checkout`,
 a generator), the editor takes the change as one edit. Your cursor stays on its code, and
@@ -52,7 +54,10 @@ Ctrl/Cmd+Z brings back the text from before. Files with Windows (CRLF) line endi
 them: Enter, paste, snippets, Vim's `o`, `p` and `J`, refactorings, Replace in Files and
 generators all add CRLF lines. After a crash, Restore puts your unsaved text back. If the
 file changed on disk since, the tab says so and offers Compare, Reload and Keep mine before
-anything is saved. Files that aren't UTF-8 text open read-only, and the status bar says
+anything is saved. If two windows, or two crashes, left text for the same file, every
+version is kept and the newest is offered first. Keys you type while a file reloads are
+never lost: the tab asks again instead. Files whose names are close to the 255-byte limit
+save like any other. Files that aren't UTF-8 text open read-only, and the status bar says
 what they are (UTF-16, binary). A diff with lines over 10,000 characters shows them
 shortened, so minified files no longer freeze the view.
 
@@ -137,7 +142,9 @@ before `mix deps.clean --unused`.
   In a folder you haven't trusted, git hooks don't run, and the commit box says so.
   Staging a hunk stages just that hunk under any `core.autocrlf` or `.gitattributes`
   line-ending setting, and the gutter marks the same lines `git diff` shows. If a crashed git left `.git/index.lock` behind, the error says so,
-  and Git: Remove Stale Index Lock clears it once no git is running.
+  and Git: Remove Stale Index Lock clears it once no git is running. On a network drive, in
+  WSL, with a dev container, or when Iridis itself runs in a Flatpak or a container, a git
+  Iridis can't see might hold the lock, so it keeps it and tells you which file to delete.
 - **Vim mode.** Turn it on from the first-run sheet, the palette (Toggle Vim Mode) or
   `editor.vim on` in settings. Normal, insert, visual and replace modes; motions,
   operators, counts, dot-repeat, registers, macros, marks, `/` search and `:s`; Elixir

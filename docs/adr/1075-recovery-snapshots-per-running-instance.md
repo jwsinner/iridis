@@ -1,6 +1,6 @@
 # 1075 — Recovery snapshots in one locked folder per running Iridis
 
-**Status:** accepted
+**Status:** accepted; amended by ADRs 1181 (a held snapshot is never replaced) and 1183 (a folder being claimed is never taken)
 **Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch H, under spec §13.0 · **Tickets:** hardening H (VSC-05, JB-03) · **Related:** ADRs 0123, 0124, 1070
 
 ## Context
