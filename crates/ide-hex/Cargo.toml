@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# `mix.exs` edits go through the one safe writer of user files (ADR 1070).
+ide-write = { path = "../ide-write" }
 # Static `mix.exs` analysis for the edit planner (ADR 0232): the ide-index grammar (with the
 # reserved-`end` patch, ADR 0200) through `ide_index::elixir_language`, walked here.
 ide-index = { path = "../ide-index" }
@@ -39,6 +41,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 
 [dev-dependencies]
+# Fault injection (RLIMIT_FSIZE in a child) for the safe-write tests (ADR 1070).
+ide-write = { path = "../ide-write", features = ["fault-inject"] }
 proptest = "1"
 
 [lints]

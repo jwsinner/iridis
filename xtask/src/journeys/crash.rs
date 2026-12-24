@@ -33,6 +33,7 @@ pub const NAMES: &[&str] = &[
     "mid-commit",
     "mid-credo",
     "mid-credo-deps",
+    "mid-save",
 ];
 
 /// `cargo xtask crash`.
@@ -53,6 +54,7 @@ pub fn run(opts: &Opts) -> Res<()> {
             "mid-commit" => mid_commit(&mut env, steps, notes),
             "mid-credo" => mid_credo(&mut env, steps, notes),
             "mid-credo-deps" => mid_credo_deps(&mut env, steps, notes),
+            "mid-save" => mid_save(&mut env, steps, notes),
             _ => unreachable!(),
         }));
     }
@@ -1003,6 +1005,90 @@ fn mid_credo_deps(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String
         Ok(())
     })();
     let r = r.and_then(|()| quit_clean(&mut b, notes));
+    keep(env, &mut b, steps, "restart");
+    r
+}
+
+/// Kill mid-save (hardening batch H, ADR 1070): SIGKILL right after Ctrl+S on a large file.
+/// Wherever the kill lands (the temporary file half-written, synced, renamed), the file is
+/// the old text or the new text, whole, never a prefix of either; and the next start opens
+/// it.
+fn mid_save(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> Res<()> {
+    let project = copy_fixture(env, "mid-save", "library")?;
+    let big = project.join("priv/big.txt");
+    std::fs::create_dir_all(project.join("priv")).map_err(|e| e.to_string())?;
+    let mut old = String::with_capacity(16 << 20);
+    for i in 0..400_000u32 {
+        old.push_str(&format!("line {i:07} of a large text file being saved\n"));
+    }
+    std::fs::write(&big, &old).map_err(|e| e.to_string())?;
+    let mut spec = env.spec("mid-save", vec![s(&project), s(&big)], &project);
+    // Trusted, as in mid-edit: the trust question would take the focus from the editor.
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    let marker = "typed before the save ";
+    let root = s(&project);
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        a.wait_state("the large file is open and focused", 2 * MIN, move |st| {
+            st["root"].as_str() == Some(root.as_str())
+                && st["ttw_s1"] == Value::Bool(true)
+                && st["active"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("big.txt"))
+                && st["focus"] == "editor"
+        })?;
+        a.key("secondary-home")?;
+        a.ok(&format!("type {marker}"))?;
+        a.wait_state("the buffer is dirty", MIN, |st| {
+            st["active"]["dirty"] == Value::Bool(true)
+        })?;
+        // Let the typed keys land (the probe answers before the window handles them).
+        a.frames(4)?;
+        a.key("secondary-s")?;
+        a.kill()?;
+        reaped(&a, notes)
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    let disk = std::fs::read(&big).map_err(|e| e.to_string())?;
+    let new = format!("{marker}{old}");
+    // The save takes the buffer as it is at Ctrl+S: the last typed keys may not have landed
+    // yet, so "new" is the old text after any start of the marker.
+    let typed = disk.len().checked_sub(old.len());
+    let which = if disk == old.as_bytes() {
+        "the old text"
+    } else if let Some(n) = typed
+        && n <= marker.len()
+        && disk[..n] == marker.as_bytes()[..n]
+        && disk[n..] == *old.as_bytes()
+    {
+        "the new text"
+    } else {
+        return Err(format!(
+            "the file is neither the old nor the new text after a kill mid-save: {} bytes (old {}, new {})",
+            disk.len(),
+            old.len(),
+            new.len()
+        ));
+    };
+    notes.push(format!("after the kill the file holds {which}, whole"));
+    let mut b = App::start(&spec, 1)?;
+    let root = s(&project);
+    let r = b
+        .wait_state("the file opens again", 2 * MIN, move |st| {
+            st["root"].as_str() == Some(root.as_str()) && st["ttw_s1"] == Value::Bool(true)
+        })
+        .map(drop)
+        .and_then(|()| {
+            // The unsaved text may be offered: decide later, so the quit is clean.
+            if b.wait_find("id:recovery-later", Duration::from_secs(5))
+                .is_ok()
+            {
+                notes.push("the unsaved text was offered (snapshot before the kill)".into());
+                b.click_id("recovery-later")?;
+            }
+            quit_clean(&mut b, notes)
+        });
     keep(env, &mut b, steps, "restart");
     r
 }

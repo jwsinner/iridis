@@ -49,6 +49,15 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - Undo lasts for the last 20 deletes, 10 minutes each, and ends at quit. After that the item is still in the system trash, but the kept tabs' unsaved changes are gone.
 - The macOS and Windows trash code has only been type-checked and linted from Linux. The demo READMEs' check steps cover running it.
 
+### Session restore, watchers and conflicts [B-06]
+
+- Temporary files left by a crash mid-save (`.<name>.iridis-save-<pid>-<n>`) are not swept (JB-17). After a failed in-place write the kept file may be the only copy of the text, so a sweep needs a review step.
+- A file in a folder Iridis can't create files in is not saved (it would have to be written in place with no full copy elsewhere); Vim writes such files in place.
+- On macOS a file's ACL is not carried over by a save; on Windows its ACL, alternate data streams and hidden or system attribute are not either.
+- A settings change is not saved while `settings.txt` has a header this build can't read.
+- A file over 64 MiB opens whole after Open Anyway; there is no paged read-only view.
+- Two windows started at the same moment after a crash can both offer the same held snapshot.
+
 ### Language features [C-04]
 
 - Completion returns nothing when a non-ASCII character comes earlier on the line ([expert-lsp/expert#1068](https://github.com/expert-lsp/expert/issues/1068), fixed upstream in [#1069](https://github.com/expert-lsp/expert/pull/1069), not yet in a stable release).

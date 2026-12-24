@@ -18,7 +18,10 @@
 //! The file is `settings.txt` in the app-data directory, in the session file's style: a
 //! header line, then `key value` lines. Unknown keys are kept as they are (a newer build's
 //! settings survive an older one), a wrong header or a missing file gives the defaults, and
-//! writes are atomic (temporary file, then rename). Nothing secret is ever stored here.
+//! writes go through the safe writer (`fsync`, a unique temporary file, rename; a symlinked
+//! file stays a link). A file with a header this build does not know is never overwritten
+//! (JB-05, ADR 1076); changes from two processes are serialised by `settings.lock`.
+//! Nothing secret is ever stored here.
 
 use std::path::Path;
 
@@ -488,47 +491,196 @@ impl Settings {
         out
     }
 
-    /// Reads the settings (one small file). Missing or unreadable: the defaults.
+    /// Parses the file's text if this build can read it: `None` for a header it does not
+    /// know (a newer or foreign file) or text that is not a settings file. An empty file
+    /// holds nothing to lose and reads as the defaults (JB-05, ADR 1076).
+    pub fn parse_checked(text: &str) -> Option<Settings> {
+        if text.trim().is_empty() {
+            return Some(Settings::default());
+        }
+        (text.lines().next().map(str::trim_end) == Some(HEADER)).then(|| Settings::parse(text))
+    }
+
+    /// Reads the settings (one small file). Missing or unreadable: the defaults (in memory
+    /// only: an unreadable file is never overwritten, see [`Settings::update`]).
     pub fn load() -> Settings {
         crate::paths::data_dir()
             .and_then(|d| std::fs::read_to_string(d.join(FILE)).ok())
             .map_or_else(Settings::default, |t| Settings::parse(&t))
     }
 
-    /// Changes one setting in the file: reads it again, applies `f`, writes it atomically,
-    /// one writer at a time, so two parts of the app that each keep a copy never undo each
-    /// other's change. Blocking file I/O: call it off the UI thread.
+    /// The settings file exists but this build cannot read it (a newer build's header, or
+    /// not text): changes are not saved until it is fixed. The message says so, for a
+    /// notice at start.
+    pub fn unreadable_notice() -> Option<String> {
+        let dir = crate::paths::data_dir()?;
+        let path = dir.join(FILE);
+        let ok = match std::fs::read(&path) {
+            Err(_) => true,
+            Ok(b) => std::str::from_utf8(&b).is_ok_and(|t| Settings::parse_checked(t).is_some()),
+        };
+        (!ok).then(|| {
+            format!(
+                "{} is not a settings file this build can read: settings changes are not saved until it is fixed or removed",
+                path.display()
+            )
+        })
+    }
+
+    /// Changes one setting in the file: reads it again, applies `f`, writes it through the
+    /// safe writer (`fsync`, a unique temporary file, a symlinked file kept), one writer at
+    /// a time, so two parts of the app, or two Iridis processes, never undo each other's
+    /// change. A file this build cannot read is never overwritten: it is copied to
+    /// `settings.txt.bak` and the change is not saved. Blocking file I/O: call it off the UI
+    /// thread.
     pub fn update(f: impl FnOnce(&mut Settings)) {
         static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = WRITER
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut s = Settings::load();
-        f(&mut s);
-        s.save();
-    }
-
-    /// Writes the settings atomically. Blocking file I/O: call it off the UI thread.
-    pub fn save(&self) {
         let Some(dir) = crate::paths::data_dir() else {
             return;
         };
-        if let Err(e) = write_atomic(&dir, &self.to_text()) {
-            log::warn!("could not save the settings: {e}");
+        if let Err(e) = update_in(&dir, f) {
+            log::warn!("settings not saved: {e}");
         }
     }
 }
 
-fn write_atomic(dir: &Path, text: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join("settings.txt.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, dir.join(FILE))
+/// [`Settings::update`] in `dir`, under the cross-process lock `settings.lock`.
+pub(crate) fn update_in(dir: &Path, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(LOCK))
+        .map_err(|e| format!("cannot open the settings lock: {e}"))?;
+    lock.lock()
+        .map_err(|e| format!("cannot lock the settings: {e}"))?;
+    let path = dir.join(FILE);
+    let mut s = match std::fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        Ok(bytes) => match std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(Settings::parse_checked)
+        {
+            Some(s) => s,
+            None => {
+                let bak = dir.join(BACKUP);
+                let kept = ide_write::write(&bak, &bytes, &WRITE).is_ok();
+                return Err(format!(
+                    "{} is not a settings file this build can read; it was left as it is{}",
+                    path.display(),
+                    if kept {
+                        " (a copy is in settings.txt.bak)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        },
+    };
+    f(&mut s);
+    ide_write::write(&path, s.to_text().as_bytes(), &WRITE)
+        .map(|_| ())
+        .map_err(|e| {
+            format!(
+                "cannot write {}: {}",
+                path.display(),
+                ide_write::describe(&e)
+            )
+        })
 }
+
+const LOCK: &str = "settings.lock";
+const BACKUP: &str = "settings.txt.bak";
+const WRITE: ide_write::Options = ide_write::Options::new("iridis-settings");
 
 #[cfg(test)]
 mod tests {
     use super::Settings;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("hh-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// JB-05: a newer build's file (unknown header) is never overwritten with defaults; a
+    /// copy is kept in settings.txt.bak and the change is refused.
+    #[test]
+    fn an_unreadable_file_is_kept_and_backed_up() {
+        let d = scratch("unknown");
+        let file = d.join(super::FILE);
+        let newer = "iridis-settings 2\nformat.on_save on\nsome.future_key 7\n";
+        std::fs::write(&file, newer).unwrap();
+        let r = super::update_in(&d, |s| s.vim = true);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+        assert_eq!(
+            std::fs::read_to_string(d.join(super::BACKUP)).unwrap(),
+            newer
+        );
+        // Not text at all: the same.
+        std::fs::write(&file, b"\xff\xfe garbage").unwrap();
+        assert!(super::update_in(&d, |s| s.vim = true).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"\xff\xfe garbage");
+        // An empty file has nothing to lose: it is written.
+        std::fs::write(&file, "").unwrap();
+        super::update_in(&d, |s| s.vim = true).unwrap();
+        assert!(Settings::parse(&std::fs::read_to_string(&file).unwrap()).vim);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// JB-05 (c): two writers that do not share the in-process lock (standing in for two
+    /// Iridis processes; the file lock is all that serialises them) lose neither change.
+    #[test]
+    fn two_writers_lose_neither_change() {
+        let d = scratch("two");
+        for round in 0..40 {
+            let on = round % 2 == 0;
+            std::thread::scope(|sc| {
+                sc.spawn(|| super::update_in(&d, |s| s.vim = on).unwrap());
+                sc.spawn(|| super::update_in(&d, |s| s.format_on_save = on).unwrap());
+                sc.spawn(|| super::update_in(&d, |s| s.stale_on_save = on).unwrap());
+            });
+            let s = Settings::parse(&std::fs::read_to_string(d.join(super::FILE)).unwrap());
+            assert_eq!(
+                (s.vim, s.format_on_save, s.stale_on_save),
+                (on, on, on),
+                "round {round}"
+            );
+        }
+        let left: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != super::FILE && n != super::LOCK)
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A dotfile manager's symlinked settings file stays a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_settings_file_stays_a_link() {
+        let d = scratch("link");
+        let real = d.join("dotfiles-settings.txt");
+        std::fs::write(&real, "iridis-settings 1\n").unwrap();
+        std::os::unix::fs::symlink(&real, d.join(super::FILE)).unwrap();
+        super::update_in(&d, |s| s.vim = true).unwrap();
+        assert!(
+            std::fs::symlink_metadata(d.join(super::FILE))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(Settings::parse(&std::fs::read_to_string(&real).unwrap()).vim);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn stale_is_off_by_default_and_round_trips() {

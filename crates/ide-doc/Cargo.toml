@@ -17,13 +17,18 @@ memchr = "2"
 # Line diff of a buffer against its formatted text (C-07, ADR 0361); same crate and
 # version as ide-git (histogram algorithm, Apache-2.0).
 imara-diff = "0.2.0"
+# Saves through the one safe writer of user files (ADR 1070).
+ide-write = { path = "../ide-write" }
 
 [dev-dependencies]
+ide-write = { path = "../ide-write", features = ["fault-inject"] }
 ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
 proptest = "1.12"
 gungraun = "0.20.1"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 crop = "0.4.3"
+# Fault injection in the save-safety tests (RLIMIT_FSIZE, xattrs). Already in the graph.
+libc = "0.2.191"
 
 # Instruction counts: insert, delete, view sync, position conversion, snapshot, paste, open.
 [[bench]]

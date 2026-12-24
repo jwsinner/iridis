@@ -291,3 +291,47 @@ fn workspace_watches_follow_tree_deltas() {
         &has("lib/new/deeper/y.ex"),
     );
 }
+
+/// VSC-08: an open file outside the walked tree (a dependency's source after go to
+/// definition) is watched on its own. An atomic replace (rename over it, as `mix deps.update`
+/// or any safe-saving editor does) used to kill that watch on Linux, so the second change was
+/// never reported. Every replace must be reported.
+#[test]
+fn a_kept_file_outside_the_tree_survives_atomic_replaces() {
+    let d = TempDir::new();
+    let root = d.path().join("proj");
+    fs::create_dir_all(root.join("lib")).unwrap();
+    fs::write(root.join("lib/a.ex"), "x").unwrap();
+    let outside = d.path().join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    let file = outside.join("dep.ex");
+    fs::write(&file, "v0").unwrap();
+    let ws = FsWorkspace::open(&root, opts(), WatchConfig::default(), || {});
+    // The first tree, then keep the outside file.
+    let end = Instant::now() + Duration::from_secs(10);
+    while !matches!(
+        ws.recv_timeout(Duration::from_millis(50)),
+        Some(WorkspaceEvent::Tree(_))
+    ) {
+        assert!(Instant::now() < end, "no tree");
+    }
+    ws.keep_watching(vec![file.clone()]);
+    std::thread::sleep(Duration::from_millis(300));
+    while ws.try_recv().is_some() {}
+    for round in 1..=3 {
+        let tmp = outside.join(format!(".dep.ex.tmp{round}"));
+        fs::write(&tmp, format!("v{round}")).unwrap();
+        fs::rename(&tmp, &file).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut seen = false;
+        while Instant::now() < end && !seen {
+            if let Some(WorkspaceEvent::Changes(b)) = ws.recv_timeout(Duration::from_millis(50)) {
+                seen = b.touches(&file);
+            }
+        }
+        assert!(seen, "replace {round} was not reported");
+        // Let the re-arm land before the next replace.
+        std::thread::sleep(Duration::from_millis(300));
+        while ws.try_recv().is_some() {}
+    }
+}

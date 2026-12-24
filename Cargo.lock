@@ -4763,7 +4763,9 @@ dependencies = [
  "crop",
  "gungraun",
  "ide-perf",
+ "ide-write",
  "imara-diff",
+ "libc",
  "memchr",
  "proptest",
  "ropey",
@@ -4793,6 +4795,7 @@ dependencies = [
  "gungraun",
  "ide-doc",
  "ide-perf",
+ "ide-write",
  "ignore",
  "libc",
  "notify",
@@ -4816,6 +4819,7 @@ dependencies = [
  "ide-fs",
  "ide-perf",
  "ide-proc",
+ "ide-write",
  "imara-diff",
  "memchr",
  "notify",
@@ -4831,6 +4835,7 @@ dependencies = [
  "ide-mix",
  "ide-mixlock",
  "ide-proc",
+ "ide-write",
  "markdown",
  "proptest",
  "rustls",
@@ -4883,6 +4888,7 @@ dependencies = [
  "ide-mixlock",
  "ide-perf",
  "ide-proc",
+ "ide-write",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
@@ -4967,6 +4973,7 @@ dependencies = [
  "ide-doc",
  "ide-index",
  "ide-perf",
+ "ide-write",
  "memchr",
  "proptest",
  "regex",
@@ -5000,6 +5007,7 @@ dependencies = [
  "flate2",
  "ide-mix",
  "ide-proc",
+ "ide-write",
  "libc",
  "rustls",
  "rustls-native-certs",
@@ -5040,11 +5048,21 @@ dependencies = [
  "ide-suspect",
  "ide-term",
  "ide-toolchain",
+ "ide-write",
  "libc",
  "log",
  "regex",
  "serde_json",
  "tree-sitter-heex",
+]
+
+[[package]]
+name = "ide-write"
+version = "0.0.1"
+dependencies = [
+ "ide-write",
+ "libc",
+ "rustix",
 ]
 
 [[package]]

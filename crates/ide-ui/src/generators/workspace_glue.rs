@@ -166,14 +166,23 @@ impl Workspace {
             GenerateEvent::Undo => self.generate_undo(window, cx),
             GenerateEvent::Redo => self.generate_redo(window, cx),
             GenerateEvent::SaveAll => {
-                let failed = self.editors.update(cx, |e, cx| e.save_all_now(cx));
-                let msg = if failed.is_empty() {
-                    "Saved: apply checks the files again".to_owned()
-                } else {
-                    format!("Could not save {}", failed.join(", "))
-                };
-                self.status_notice(msg, cx);
-                view.update(cx, |v, cx| v.set_conflicts(Vec::new(), cx));
+                // Off the UI thread (JB-12); the view hears once every file is on disk.
+                let saves = self.editors.update(cx, |e, cx| e.save_all(window, cx));
+                let view = view.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let failed = saves.await;
+                    this.update_in(cx, |this, _, cx| {
+                        let msg = if failed.is_empty() {
+                            "Saved: apply checks the files again".to_owned()
+                        } else {
+                            format!("Could not save {}", failed.join(", "))
+                        };
+                        this.status_notice(msg, cx);
+                        view.update(cx, |v, cx| v.set_conflicts(Vec::new(), cx));
+                    })
+                    .ok();
+                })
+                .detach();
             }
             GenerateEvent::Open { rel, line } => {
                 if let Some(root) = self.root.clone() {

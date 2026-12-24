@@ -636,6 +636,10 @@ impl Workspace {
                 if window.is_window_active() {
                     this.reload_trust(cx);
                     this.git_window_activated();
+                    // Open files changed while the window was away (VSC-08): stamps only,
+                    // off the UI thread.
+                    this.editors
+                        .update(cx, |e, cx| e.recheck_on_focus(window, cx));
                 }
             }),
             // Light/dark follows the OS when the theme setting is System (B-07, ADR 0452).
@@ -1136,6 +1140,11 @@ impl Workspace {
         }
         self.ttw.s1_marked = true;
         perf::reached(Phase::FileVisible, cx);
+        // A settings file this build cannot read is never overwritten (JB-05): say so once.
+        if let Some(msg) = crate::settings::Settings::unreadable_notice() {
+            log::warn!("{msg}");
+            self.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+        }
         if crate::whats_new::pending() {
             cx.notify();
         }
@@ -1550,6 +1559,9 @@ impl Workspace {
     ) -> bool {
         // The session as it is at quit (B-06; synchronous, a few hundred bytes).
         self.write_session(true, cx);
+        // Ctrl+S then quit: the save in flight finishes and is recorded first, so its file
+        // is not left half-done and is not counted as unsaved (VSC-01).
+        self.editors.update(cx, |e, cx| e.settle_saves_blocking(cx));
         let dirty = self.editors.update(cx, |e, _| e.dirty_count());
         if dirty == 0 {
             // Nothing unsaved: drop the (clean) documents' snapshots, if any.

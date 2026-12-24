@@ -10,7 +10,7 @@ use crate::DiskState;
 use crate::diff::{common_prefix, common_suffix};
 use crate::history::{History, HistoryLimits};
 use crate::id::{DocId, Version};
-use crate::io::{DiskStamp, LoadedFile, SaveDone, SaveError, SaveJob, disk_state};
+use crate::io::{DiskStamp, LoadedFile, SaveDone, SaveError, SaveGate, SaveJob, disk_state};
 use crate::log::{ChangeLog, Changes, LogLimits};
 use crate::text::{Encoding, LineEnding, LineEndings, Pos};
 
@@ -190,6 +190,11 @@ pub struct Document {
     log: ChangeLog,
     view: bool,
     pub(crate) recovery: RecoveryState,
+    /// Serialises this document's saves (ADR 1073).
+    save_gate: Arc<SaveGate>,
+    /// The newest version a finished save recorded: an older save finishing later is
+    /// ignored.
+    finished: Option<Version>,
 }
 
 impl std::fmt::Debug for Document {
@@ -226,6 +231,8 @@ impl Document {
             history,
             view,
             recovery: RecoveryState::default(),
+            save_gate: Arc::default(),
+            finished: None,
         }
     }
 
@@ -883,13 +890,21 @@ impl Document {
             encoding: self.encoding,
             expected,
             force: false,
+            gate: self.save_gate.clone(),
         })
     }
 
     /// Records a completed save: new path and disk stamp, and the saved text for dirty
     /// tracking. The document stays dirty if it changed while the save ran.
+    ///
+    /// Finishing an older save after a newer one (saves end in any order) changes nothing.
     pub fn finish_save(&mut self, done: SaveDone) {
-        if self.path.as_deref() != Some(done.path.as_path()) {
+        let same_path = self.path.as_deref() == Some(done.path.as_path());
+        if same_path && self.finished.is_some_and(|v| v > done.version) {
+            return;
+        }
+        self.finished = Some(done.version);
+        if !same_path {
             self.path = Some(Arc::from(done.path));
         }
         self.disk = Some(done.stamp);

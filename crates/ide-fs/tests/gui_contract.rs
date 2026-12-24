@@ -69,3 +69,18 @@ fn gui_calls_still_work() {
         Ok(_) => panic!("must conflict"),
     }
 }
+
+/// A symbolic link to a file outside the tree is an ordinary file of the tree (Go to File
+/// lists it; batch H's save-then-quit journey opens one).
+#[cfg(unix)]
+#[test]
+fn a_linked_file_is_listed() {
+    let d = TempDir::new();
+    let out = TempDir::new();
+    fs::create_dir_all(d.path().join("lib")).unwrap();
+    fs::write(out.path().join("money.ex"), "x").unwrap();
+    std::os::unix::fs::symlink(out.path().join("money.ex"), d.path().join("lib/money.ex")).unwrap();
+    let tree: ProjectTree = ide_fs::walk(d.path(), &WalkOptions::default()).unwrap();
+    let files: Vec<&str> = tree.file_rel_paths().collect();
+    assert_eq!(files, ["lib/money.ex"]);
+}

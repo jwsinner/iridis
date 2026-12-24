@@ -18,8 +18,12 @@ ide-doc = { path = "../ide-doc" }
 regex-automata = "0.4.19"
 regex = "1.13"
 memchr = "2"
+# Replace in Files writes closed files through the one safe writer (ADR 1070).
+ide-write = { path = "../ide-write" }
 
 [dev-dependencies]
+# Fault injection (RLIMIT_FSIZE in a child) for the replace-on-disk safety tests.
+ide-write = { path = "../ide-write", features = ["fault-inject"] }
 # examples/search_report.rs builds quick-open candidates from a real symbol table.
 ide-index = { path = "../ide-index" }
 ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }

@@ -17,7 +17,7 @@
 //! go through stdin (`--pathspec-from-file`) or in chunks after `--`, literally
 //! (`--literal-pathspecs`).
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::Path;
 
 use gix::bstr::{BStr, BString, ByteSlice};
@@ -385,24 +385,17 @@ fn worktree_mode(abs: &Path) -> u32 {
     0o100644
 }
 
+/// Discarded lines are written through the one safe writer (ADR 1070): `fsync` and a
+/// folder `fsync`, symbolic links followed, hard links and owner kept, a read-only file
+/// refused.
 fn write_atomic(abs: &Path, bytes: &[u8]) -> Result<(), GitError> {
-    let err = |e: std::io::Error| GitError::new(e.to_string());
-    let dir = abs
-        .parent()
-        .ok_or_else(|| GitError::new("the file has no folder"))?;
-    let mut name = OsString::from(".");
-    name.push(abs.file_name().unwrap_or_default());
-    name.push(".iridis-");
-    name.push(std::process::id().to_string());
-    let tmp = dir.join(name);
-    let perms = std::fs::metadata(abs).map_err(err)?.permissions();
-    std::fs::write(&tmp, bytes).map_err(err)?;
-    let done = std::fs::set_permissions(&tmp, perms).and_then(|()| std::fs::rename(&tmp, abs));
-    if let Err(e) = done {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err(e));
+    const OPTS: ide_write::Options = ide_write::Options::new("iridis-git");
+    if !abs.exists() {
+        return Err(GitError::new("the file no longer exists"));
     }
-    Ok(())
+    ide_write::write(abs, bytes, &OPTS)
+        .map(|_| ())
+        .map_err(|e| GitError::new(ide_write::describe(&e)))
 }
 
 /// Writes `text` as a blob (git's clean conversion for `rel`) and stages it at `rel` with
@@ -740,6 +733,61 @@ fn unquote(p: &[u8]) -> BString {
 #[cfg(test)]
 #[allow(clippy::disallowed_macros)] // HOT-OK: tests only
 mod tests {
+    /// VSC-02/03, JB-15 (ADR 1070): this writer goes through ide-write. A write that cannot
+    /// finish (RLIMIT_FSIZE in a child, standing in for a full disk) leaves the file; a
+    /// symbolic link is written through and kept; a read-only file is refused.
+    #[cfg(unix)]
+    #[test]
+    fn safe_write_full_disk_keeps_the_file() {
+        ide_write::fault::in_child("write::tests::safe_write_full_disk_keeps_the_file", || {
+            let d = std::env::temp_dir().join(format!("hh-safe-git-full-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            let p = d.join("big.ex");
+            let original = vec![b'o'; 88_000];
+            std::fs::write(&p, &original).unwrap();
+            ide_write::fault::limit_file_size(32_768);
+            let text = "n".repeat(90_000);
+            let r = write_atomic(&p, text.as_bytes());
+            let now = std::fs::read(&p).unwrap();
+            let _ = std::fs::remove_dir_all(&d);
+            assert!(r.is_err(), "the write cannot fit");
+            assert!(now == original, "the file is now {} bytes", now.len());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_write_symlink_and_read_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = std::env::temp_dir().join(format!("hh-safe-git-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        let real = d.join("real/a.ex");
+        std::fs::write(&real, "old\n").unwrap();
+        let link = d.join("a.ex");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let text = "new\n".to_owned();
+        let r = write_atomic(&link, text.as_bytes());
+        assert!(r.is_ok());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new\n");
+        let ro = d.join("ro.ex");
+        std::fs::write(&ro, "ro\n").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let text = "changed\n".to_owned();
+        let r = write_atomic(&ro, text.as_bytes());
+        let now = std::fs::read_to_string(&ro).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(r.is_err(), "a read-only file is refused");
+        assert_eq!(now, "ro\n");
+    }
+
     use super::*;
     use crate::diff::DiffOptions;
 

@@ -17,7 +17,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -148,42 +148,13 @@ fn read_opt(p: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Writes through a temporary file in the same folder and a rename, keeping the target's
-/// permissions. (Windows: a file held without delete sharing is written in place.)
+/// Writes generator and refactoring output through the one safe writer (ADR 1070): a
+/// temporary file next to the link's target, `fsync`, rename; the target's mode, owner and
+/// links are kept, a read-only file is refused, and a write that cannot finish leaves the
+/// file as it was. `executable` applies to new files only.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8], executable: bool) -> io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
-    let tmp = dir.join(format!(".{name}.iridis-gen-{}", std::process::id()));
-    let r = (|| {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        if let Ok(m) = fs::metadata(path) {
-            let _ = fs::set_permissions(&tmp, m.permissions());
-        } else if executable {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
-            }
-        }
-        fs::rename(&tmp, path)
-    })();
-    if r.is_err() {
-        let _ = fs::remove_file(&tmp);
-        if path.exists() {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(path)?;
-            f.write_all(bytes)?;
-            return f.sync_all();
-        }
-    }
-    r
+    let opts = ide_write::Options::new("iridis-gen").executable(executable);
+    ide_write::write(path, bytes, &opts).map(|_| ())
 }
 
 #[cfg(unix)]
@@ -604,6 +575,65 @@ impl Applied {
 
 #[cfg(test)]
 mod tests {
+    /// VSC-02/03, JB-15 (ADR 1070): this writer goes through ide-write. A write that cannot
+    /// finish (RLIMIT_FSIZE in a child, standing in for a full disk) leaves the file; a
+    /// symbolic link is written through and kept; a read-only file is refused.
+    #[cfg(unix)]
+    #[test]
+    fn safe_write_full_disk_keeps_the_file() {
+        ide_write::fault::in_child(
+            "generators::changes::tests::safe_write_full_disk_keeps_the_file",
+            || {
+                let d =
+                    std::env::temp_dir().join(format!("hh-safe-gen-full-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&d);
+                std::fs::create_dir_all(&d).unwrap();
+                let p = d.join("big.ex");
+                let original = vec![b'o'; 88_000];
+                std::fs::write(&p, &original).unwrap();
+                ide_write::fault::limit_file_size(32_768);
+                let text = "n".repeat(90_000);
+                let r = write_atomic(&p, text.as_bytes(), false);
+                let now = std::fs::read(&p).unwrap();
+                let _ = std::fs::remove_dir_all(&d);
+                assert!(r.is_err(), "the write cannot fit");
+                assert!(now == original, "the file is now {} bytes", now.len());
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_write_symlink_and_read_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = std::env::temp_dir().join(format!("hh-safe-gen-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        let real = d.join("real/a.ex");
+        std::fs::write(&real, "old\n").unwrap();
+        let link = d.join("a.ex");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let text = "new\n".to_owned();
+        let r = write_atomic(&link, text.as_bytes(), false);
+        assert!(r.is_ok());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new\n");
+        let ro = d.join("ro.ex");
+        std::fs::write(&ro, "ro\n").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let text = "changed\n".to_owned();
+        let r = write_atomic(&ro, text.as_bytes(), false);
+        let now = std::fs::read_to_string(&ro).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(r.is_err(), "a read-only file is refused");
+        assert_eq!(now, "ro\n");
+    }
+
     use super::*;
     use crate::testutil::TempDir;
 

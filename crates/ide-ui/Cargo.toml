@@ -26,6 +26,8 @@ gpui-kit = { version = "=1.0.0", features = ["tree-sitter-elixir"] }
 tree-sitter-heex = "=0.8.1"
 log = "0.4"
 ide-fs = { path = "../ide-fs" }
+# Settings, the keymap and the Neovim import write through the safe writer (ADR 1070).
+ide-write = { path = "../ide-write" }
 # The editor's LSP provider traits return `anyhow::Result` (already in the tree via gpui).
 anyhow = "1"
 # Wakes the UI thread from ide-fs's workspace thread (already in the tree via gpui).

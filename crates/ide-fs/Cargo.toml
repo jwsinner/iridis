@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Conflict-checked text writes go through the one safe writer of user files (ADR 1070).
+ide-write = { path = "../ide-write" }
 # Open documents' disk stamps for external-change decisions (B-06, ADR 0124).
 ide-doc = { path = "../ide-doc" }
 # OS file watchers: inotify, FSEvents, ReadDirectoryChangesW (ADR 0142). Already in the
@@ -44,6 +46,8 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Storage_F
 windows-core = "0.62.2"
 
 [dev-dependencies]
+# Fault injection (RLIMIT_FSIZE in a child) for the safe-write tests (ADR 1070).
+ide-write = { path = "../ide-write", features = ["fault-inject"] }
 ide-perf = { path = "../ide-perf", features = ["counting-alloc"] }
 gungraun = "0.20.1"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }

@@ -281,29 +281,12 @@ pub(crate) fn apply(text: &str, edits: &[TextEdit]) -> String {
     out
 }
 
-/// Writes `bytes` to `path` atomically (temporary file + rename; in place if the rename is
-/// refused), keeping the file's permissions.
+/// Writes `mix.exs` edits through the one safe writer (ADR 1070): symbolic links followed,
+/// mode and owner kept, a read-only file refused, and a write that cannot finish leaves
+/// the file as it was.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let mut name = std::ffi::OsString::from(".");
-    name.push(path.file_name().unwrap_or_default());
-    name.push(".iridis-hex.tmp");
-    let tmp = dir.join(name);
-    let perms = fs::metadata(path).map(|m| m.permissions()).ok();
-    let written = (|| {
-        fs::write(&tmp, bytes)?;
-        if let Some(p) = perms {
-            let _ = fs::set_permissions(&tmp, p);
-        }
-        fs::File::open(&tmp)?.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-        // Rename refused (another process holds the file on Windows): write in place.
-        fs::write(path, bytes)?;
-    }
-    Ok(())
+    const OPTS: ide_write::Options = ide_write::Options::new("iridis-hex");
+    ide_write::write(path, bytes, &OPTS).map(|_| ())
 }
 
 /// Why only a tuple to copy is offered.
@@ -729,5 +712,70 @@ pub(crate) fn preview(old: &str, new: &str, edits: &[TextEdit]) -> Preview {
         after: new[after_range.clone()].to_owned(),
         after_range,
         inserted,
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::disallowed_macros)] // HOT-OK: tests only
+mod safety_tests {
+    use super::*;
+
+    /// VSC-02/03, JB-15 (ADR 1070): this writer goes through ide-write. A write that cannot
+    /// finish (RLIMIT_FSIZE in a child, standing in for a full disk) leaves the file; a
+    /// symbolic link is written through and kept; a read-only file is refused.
+    #[cfg(unix)]
+    #[test]
+    fn safe_write_full_disk_keeps_the_file() {
+        ide_write::fault::in_child(
+            "planner::plan::safety_tests::safe_write_full_disk_keeps_the_file",
+            || {
+                let d =
+                    std::env::temp_dir().join(format!("hh-safe-hex-full-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&d);
+                std::fs::create_dir_all(&d).unwrap();
+                let p = d.join("big.ex");
+                let original = vec![b'o'; 88_000];
+                std::fs::write(&p, &original).unwrap();
+                ide_write::fault::limit_file_size(32_768);
+                let text = "n".repeat(90_000);
+                let r = write_atomic(&p, text.as_bytes());
+                let now = std::fs::read(&p).unwrap();
+                let _ = std::fs::remove_dir_all(&d);
+                assert!(r.is_err(), "the write cannot fit");
+                assert!(now == original, "the file is now {} bytes", now.len());
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_write_symlink_and_read_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = std::env::temp_dir().join(format!("hh-safe-hex-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        let real = d.join("real/a.ex");
+        std::fs::write(&real, "old\n").unwrap();
+        let link = d.join("a.ex");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let text = "new\n".to_owned();
+        let r = write_atomic(&link, text.as_bytes());
+        assert!(r.is_ok());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new\n");
+        let ro = d.join("ro.ex");
+        std::fs::write(&ro, "ro\n").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let text = "changed\n".to_owned();
+        let r = write_atomic(&ro, text.as_bytes());
+        let now = std::fs::read_to_string(&ro).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(r.is_err(), "a read-only file is refused");
+        assert_eq!(now, "ro\n");
     }
 }

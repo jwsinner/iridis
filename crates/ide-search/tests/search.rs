@@ -451,3 +451,73 @@ fn replace_in_buffers_checks_the_version() {
         ConflictReason::BufferChanged { expected, found: Some(f) } if expected == snap.version.get() && f > expected
     ));
 }
+
+/// Plans replacing `foo` with `with` in `file` (one file, searched from disk).
+#[cfg(unix)]
+fn plan_one(d: &TempDir, file: &std::path::Path, with: &str) -> ReplacePlan {
+    let q = SearchQuery::literal("foo");
+    let files = [file.to_path_buf()];
+    let (_, batches, _) = run(&q, &files, d.path(), None, &[], one_thread());
+    let plan = ReplacePlan::new(&q.compile().unwrap(), with, &files, &targets(&batches), &[]);
+    assert!(plan.conflicts.is_empty());
+    plan
+}
+
+/// VSC-02 / JB-01 for Replace in Files: a closed file has no buffer to recover from, so a
+/// write that cannot finish (RLIMIT_FSIZE standing in for a full disk) must leave it whole.
+#[cfg(unix)]
+#[test]
+fn replace_on_a_full_disk_keeps_the_closed_file() {
+    ide_write::fault::in_child("replace_on_a_full_disk_keeps_the_closed_file", || {
+        let d = TempDir::new();
+        let original = "x = :foo\n".repeat(6_000);
+        let p = d.write("lib/big.ex", &original);
+        let plan = plan_one(&d, &p, "a_longer_name");
+        ide_write::fault::limit_file_size(32_768);
+        let err = plan.files[0].apply_to_disk(&p).unwrap_err();
+        assert_eq!(
+            err.reason,
+            ConflictReason::Io(std::io::ErrorKind::FileTooLarge)
+        );
+        let now = std::fs::read(&p).unwrap();
+        assert!(
+            now == original.as_bytes(),
+            "the file is now {} bytes",
+            now.len()
+        );
+        assert_eq!(std::fs::read_dir(d.path().join("lib")).unwrap().count(), 1);
+    });
+}
+
+/// VSC-03 / JB-08: a symlinked file is replaced through its link; the link stays.
+#[cfg(unix)]
+#[test]
+fn replace_through_a_symlink_keeps_the_link() {
+    let d = TempDir::new();
+    let real = d.write("shared/config.exs", "config :foo\n");
+    let link = d.path().join("config.exs");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let plan = plan_one(&d, &link, "bar");
+    plan.files[0].apply_to_disk(&link).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "config :bar\n");
+}
+
+/// JB-15: a write-protected file is refused, not replaced.
+#[cfg(unix)]
+#[test]
+fn replace_refuses_a_read_only_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = TempDir::new();
+    let p = d.write("lib/ro.ex", "foo\n");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let plan = plan_one(&d, &p, "bar");
+    let r = plan.files[0].apply_to_disk(&p);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "foo\n");
+    assert_eq!(r.unwrap_err().reason, ConflictReason::ReadOnly);
+}
