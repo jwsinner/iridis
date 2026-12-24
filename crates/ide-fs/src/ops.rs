@@ -107,6 +107,19 @@ pub fn move_to(from: &Path, to: &Path) -> io::Result<()> {
     rename_noreplace(from, to)
 }
 
+/// `a` and `b` name the same file. On Unix by device and inode, so a case-only rename of a
+/// non-ASCII name (`école.ex` to `École.ex` on APFS) is recognised too (VSC-23, ADR 1129);
+/// elsewhere by the canonical paths, which Windows returns in the on-disk case.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
 fn same_file(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => {
@@ -156,6 +169,49 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::testutil::TempDir;
+
+    /// VSC-23: case-only renames there and back, ASCII and not, with the contents kept.
+    /// On a case-insensitive file system (APFS's default, NTFS) the target "exists" as the
+    /// source itself; on Linux this is a plain rename. Run on the founder's Mac too.
+    #[test]
+    fn case_only_renames_go_there_and_back() {
+        let d = TempDir::new();
+        for (a, b) in [
+            ("foo.ex", "Foo.ex"),
+            ("école.ex", "École.ex"),
+            ("naïve.ex", "NAÏVE.ex"),
+        ] {
+            let f = create_file(d.path(), a).unwrap();
+            fs::write(&f, a).unwrap();
+            let there = rename(&f, b).unwrap();
+            let names = |d: &Path| -> Vec<String> {
+                fs::read_dir(d)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            };
+            assert!(
+                names(d.path()).contains(&b.to_owned()),
+                "{:?}",
+                names(d.path())
+            );
+            assert!(!names(d.path()).contains(&a.to_owned()));
+            let back = rename(&there, a).unwrap();
+            assert!(names(d.path()).contains(&a.to_owned()));
+            assert_eq!(fs::read_to_string(&back).unwrap(), a);
+            // A different file with a case-variant name is still never replaced.
+            let other = d.path().join(b);
+            if fs::symlink_metadata(&other).is_err() {
+                fs::write(&other, "other").unwrap();
+                assert_eq!(
+                    rename(&back, b).unwrap_err().kind(),
+                    io::ErrorKind::AlreadyExists
+                );
+                fs::remove_file(&other).unwrap();
+            }
+            fs::remove_file(&back).unwrap();
+        }
+    }
 
     #[test]
     fn create_rename_delete() {

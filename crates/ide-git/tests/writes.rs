@@ -996,3 +996,102 @@ fn one_hunk_stages_one_line_under_every_eol_setting() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// VSC-18 and ZED-30: a repository whose folder ends in a space, a file with non-ASCII and
+/// a space in its name under `core.quotepath=true` (git's default, which quotes such names
+/// in plain output), opened at a subfolder (an umbrella app's `apps/web`). Status, the
+/// diff, staging one line, blame and an amend whose message keeps its paragraphs and `#`
+/// lines all see the real name. The repository's own locale may be `C`: names are bytes.
+#[test]
+fn odd_names_and_a_project_below_the_root_work_end_to_end() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("hl-odd");
+    let name = "apps/web/lib/naïve café.ex";
+    let p = sb.repo("repo ends in space ", &[(name, "one\ntwo\nthree\n")]);
+    sb.git(&p, &["config", "core.quotepath", "true"]);
+    write_file(&p, name, "one\nTWO\nthree\nfour\n");
+    let repo = open(&p.join("apps").join("web"));
+    assert_eq!(
+        repo.info().workdir.canonicalize().unwrap(),
+        p.canonicalize().unwrap()
+    );
+    assert_eq!(status(&repo), vec![(name.to_owned(), ".M".to_owned())]);
+    let cli = sb.cli(&repo, false);
+    let cancel = Cancel::new();
+    let abs = p.join(name);
+    let diff = diff_file(
+        &repo,
+        &abs,
+        BaseSide::Index,
+        NewSide::Worktree,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(!diff.hunks().is_empty(), "the diff is not empty");
+    let mut sel = LineSelection::new();
+    sel.add_new(4);
+    write::stage_selection(&cli, &repo, &abs, &diff, &sel, &cancel).unwrap();
+    assert_eq!(
+        sb.git(&p, &["show", &format!(":{name}")]),
+        "one\ntwo\nthree\nfour\n"
+    );
+    let b = blame(&cli, name.as_bytes().into(), None, &cancel).unwrap();
+    assert_eq!(b.lines.len(), 4);
+    commit(&cli, &CommitRequest::new("Add four"), &cancel).unwrap();
+    let msg = "Subject\n\n# not a comment: kept\n\n\nbody after blank lines\n";
+    let mut req = CommitRequest::new(msg);
+    req.amend = true;
+    commit(&cli, &req, &cancel).unwrap();
+    // `-F` means git's `whitespace` cleanup unless `commit.cleanup` says otherwise (ADR
+    // 0814): `#` lines stay, runs of blank lines become one, as from the command line.
+    assert_eq!(
+        sb.git(&p, &["log", "-1", "--format=%B"]),
+        "Subject\n\n# not a comment: kept\n\nbody after blank lines\n\n"
+    );
+    assert_eq!(status(&repo), vec![(name.to_owned(), ".M".to_owned())]);
+}
+
+/// ZED-30: the diff of an untracked 512 MB file (sparse, so the test writes nothing) is
+/// "binary" and the file is not read: peak memory rises by less than 64 MB.
+#[test]
+fn a_huge_untracked_file_is_not_read_for_its_diff() {
+    if !git_available() {
+        return;
+    }
+    let sb = Sandbox::new("hl-huge");
+    let p = sb.repo("r", &[("a.txt", "a\n")]);
+    let big = p.join("dump.bin");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(512 << 20)
+        .unwrap();
+    let repo = open(&p);
+    let peak = || -> Option<u64> {
+        let s = std::fs::read_to_string("/proc/self/status").ok()?;
+        let l = s.lines().find(|l| l.starts_with("VmHWM:"))?;
+        l.split_whitespace().nth(1)?.parse().ok()
+    };
+    let before = peak();
+    let t0 = Instant::now();
+    let d = diff_file(
+        &repo,
+        &big,
+        BaseSide::Index,
+        NewSide::Worktree,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(d.is_binary());
+    eprintln!("diffed in {:?}", t0.elapsed());
+    // Status lists it without reading it either.
+    assert!(
+        status(&repo).iter().any(|(path, _)| path == "dump.bin"),
+        "{:?}",
+        status(&repo)
+    );
+    if let (Some(a), Some(b)) = (before, peak()) {
+        assert!(b.saturating_sub(a) < 64 << 10, "peak rose by {} kB", b - a);
+    }
+}

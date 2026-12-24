@@ -381,6 +381,11 @@ pub fn diff_file(
             Ok(FileDiff::compute(&old_bytes, &b, options))
         }
         NewSide::Worktree => {
+            // As for a base: past the size cap the file counts as binary and is not read,
+            // so an untracked 2 GB archive costs a stat, not 2 GB (ZED-30, ADR 1129).
+            if std::fs::metadata(abs).is_ok_and(|m| m.len() > crate::repo::MAX_BASE_BYTES) {
+                return Ok(FileDiff::binary());
+            }
             let mut b = match std::fs::read(abs) {
                 Ok(b) => b,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
