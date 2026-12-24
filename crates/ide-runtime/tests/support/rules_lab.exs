@@ -11,6 +11,13 @@
 #   mocked   what Rules.Mocked answers now
 #   reload   loads Rules.Plain's .beam again (after the test recompiled it)
 #   sources  a line inside a function of Enum and of Logger
+#   loopy    starts a process that loops in Rules.Loopy's code (a `receive` loop)
+#   loopy_stop  ends that loop
+#   loopy_disk  whether Rules.Loopy's loaded code is its .beam's
+#   work     a new process calls Rules.Loopy.work(1) and records the result
+#   work_result  the last recorded result of work
+#   fault_tick / fault_none  makes the debug agent's tick raise, or not (ADR 1312's hook)
+#   kill_agent  kills the debug agent (its guard resumes everyone and frees the slot)
 
 Code.put_compiler_option(:ignore_module_conflict, true)
 Code.compile_string("defmodule Rules.Mocked do\n  def who, do: :mock\nend\n")
@@ -41,6 +48,57 @@ run = fn line ->
       :code.soft_purge(Rules.Plain)
       {:module, Rules.Plain} = :code.load_file(Rules.Plain)
       %{reloaded: true}
+
+    ["loopy"] ->
+      :persistent_term.put(:loopy, Rules.Loopy.start())
+      %{loopy: true}
+
+    ["loopy_stop"] ->
+      pid = :persistent_term.get(:loopy)
+      ref = Process.monitor(pid)
+      send(pid, :stop)
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      after
+        5000 -> raise "the loop did not stop"
+      end
+
+      %{loopy: false}
+
+    ["loopy_disk"] ->
+      {:ok, {_, md5}} = :beam_lib.md5(:code.which(Rules.Loopy))
+      %{loopy_disk: Rules.Loopy.module_info(:md5) == md5}
+
+    ["work"] ->
+      spawn(fn -> :persistent_term.put(:loopy_result, Rules.Loopy.work(1)) end)
+      %{worked: true}
+
+    ["work_result"] ->
+      %{work_result: :persistent_term.get(:loopy_result, nil)}
+
+    ["fault_tick"] ->
+      :persistent_term.put({:iridis_dbg, :fault}, [:tick])
+      %{fault: true}
+
+    ["fault_none"] ->
+      :persistent_term.erase({:iridis_dbg, :fault})
+      %{fault: false}
+
+    ["kill_agent"] ->
+      agent = :erlang.whereis(:iridis_dbg)
+      ref = Process.monitor(agent)
+      Process.exit(agent, :kill)
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      end
+
+      # The guard frees the node's debugger slot once the agent is gone.
+      Stream.repeatedly(fn -> Process.sleep(10) end)
+      |> Enum.find(fn _ -> :erl_debugger.whereis() == :undefined end)
+
+      %{killed: true}
 
     ["sources"] ->
       # The line of the first expression of a function's first clause, from the module's

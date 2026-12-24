@@ -511,6 +511,10 @@ pub struct DebugSnapshot {
     pub features: Features,
     /// Mailboxes, callers, call histories, options and notices (DBG-07).
     pub beam: Arc<BeamState>,
+    /// Modules the last detach left instrumented, by name (`Elixir.Shop.Worker`): a
+    /// process still runs their original code; the engine gives them their disk code back
+    /// when it leaves it (ADR 1310). Empty again at the next attach.
+    pub left_instrumented: Arc<Vec<Box<str>>>,
 }
 
 impl DebugSnapshot {
@@ -798,7 +802,8 @@ pub(crate) enum Answer {
     Paused(PausedList),
     List(BreakpointList),
     Empty,
-    Detached,
+    /// DEBUG_DETACH, with the modules left instrumented (ADR 1310).
+    Detached(Vec<Box<str>>),
     Source(SourceCheck),
     Evaluated(EvalMsg),
     Value(TermPart),
@@ -830,6 +835,7 @@ pub(crate) struct Model {
     paused: Arc<Vec<Paused>>,
     stepping: Arc<Vec<Stepping>>,
     pending: Arc<Vec<PendingLoad>>,
+    left_instrumented: Arc<Vec<Box<str>>>,
     /// STEP_OPTIONS: the project root and opted-in packages.
     step_root: Option<Box<str>>,
     step_packages: Vec<Box<str>>,
@@ -889,6 +895,7 @@ impl Model {
             paused: Arc::new(Vec::new()),
             stepping: Arc::new(Vec::new()),
             pending: Arc::new(Vec::new()),
+            left_instrumented: Arc::new(Vec::new()),
             step_root: None,
             step_packages: Vec::new(),
             step_options_sent: false,
@@ -2287,8 +2294,9 @@ impl Model {
                     self.resolved(seq, &l.text, b);
                 }
             }
-            (Kind::Detach, Answer::Detached) => {
+            (Kind::Detach, Answer::Detached(left)) => {
                 self.state = LinkState::Detached;
+                self.left_instrumented = Arc::new(left);
                 self.clear_paused();
                 self.unarm_all();
                 self.queue.clear();
@@ -2506,6 +2514,9 @@ impl Model {
             });
         }
         self.pending = Arc::new(pend);
+        if !self.left_instrumented.is_empty() {
+            self.left_instrumented = Arc::new(Vec::new());
+        }
         self.dirty = true;
     }
 
@@ -2591,6 +2602,7 @@ impl Model {
                 Features::NONE
             },
             beam: self.beam.clone(),
+            left_instrumented: self.left_instrumented.clone(),
         })
     }
 

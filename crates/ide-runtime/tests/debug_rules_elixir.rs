@@ -1,7 +1,8 @@
 //! Hardening M (ADRs 1143, 1144): what the debug engine instruments, stale state, and
 //! connecting to named nodes, on a small Mix project with no dependencies, driven over the
 //! helper's channel with raw DEBUG requests (as `debug_elixir.rs`). Classes IEX-02, IEX-03,
-//! IEX-13, IEX-14, IEX-12 and ELS-04 (docs/testing/issue-mining/).
+//! IEX-13, IEX-14, IEX-12 and ELS-04 (docs/testing/issue-mining/). Hardening AD (ADRs 1310,
+//! 1312): a module left instrumented at detach, and a tick that raised.
 //!
 //! ```sh
 //! . ~/.local/iridis-toolchains/env.sh   # OTP 29 for the debugger
@@ -32,6 +33,7 @@ const DEBUG_INFO: u16 = 0x0301;
 const BREAKPOINT_SET: u16 = 0x0302;
 const BREAKPOINT_CLEAR: u16 = 0x0303;
 const CONTINUE: u16 = 0x0305;
+const DEBUG_DETACH: u16 = 0x0308;
 const EV_STOPPED: u16 = 0x0401;
 
 const RULES: &str = r#"defmodule Rules.LoadOnce do
@@ -58,6 +60,24 @@ end
 defmodule Rules.Mocked do
   def who do
     :real
+  end
+end
+
+defmodule Rules.Loopy do
+  def start do
+    spawn(fn -> loop() end)
+  end
+
+  defp loop do
+    receive do
+      :stop -> :ok
+      _ -> loop()
+    end
+  end
+
+  def work(n) do
+    z = n + 2
+    z * 3
   end
 end
 "#;
@@ -574,4 +594,220 @@ fn named_nodes_with_their_own_epmd_debug_five_times_in_a_row() {
     if let Ok(mut p) = e.sup.spawn(&epmd) {
         let _ = p.wait_timeout(Duration::from_secs(5));
     }
+}
+
+/// The atoms of the list at `k` (module names in a DETACH answer).
+fn atoms_at(t: &TermTree, k: &str) -> Vec<String> {
+    t.map_get(t.root(), k)
+        .map(|l| {
+            t.list(l)
+                .iter()
+                .filter_map(|n| t.as_atom(*n).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The modules of DEBUG_INFO's `pending` entries whose `op` is `restore`.
+fn pending_restores(t: &TermTree) -> Vec<String> {
+    t.map_get(t.root(), "pending")
+        .map(|l| {
+            t.list(l)
+                .iter()
+                .filter(|n| t.map_get(**n, "op").and_then(|o| t.as_atom(o)) == Some("restore"))
+                .filter_map(|n| {
+                    t.map_get(*n, "module")
+                        .and_then(|m| t.as_atom(m))
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl Vm {
+    fn bool(&mut self, cmd: &str, key: &str) -> bool {
+        let s = self.cmd(cmd);
+        atom_at(&s, s.root(), key) == "true"
+    }
+
+    /// Waits up to `within` for `cmd`'s `key` to be true.
+    fn becomes_true(&mut self, cmd: &str, key: &str, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        loop {
+            if self.bool(cmd, key) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// `work`, its stop at `at`, continue, and the result 9.
+    fn work_stops(&mut self, at: i64) -> bool {
+        self.cmd("work");
+        let Some(stop) = self.stopped(at, REQ) else {
+            return false;
+        };
+        self.continue_stop(&stop);
+        let deadline = Instant::now() + REQ;
+        loop {
+            let s = self.cmd("work_result");
+            if s.as_int(get(&s, s.root(), "work_result")) == Some(9) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Hardening AD, ADR 1310. A process runs a `receive` loop in Rules.Loopy's original code;
+/// a breakpoint is set and cleared there, and the debugger detaches: the restore waits for
+/// that process. Then:
+/// - a new session at once takes the module over (DEBUG_INFO lists it pending restore), and
+///   a breakpoint there is verified and stops (before: `unverified`, `stale_beam`, until the
+///   app restarted);
+/// - after more than 30 s (the old restorer's limit), the loop ends and the module gets its
+///   disk code back (before: it stayed instrumented for the VM's life);
+/// - the agent killed while a loop runs the original code: the next agent adopts the copy
+///   by its mark, the breakpoint stops, and the tick restores the disk code once the loop
+///   ends.
+///
+/// No process is killed or purged for any of it.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_module_left_instrumented_at_detach_is_taken_over_and_restored() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut bad: Vec<String> = Vec::new();
+    let mut check = |ok: bool, what: &str| {
+        println!("{} {what}", if ok { "ok  " } else { "FAIL" });
+        if !ok {
+            bad.push(what.to_owned());
+        }
+    };
+    let mut vm = launch("restore", None);
+    let at = line_of(RULES, "z = n + 2");
+    let bp = || bp_params("Elixir.Rules.Loopy", at);
+    vm.ok(DEBUG_INFO, &empty());
+    vm.cmd("loopy");
+    let set = vm.ok(BREAKPOINT_SET, &bp());
+    assert_eq!(verdict(&set).0, "verified");
+    let clear = vm.ok(BREAKPOINT_CLEAR, &bp());
+    assert_eq!(
+        atom_at(&clear, clear.root(), "restored"),
+        "pending",
+        "the loop runs the original code"
+    );
+    let detach = vm.ok(DEBUG_DETACH, &empty());
+    assert_eq!(atoms_at(&detach, "pending"), ["Elixir.Rules.Loopy"]);
+
+    // A new session at once: the restorer's module is the new agent's, pending restore.
+    let info = vm.ok(DEBUG_INFO, &empty());
+    check(
+        pending_restores(&info) == ["Elixir.Rules.Loopy"],
+        "the next session lists the module as pending restore",
+    );
+    let set = vm.ok(BREAKPOINT_SET, &bp());
+    println!("second session: {:?}", verdict(&set));
+    let verified = verdict(&set).0 == "verified";
+    check(
+        verified,
+        "a breakpoint in the module is verified in the next session",
+    );
+    if verified {
+        check(vm.work_stops(at), "and stops");
+    }
+    vm.ok(BREAKPOINT_CLEAR, &bp());
+    let detach = vm.ok(DEBUG_DETACH, &empty());
+    check(
+        atoms_at(&detach, "pending") == ["Elixir.Rules.Loopy"],
+        "the second detach leaves it pending again",
+    );
+
+    // Longer than the old restorer's 30 s; then the loop ends.
+    std::thread::sleep(Duration::from_secs(32));
+    check(
+        !vm.bool("loopy_disk", "loopy_disk"),
+        "still instrumented while the loop runs",
+    );
+    vm.cmd("loopy_stop");
+    let t = Instant::now();
+    let back = vm.becomes_true("loopy_disk", "loopy_disk", Duration::from_secs(5));
+    println!("disk code back {:?} after the loop ended", t.elapsed());
+    check(
+        back,
+        "the disk code is back once the loop ended, 32 s after the detach",
+    );
+
+    // The agent killed while a loop runs the original code: no restorer holds the copy.
+    vm.cmd("loopy");
+    vm.ok(DEBUG_INFO, &empty());
+    let set = vm.ok(BREAKPOINT_SET, &bp());
+    assert_eq!(verdict(&set).0, "verified");
+    vm.cmd("kill_agent");
+    let info = vm.ok(DEBUG_INFO, &empty());
+    assert!(pending_restores(&info).is_empty());
+    let set = vm.ok(BREAKPOINT_SET, &bp());
+    println!("after the agent was killed: {:?}", verdict(&set));
+    let verified = verdict(&set).0 == "verified";
+    check(verified, "the next agent adopts the copy by its mark");
+    if verified {
+        check(vm.work_stops(at), "and it stops");
+    }
+    let clear = vm.ok(BREAKPOINT_CLEAR, &bp());
+    println!(
+        "clear: restored => {}",
+        atom_at(&clear, clear.root(), "restored")
+    );
+    vm.cmd("loopy_stop");
+    check(
+        vm.becomes_true("loopy_disk", "loopy_disk", Duration::from_secs(5)),
+        "its tick restores the disk code once the loop ended",
+    );
+    vm.ok(DEBUG_DETACH, &empty());
+    assert!(bad.is_empty(), "failed: {bad:?}");
+}
+
+/// Hardening AD, ADR 1312: the agent's 1 s tick raises (the test-only fault hook) for a few
+/// seconds. Afterwards it still runs: a breakpoint module recompiled on disk and reloaded
+/// is re-instrumented and stops in the new code. Before, the first raise stopped the tick
+/// for the session, and the reloaded module ran without its breakpoint.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_tick_that_raised_keeps_ticking() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("tick", None);
+    vm.ok(DEBUG_INFO, &empty());
+    let at = line_of(RULES, "y = x + 1");
+    let set = vm.ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.Plain", at));
+    assert_eq!(verdict(&set).0, "verified");
+    vm.cmd("fault_tick");
+    std::thread::sleep(Duration::from_millis(2500));
+    vm.cmd("fault_none");
+    let p = project();
+    std::fs::write(
+        p.dir.join("lib/rules.ex"),
+        RULES.replace("    y * 10", "    y * 100"),
+    )
+    .unwrap();
+    mix(&p.dir, &["compile"]);
+    vm.cmd("reload");
+    std::thread::sleep(Duration::from_millis(2000));
+    vm.cmd("call");
+    let stop = vm.stopped(at, REQ);
+    std::fs::write(p.dir.join("lib/rules.ex"), RULES).unwrap();
+    mix(&p.dir, &["compile"]);
+    let stop = stop.expect("the reloaded module stops: the tick re-instrumented it");
+    vm.continue_stop(&stop);
+    vm.result_becomes(200);
+    vm.ok(BREAKPOINT_CLEAR, &bp_params("Elixir.Rules.Plain", at));
 }

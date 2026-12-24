@@ -716,7 +716,7 @@ pub struct ContinuedMsg {
 }
 
 /// A DEBUG_DETACH answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Detached {
     /// Processes resumed.
     pub resumed: u64,
@@ -724,6 +724,10 @@ pub struct Detached {
     pub restored: u64,
     /// Modules whose restore waits for old code.
     pub pending: u64,
+    /// Their names (`Elixir.Shop.Worker`; at most [`Limits::max_list`], each cut to
+    /// [`Limits::max_text`]): they stay instrumented until the processes that still run
+    /// their original code leave it (ADR 1310).
+    pub left: Vec<Box<str>>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -982,6 +986,14 @@ pub fn detached(payload: &[u8], lim: &Limits) -> Result<Detached, DecodeError> {
     let t = tree(payload, lim)?;
     let r = t.root();
     let count = |k| t.map_get(r, k).map_or(0, |n| t.list(n).len() as u64);
+    let left = t.map_get(r, "pending").map_or_else(Vec::new, |n| {
+        t.list(n)
+            .iter()
+            .take(lim.max_list)
+            .filter_map(|m| t.as_atom(*m))
+            .map(|m| lossy(m.as_bytes(), lim.max_text))
+            .collect()
+    });
     Ok(Detached {
         resumed: t
             .map_get(r, "resumed")
@@ -989,6 +1001,7 @@ pub fn detached(payload: &[u8], lim: &Limits) -> Result<Detached, DecodeError> {
             .map_or(0, |i| i.max(0) as u64),
         restored: count("restored"),
         pending: count("pending"),
+        left,
     })
 }
 

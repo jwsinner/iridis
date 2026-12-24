@@ -1156,6 +1156,7 @@ fn empty_snapshot() -> DebugSnapshot {
         last_error: None,
         features: ide_debug::features::Features::NONE,
         beam: Arc::new(Default::default()),
+        left_instrumented: Arc::new(Vec::new()),
         watches: Arc::new(Vec::new()),
         logs: Arc::new(std::collections::VecDeque::new()),
         evaluation: ide_debug::model::EvalGate::Untrusted,

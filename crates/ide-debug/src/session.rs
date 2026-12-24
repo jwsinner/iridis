@@ -848,7 +848,7 @@ fn answer(kind: Kind, payload: &[u8], lim: &Limits) -> Result<Answer, CommandErr
         Kind::Frames(_) => decode::frames(payload, lim).map(Answer::Frames),
         Kind::Paused => decode::paused_list(payload, lim).map(Answer::Paused),
         Kind::List => decode::breakpoint_list(payload, lim).map(Answer::List),
-        Kind::Detach => decode::detached(payload, lim).map(|_| Answer::Detached),
+        Kind::Detach => decode::detached(payload, lim).map(|d| Answer::Detached(d.left)),
         Kind::ModulesChanged | Kind::Source(_) => Ok(Answer::Empty),
         Kind::Evaluate(..) | Kind::Watches(..) => {
             decode::evaluated(payload, lim).map(Answer::Evaluated)
