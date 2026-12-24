@@ -1693,6 +1693,26 @@ Report any step that fails, with a screenshot.
    "Expert: ready"; Go to Definition works in both. `~/Library/Caches/expert` holds an
    `iridis-engine.lock` file.
 
+## Review of batches W and V (hardening Y)
+
+Batch Y fixed the review of batches W and V (ADRs 1260–1264). Linux runs these in tests
+and the `new-project` journey; these need a Mac. Report any step that fails, with a
+screenshot.
+
+1. **The keyboard after adding a dependency.** In a new project, add `jason` from
+   Packages (Preview Change, Apply). As soon as the fetch panel shows, press ⌘P, type
+   `test`, press ↩ and type a letter: the test file opens and the letter goes into it.
+   Repeat three times (Remove the dependency in between), once while the Mac is busy
+   (a build in Terminal).
+2. **Expert's engine comes back by itself.** With a project open and "Expert: ready", find
+   the two `beam.smp` processes Expert runs in Activity Monitor and quit the newer one (the
+   engine node; Force Quit). Within a few seconds the status bar shows Expert's work, then
+   "Expert: ready" again (never stuck on "engine failed" while it works), and Go to
+   Definition works without Restart Expert.
+3. **A second window while the first's engine start hangs.** Hard to stage: if you ever see
+   "Expert: waiting for another window" for more than about 2 minutes with no Expert work
+   in the first window, report it with both windows' logs.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

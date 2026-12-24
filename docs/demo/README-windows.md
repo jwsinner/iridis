@@ -2132,6 +2132,24 @@ Report any step that fails, with a screenshot.
    "Expert: waiting for another window" until the first's engine has started, then
    "Expert: ready"; Go to Definition works in both.
 
+## Review of batches W and V (hardening Y)
+
+Batch Y fixed the review of batches W and V (ADRs 1260–1264). Linux runs these in tests
+and the `new-project` journey; these need Windows. Report any step that fails, with a
+screenshot.
+
+1. **The keyboard after adding a dependency.** In a new project, add `jason` from
+   Packages (Preview Change, Apply). As soon as the fetch panel shows, press Ctrl+P, type
+   `test`, press Enter and type a letter: the test file opens and the letter goes into it.
+   Repeat three times (Remove the dependency in between), once while the PC is busy.
+2. **Expert's engine comes back by itself.** With a project open and "Expert: ready", end
+   the newer of Expert's two `erl.exe` processes in Task Manager (the engine node). Within
+   a few seconds the status bar shows Expert's work, then "Expert: ready" again, and Go to
+   Definition works without Restart Expert.
+3. **Where the engine lock lives.** With a project open, `%LOCALAPPDATA%\expert\Cache`
+   holds `iridis-engine.lock` (Erlang's cache folder; with `LOCALAPPDATA` unset Expert and
+   Iridis both use `%APPDATA%\expert\Cache`).
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

@@ -80,9 +80,10 @@ Refresh Project asks first when it would cut something short: a terminal running
 command, the app or IEx, a test run, the debugger or a dependency fetch. The question names
 what ends, and Cancel keeps it all; with nothing running it refreshes at once. When two
 windows start Expert together, the second waits for the first's engine build ("Expert:
-waiting for another window") instead of breaking it. If Expert's engine does fail to start,
-the status bar says "Expert: engine failed. Restart?" rather than "ready", and a click
-restarts it.
+waiting for another window") instead of breaking it, for at most about 2 minutes if the
+first one's start stops making progress. If Expert's engine does fail to start, the status
+bar says "Expert: engine failed. Restart?" rather than "ready", and a click restarts it;
+when Expert brings its engine back by itself, the status goes back to ready.
 
 ### Headline features
 

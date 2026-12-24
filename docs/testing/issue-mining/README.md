@@ -166,6 +166,17 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | JB-25 (folders of nested repositories) | Exposed (`.worktrees/b` where git lists `.worktrees/`), fixed (ADR 1162) | `ide-git/tests/status_parity.rs::folders_holding_only_nested_repositories_collapse_as_git_does` |
 | ELS-10 (concurrent PLT builds) | Exposed (two first runs built the shared PLTs at once, into the same files), fixed for Iridis's own runs (ADR 1163); a terminal `mix dialyzer` is not covered | `lint::tests::the_shared_plts_are_done_once_the_project_plt_is_worked_on`; gated `ide-mix/tests/lint.rs::two_first_runs_build_the_shared_plts_once` |
 
+### Batch Y verdicts (review of batches W and V)
+Every finding was verified first, and each was Exposed. "Main" is main's code (d283bc0) with only this branch's test hooks (the engine times in the session options, `Event::EngineRecovered`, the journey's slow-open switch).
+
+| Finding | Verdict after batch Y | Test (how it failed on main) |
+|---|---|---|
+| Y-1 (a hung engine start holds the per-user engine lock 10 min; Expert's own engine restart is not covered) | Exposed (Expert 0.2.6 restarts its engine node in-process on `{:nodedown, _}`, read from its release), fixed (ADR 1260) | `ide-lsp` `tests::a_hung_engine_start_lets_the_lock_go` (main: "timed out waiting for ready"), `tests::an_engine_restart_in_the_same_expert_takes_the_lock_again` (main: "timed out waiting for the second session waits"), `tests::a_working_engine_start_keeps_the_lock`; gated `expert.rs::two_experts_build_one_engine_cache_in_turn` |
+| Y-2 ("engine failed" never clears while the same Expert runs) | Exposed, fixed (ADR 1261) | `tests::a_failed_engine_that_starts_again_is_reported_running` (main: "timed out waiting for the engine runs again") |
+| Y-3 (a panicking settings change loses every change written with it) | Exposed, fixed (ADR 1262) | `settings::tests::a_panicking_change_loses_only_itself` (main: no `settings.txt` written, `NotFound`) |
+| Y-4 (focus left on a view that is never drawn) | Exposed: the lead's `new-project` failure ("aux=\"fetch\" focus=\"unrendered\" active=…/mix.exs"), reproduced every time with the journey's `IRIDIS_JOURNEY_SLOW_OPEN_MS=300`; the picker never opened (Ctrl+P went nowhere), not a separate bug; fixed (ADR 1264) | journey `new-project` (main 2 of 2 failed with the lead's state, load 7–8); `focus_lost_tests::a_focused_handle_still_not_drawn_a_frame_later_is_lost` |
+| Y-5 (`hidepid` missed on non-UTF-8 `/proc/mounts`; a relative `XDG_CACHE_HOME`) | Exposed, fixed (ADR 1263); Erlang's `basedir` does take a relative `XDG_CACHE_HOME` as it is (checked with OTP 29) | `unseen::tests::mounts_that_are_not_utf8_are_still_read`, `a_read_cut_inside_a_character_keeps_the_lines_before` (main: `Host.text` gave `None`); `engine::tests::the_cache_folder_is_erlangs_user_cache` (main asserted `~/.cache/expert` for `XDG_CACHE_HOME=rel`) |
+
 ### Batch W verdicts (review of batches P and S)
 Every finding was verified first, and each was Exposed. "Main" is main's code with only this branch's test hooks (the probe's disk-read counts, the slow-read file, the journey steps).
 
