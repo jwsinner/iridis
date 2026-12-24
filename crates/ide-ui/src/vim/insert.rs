@@ -215,7 +215,12 @@ fn replaced_end(t: &Text, at: usize, text: &str) -> usize {
         n += super::text::str_clusters(p);
     }
     let e = t.line_end(t.line_of(at));
-    let mut hi = at.min(e);
+    // Past that line's end (on the empty line after the text's last line break) nothing is
+    // replaced: never an edit that ends before it starts (hardening AL).
+    if at >= e {
+        return at;
+    }
+    let mut hi = at;
     for _ in 0..n {
         if hi >= e {
             break;
@@ -223,6 +228,21 @@ fn replaced_end(t: &Text, at: usize, text: &str) -> usize {
         hi = t.next(hi);
     }
     hi
+}
+
+/// `'.` after a count's copies, the last of which is `piece` and ends at `end`: where the
+/// last copy's last line begins, or its line break when it ends in one (`3ia<CR>`). Vim
+/// 9.1's place, as a program (hardening AL, ADR 1394).
+fn last_copy_mark(end: usize, piece: &str) -> usize {
+    let start = end - piece.len();
+    match piece.rfind('\n') {
+        Some(i) if i + 1 == piece.len() => {
+            let i = if piece[..i].ends_with('\r') { i - 1 } else { i };
+            start + i
+        }
+        Some(i) => start + i + 1,
+        None => start,
+    }
 }
 
 /// An unmodified cursor key in insert mode: it starts a new undo step
@@ -254,6 +274,8 @@ impl Vim {
     /// mapping, not a key insert mode takes). The adapter lets it through untouched, so
     /// typing costs what it costs with Vim off.
     pub fn passthrough(&mut self, key: Key, text: &Rope) -> bool {
+        // A key the user typed: a tab switch from here is not `<C-o>`'s (ADR 1395).
+        self.ctrl_o_left = false;
         if self.mode != Mode::Insert || !self.queue.is_empty() || !self.held.is_empty() {
             return false;
         }
@@ -288,10 +310,14 @@ impl Vim {
     /// it: the insert starts again once they have run, not before them, where they would be
     /// typed as text (hardening AH, ADR 1357). Call before queueing them at the front, with
     /// `at` 0, or after, with `at` the index past them.
-    pub(super) fn queue_ctrl_o_end(&mut self, at: usize) {
+    pub(super) fn queue_ctrl_o_end(&mut self, at: usize, macro_run: bool) {
         if !self.return_to_insert {
             return;
         }
+        // Counted with what it ends (hardening AL, ADR 1393).
+        let replace = self.insert.as_ref().is_some_and(|s| s.replace);
+        self.ctrl_o_frames
+            .push(super::engine::CtrlOFrame { replace, macro_run });
         self.queue.insert(
             at.min(self.queue.len()),
             Input {
@@ -409,7 +435,7 @@ impl Vim {
         }
         keys.extend(dot.keys.iter().copied());
         keys.push(DOT_END);
-        self.queue_ctrl_o_end(0);
+        self.queue_ctrl_o_end(0, false);
         self.dot_insert = dot.insert.clone();
         self.replaying_dot = true;
         for (i, k) in keys.into_iter().enumerate() {
@@ -481,6 +507,9 @@ impl Vim {
                     self.split_insert(ctx);
                     self.mode = Mode::Normal;
                     self.return_to_insert = true;
+                    // Its command is done when the markers queued from here have run, not
+                    // an outer run's (hardening AL, ADR 1393).
+                    self.ctrl_o_base = self.ctrl_o_frames.len();
                     if let Some(s) = &mut self.insert {
                         s.one_command = true;
                     }
@@ -911,6 +940,8 @@ impl Vim {
         let mut cursor = self.cursor.min(t.len());
         // Esc's cursor: one cluster back from the end of what went in last.
         let mut back = None;
+        // Where a count's last copy begins, for `'.`.
+        let mut last_copy = None;
         if s.count > 1 && !rec.text.is_empty() {
             let piece = format!("{}{}", s.repeat_prefix, rec.text);
             let copies = piece.repeat(s.count - 1);
@@ -934,6 +965,9 @@ impl Vim {
             self.edit(ctx, at..hi, copies.clone());
             cursor = at + copies.len();
             back = Some(t.back_from_insert(at, hi, &copies));
+            if !replace {
+                last_copy = Some(last_copy_mark(cursor, &piece));
+            }
         }
         if let Some(b) = s.block
             && rec.back == 0
@@ -951,8 +985,13 @@ impl Vim {
             .is_some_and(|c| c.steps + c.observed > 0)
             || !rec.text.is_empty();
         // The last change's place: the last character put in, or where the insert stopped
-        // when it put in none; none when it changed nothing (`:help '.`; ADR 1355).
-        let mark = changed.then_some(if rec.text.is_empty() { cursor } else { back });
+        // when it put in none; none when it changed nothing (`:help '.`; ADR 1355). After a
+        // count's copies, the start of the last one (hardening AL, ADR 1394).
+        let mark = changed.then_some(if rec.text.is_empty() {
+            cursor
+        } else {
+            last_copy.unwrap_or(back)
+        });
         self.end_insert(ctx, &t, cursor, back, s.block, mark);
         if !self.replaying_dot
             && let Some((keys, count)) = self.pending_dot.take()
@@ -1031,16 +1070,25 @@ impl Vim {
             }
             lo = t.prev(lo);
         }
+        let replace = self.mode == Mode::Replace;
+        // Replace mode never replaces a line break: on a shorter line the text goes on past
+        // its end (`:help R`), so the line break and the line after it stay (hardening AL,
+        // ADR 1390).
+        let stop = if replace {
+            t.line_end(t.line_of(c))
+        } else {
+            t.len()
+        };
         let mut hi = c;
         for _ in 0..rec.fwd {
-            if hi >= t.len() {
+            if hi >= stop {
                 break;
             }
             hi = t.next(hi);
         }
-        let replace = self.mode == Mode::Replace;
+        let piece = format!("{}{}", s.repeat_prefix, rec.text);
         let text = if s.count > 1 {
-            let copies = format!("{}{}", s.repeat_prefix, rec.text).repeat(s.count - 1);
+            let copies = piece.repeat(s.count - 1);
             // `3R`: the copies replace what follows too (`:help R`; ADR 1354).
             if replace {
                 hi = replaced_end(&t, hi, &copies);
@@ -1073,7 +1121,14 @@ impl Vim {
             Some(_) => t.back_from_insert(c, c, &text),
             None => t.back_from_insert(lo, hi, &text),
         };
-        let mark = changed.then_some(if text.is_empty() { end } else { back });
+        let mark = changed.then_some(if text.is_empty() {
+            end
+        } else if s.count > 1 && !replace && simple_block.is_none() && !rec.text.is_empty() {
+            // After a count's copies, the start of the last one (ADR 1394).
+            last_copy_mark(end, &piece)
+        } else {
+            back
+        });
         self.end_insert(ctx, &t, end, back, simple_block, mark);
         if for_macro {
             if !self.replaying_dot

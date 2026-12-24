@@ -457,8 +457,9 @@ impl Vim {
                 let text = reg.text.repeat(count);
                 self.edit(ctx, at..at, text.clone());
                 // After `<C-o>`, the insert goes on after the text, as `gp` leaves the caret
-                // (`:help i_CTRL-O`; hardening AH, ADR 1350).
-                let c = if gp || self.return_to_insert {
+                // (`:help i_CTRL-O`; hardening AH, ADR 1350); before text with a line break,
+                // where the put leaves the caret (hardening AL, ADR 1392).
+                let c = if gp || (self.return_to_insert && !text.contains('\n')) {
                     at + text.len()
                 } else if text.contains('\n') {
                     at
