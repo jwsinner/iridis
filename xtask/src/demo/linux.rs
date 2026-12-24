@@ -317,11 +317,15 @@ impl Identity {
                     *h == s
                 }
             });
-            if s.len() > 1 && !seen {
+            // `C:` or `/c` alone would match everywhere.
+            if s.len() > 3 && !seen {
                 homes.push(s);
             }
         };
         for h in [Some(home), short].into_iter().flatten() {
+            if h.trim_end_matches(['/', '\\']).len() < 4 {
+                continue; // a drive or file-system root
+            }
             add(h.to_owned());
             if windows {
                 let slash = h.replace('\\', "/");
@@ -1724,6 +1728,8 @@ mod tests {
             ]
         );
         // A Unix home with a space, in a URI.
+        // A drive root as the profile is not searched: it would match everywhere.
+        assert!(Identity::new(r"C:\", "x").homes.is_empty());
         let unix = Identity::new("/home/first last", "flast");
         assert_eq!(unix.homes, ["/home/first last", "/home/first%20last"]);
         assert_eq!(

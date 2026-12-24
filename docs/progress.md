@@ -4162,3 +4162,38 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Screenshots (f6278f0):** an OCR pass over all 350 committed screenshots, at 2× scale, found the build machine's home folder in six (the toolchain panel, the About dialog, two terminal views, one printing the shell's PATH). The paths are painted over; nothing else in the images changed.
 - **Release notes:** demo-latest's "Reporting issues" now points at the public issue tracker, not "the private repository".
 - **Guard (ADR 1235):** `cargo xtask check-private` fails if any tracked file holds this machine's home folder or user name (2,564 files clean; it finds all three traces in the old htop capture). It joins the checks every batch runs, and the batch brief now says to record terminal captures in a clean container and to look at every screenshot before committing it.
+
+## 2026-12-24 — WX-02: privacy scan precision and a reproducible Windows cross-build (ADRs 1236–1238)
+
+- **Why:** a read-only review of WX-01 and `check-private` (ADR 1235) found three faults. The scan blocked Windows users whose names are ordinary words and missed some forms of the home folder. The cross-build's downloads were not pinned, and ARM64 hosts failed obscurely. The native Windows checks gave wrong messages in four cases.
+- **1. Privacy scan (ADR 1236, `linux.rs`, `check_private.rs`):** case is folded only for a Windows home folder.
+  - A Windows user name counts only after `\` (`DESKTOP-1\name`, `D:\name\…`) or before `@` and a machine name (Git Bash's prompt, not an e-mail address). A Unix login stays an exact-case whole word: the old htop capture holds it only between spaces.
+  - New home forms: `file://` URIs (`c%3A/Users/First%20Last`), Git Bash (`/c/Users/…`) and the 8.3 name (`GetShortPathNameW`, Windows only). An `Identity` carries them to every caller.
+  - All needles are found in one pass, using a table of their first bytes.
+  - `check-private --file <path>` scans given files. A failure says how to check the home folder alone when the user name is an ordinary word.
+  - **Failing on main:** `Mark` in `E20: Mark not set` and `alex` in `Alex Crichton`, 1 hit each. The `file:///c%3A/…` URI, 0 hits. On this repository with `HOME='C:\Users\<name>' USER=<name>`, main reported 417 traces for Mark, 171 for Will, 357 for Rust and 75 for Grace. Now there are none, also for Test, John, Emma and 9 more names. Bob and jdoe still hit: test data holds `C:\Users\Bob` and `C:\Users\jdoe`.
+  - **Still caught:** `check-private --file` on the old htop capture (`git show 9061386:…/htop.bin`) reports its 5 places. The repository is clean (2,566 files).
+- **2. Pins (ADR 1237, `windows-cross.Dockerfile`, `mod.rs`):**
+  - `FROM ubuntu:24.04@sha256:534baea6…`: the local index digest, the same root layer as the spike and WX-01 images.
+  - The nine LLVM 18 packages at `1:18.1.3-1ubuntu1`, the versions in both earlier images.
+  - `XWIN_VERSION=17`, `XWIN_CRT_VERSION=14.44.17.14` and `XWIN_SDK_VERSION=10.0.26100`, from the `xwin/DONE` of the cache the published zip was built with.
+  - A cache whose `DONE` names other versions is refused, since cargo-xwin would reuse it silently.
+  - A non-Linux host, or a non-x86_64 one with the default image, is refused before anything starts. The Dockerfile checks `uname -m` too.
+  - New image tag: `iridis-windows-cross:697064e6e37b`.
+  - **Failing on main:** `the_cross_build_image_pins_its_base_and_compiler` ("base not pinned by digest").
+- **3. Native checks (ADR 1238, `msvc.rs`):**
+  - `vswhere` gets `-prerelease`. A second query tells "no installation" from "installed without C++".
+  - `rustc -vV`'s host is checked before `rustup target add`: GNU and 32-bit hosts are refused with `rustup set default-host x86_64-pc-windows-msvc`.
+  - An ARM64 host also needs an ARM64-targeting `link.exe` (the message names the component and the x64-toolchain alternative).
+  - The Build Tools text follows only problems that Build Tools fixes.
+  - The checks are pure functions tested with fake inputs. **Failing on main:** each change was put back to main's behaviour in turn, and its test failed: no `-prerelease`, main's one message, GNU accepted, no ARM64 check, help always appended.
+- **Verified on Linux:** a full `cargo xtask demo windows` (177d9fc, new target dir, the new image built by this code, and an empty `XWIN_CACHE_DIR` so cargo-xwin downloaded the pinned CRT/SDK: 1.2 GB, 51 s). It took 6 min 10 s in all (compile 4 min 17 s; load 3.9 at the start, 26 at the end).
+  - The fresh download's `DONE` list and every file of `crt/lib/x86_64`, `sdk/lib/{um,ucrt}/x86_64`, `crt/include` and `sdk/include` match the Dec 18 cache byte for byte.
+  - `demo check --reference` the published exe (9894c4f): the same 36 DLLs, shaders byte-identical, same manifest, no privacy warning, and the user name 0 times. The size is 76,398,080 vs 76,301,312 bytes (1.00x); 9 commits to `crates/` since 9894c4f account for it.
+- **Perf:** `check-private` (debug xtask, as `cargo xtask` builds it), paired and alternating. With a Windows identity: main 4.1–4.7 s, now 1.7–1.8 s (load 5.6–6.6). With this machine's identity: main 1.5–1.8 s, now 0.48–0.50 s (load 6.3–6.9). No app change.
+- **Checks:** fmt; xtask clippy `-D warnings`, on the host and with `cargo xwin clippy --target x86_64-pc-windows-msvc --all-targets`; xtask tests 134 (123 + 11); workspace without ide-ui 1,385 passed (main 1,374 + 11), 0 failed, 146 ignored; `check-private`; check-budgets (51); check-hot; known-limitations (no change) and `--check`; deny; check-macos. No app code changed, so ide-ui tests, journeys and crash cases were not run.
+- **Not done:**
+  - A Unix login that is an ordinary word (`mark`: 297 traces here) still gives false hits. The bare word is the only trace in a capture like htop's. The message says how to check the home folder alone.
+  - A Windows user name written bare (`by Mark`) is no longer found. Its profile path still is.
+  - ARM64 Linux cross-builds need `--host` or their own image (no aarch64 cargo-xwin is pinned).
+  - The Preview, GNU-host and ARM64 checks have not run on Windows ("Checks added by WX-02" in README-windows.md).

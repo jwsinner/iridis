@@ -1,6 +1,6 @@
 # 1235 — `cargo xtask check-private`: no tracked file holds the build machine's home folder or user name
 
-**Status:** accepted
+**Status:** accepted. Amended by ADR 1236 (a Windows user name counts only where it names the account; more home forms; `--file`).
 **Date:** 2026-12-24 · **Decided by:** lead, under spec §13.0 (founder: "clean up any privacy issues" after making the repo public) · **Related:** ADR 1211
 
 ## Context

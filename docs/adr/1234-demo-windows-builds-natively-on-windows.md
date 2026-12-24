@@ -1,6 +1,6 @@
 # 1234 — On Windows, `demo windows` is a native MSVC build that checks its prerequisites first
 
-**Status:** accepted
+**Status:** accepted. Amended by ADR 1238 (Preview installs, GNU and ARM64 hosts, when the Build Tools help shows) and ADR 1236 (the privacy scan's Windows user name and home forms).
 **Date:** 2026-12-24 · **Decided by:** implementing agent for ticket WX-01, under spec §13.0 (founder decision: the person building the zip will most likely have cloned the public repo onto Windows) · **Tickets:** WX-01 · **Related:** ADRs 0280, 0281, 1211, 1233
 
 ## Context

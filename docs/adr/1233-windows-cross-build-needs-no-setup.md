@@ -1,6 +1,6 @@
 # 1233 — The Linux cross-build of the Windows demo needs only Docker and rustup: shaders committed, image built from a Dockerfile, cargo-xwin in the image
 
-**Status:** accepted. Amends ADR 0280 (it now commits the shaders, its option G).
+**Status:** accepted. Amends ADR 0280 (it now commits the shaders, its option G). Amended by ADR 1237: the base image, LLVM and the MSVC CRT/SDK are now pinned, and other hosts are refused.
 **Date:** 2026-12-24 · **Decided by:** implementing agent for ticket WX-01, under spec §13.0 · **Tickets:** WX-01 · **Related:** ADRs 0280, 0281, 1210, 1211, 1234
 
 ## Context
