@@ -119,9 +119,13 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
 - **Commands:** no `:normal`, `:g` or `:sort`.
 - **Folds:** `zR` and `zM` work. `za`, `zc` and `zo` do not.
 - **Command line:** you cannot move the cursor in it with Left and Right.
-- **Insert mode:** `Ctrl-o` at the end of a line leaves the cursor after the last
-  character, so a motion after it starts one character further right than in Vim. After an
-  arrow key or `Ctrl-o` in Replace mode, `.` replaces as `R` does; Vim's inserts.
+- **Insert mode:**
+  - after an arrow key or `Ctrl-o` in Replace mode, `.` replaces as `R` does; Vim's inserts;
+  - `Ctrl-o .` repeats the text typed before `Ctrl-o`; Vim's repeats the change before the
+    insert.
+- **Undo:** after a change that ends as it began (typing, then Backspace over all of it),
+  `u` takes back the change before it; in Vim the first `u` takes back the empty change.
+  `Ctrl-r` right after such a change can bring back its first step.
 - **Block cursor:** it does not show on an empty line. The mode badge still says NORMAL.
 - **Ctrl keys:** these stay the IDE's: `Ctrl-q`, `Ctrl-p`, `Ctrl-n`, `Ctrl-s`, `Ctrl-c`,
   `Ctrl-z`, the other Ctrl chords Vim mode does not take, and any Ctrl key you bind to an
