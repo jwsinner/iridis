@@ -2,6 +2,8 @@
 //!
 //! - `cargo xtask matrix`: render `capabilities/matrix.toml` to `capabilities/matrix.md`.
 //! - `cargo xtask matrix --check`: fail if the rendered file is out of date.
+//! - `cargo xtask check-private`: fail if a tracked file holds this machine's home folder or
+//!   user name (the repository is public).
 //! - `cargo xtask check-hot`: fail if a hot crate's `clippy.toml` differs from
 //!   `perf/hot-clippy.toml` (tickets.md §3.4).
 //! - `cargo xtask helper [--check]`: compile the runtime helper (`helper/src`) with OTP 27
@@ -34,6 +36,7 @@ use std::process::ExitCode;
 use serde::Deserialize;
 
 mod check_macos;
+mod check_private;
 mod demo;
 mod fixtures;
 mod journeys;
@@ -258,6 +261,7 @@ const USAGE: &str = "usage: cargo xtask <command>
 
   matrix [--check]           render (or check) capabilities/matrix.md
   check-hot                  hot crates carry perf/hot-clippy.toml
+  check-private              no tracked file holds this machine's home folder or user name
   helper [--check]           rebuild (or check) helper/ebin with OTP 27 erlc ($ERLC or PATH)
   bench instr [opts]         instruction counts, head vs base (fails > 1%)
   bench wall [opts]          wall-clock micro-benchmarks, head vs base (fails > 5%, significant)
@@ -650,6 +654,7 @@ fn main() -> ExitCode {
     let result = match (cmd.as_str(), sub.as_str()) {
         ("matrix", _) => matrix(a.rest.iter().any(|x| x == "--check")),
         ("check-hot", _) => check_hot(),
+        ("check-private", _) => check_private::cmd(&a.rest),
         ("helper", _) => helper(a),
         ("bench", k @ ("instr" | "wall")) => bench_cmd(k, a),
         ("perf", s) => perf_cmd(s, a),

@@ -4156,3 +4156,9 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Merge:** batch Z branched from 148ed63, before batches X, Y and WX-01. Its shared code (`editor/mod.rs`: the Vim hook gets `cx`; `xtask/src/journeys/alpha.rs`: the vim-mode click step) merged without conflicts; the ADR index, both demo READMEs and progress.md kept both sides, and the issue-mining batch table gained a row for Z.
 - **Combined-tree checks:** fmt, check-budgets (51), xtask tests (123), check-hot, known-limitations `--check`, deny and helper `--check` pass. Workspace 1,374 passed, 0 failed, 146 ignored. ide-ui clippy, both, clean; ide-ui 415 passed, 2 ignored. Journeys 19/19 and crash cases 11/11, each with redaction. Windows xwin clippy for ide-ui and xtask: clean.
 - **Next:** an independent read-only review of X and Y is running; Z and WX-01 get theirs after.
+
+## 2026-12-24 — Lead: privacy cleanup finished; `check-private` (ADR 1235)
+
+- **Screenshots (f6278f0):** an OCR pass over all 350 committed screenshots, at 2× scale, found the build machine's home folder in six (the toolchain panel, the About dialog, two terminal views, one printing the shell's PATH). The paths are painted over; nothing else in the images changed.
+- **Release notes:** demo-latest's "Reporting issues" now points at the public issue tracker, not "the private repository".
+- **Guard (ADR 1235):** `cargo xtask check-private` fails if any tracked file holds this machine's home folder or user name (2,564 files clean; it finds all three traces in the old htop capture). It joins the checks every batch runs, and the batch brief now says to record terminal captures in a clean container and to look at every screenshot before committing it.
