@@ -3458,3 +3458,72 @@ Running log of ticket work, decisions and deviations, newest first.
   - Windows xwin clippy `--all-targets` for ide-ui, ide-term, ide-index, ide-fs and ide-mix: clean.
 - The flaky recovery test that N reported is the one fixed in the batch M merge.
 - **Issue mining:** every class in the three catalogues now has a verdict. What is left is batch O's follow-ups and the founder's Mac and Windows checks.
+
+## 2026-12-24 — Hardening batch P: the soak runs the whole IDE, judged by kind; Stage All with a vanished file; free pages after closes and reloads (ADRs 1170–1173)
+
+- **Branch** `ticket/hardening-p` from main a9933cb. Per-class verdicts: `docs/testing/issue-mining/README.md` ("Batch P, per class").
+- **The soak (ADR 1170):**
+  - One cycle (about 3 minutes) runs ten areas, each optional with `--only` and `--skip`:
+    - in the main IDE on `phoenix-with-deps`: `editor` (ADR 0625's cycle), `terminal`, `vim`, `groups`, `generate`, `git` and `bulk`;
+    - in a second "lab" IDE, on a scratch copy of `library` with its own Xvfb and cache folder: `debugger`, `runtime` and `iex`. hex.pm cannot run tests or its app without PostgreSQL and the network.
+  - The terminal area covers a long-lived shell, three tabs a cycle, 2.7 MB of output and 200,000 bells.
+  - Three driver-only commands (`debug-test-at-cursor`, `close-terminal`, `close-view`) go through a `.cmd` file the probe takes. New probe fields: `terminal`, `console_term_focused`, `debug`, `driver_cmds`.
+  - **Readings:** handles by kind (ptys, pipes, sockets, inotify, GPU), inotify watches, threads by name, children by kind (shells, Expert, other BEAMs, git) and the X server's memory. They are taken every 30 s, around each area (`areas.csv`) and at each cycle's end (`cycles.csv`).
+  - **Judged:** ptys and watches at cycle ends, and shells, BEAMs and Expert apiece, beside ADR 0625's and 1060's slopes.
+- **Fixes:**
+  - **Stage All** staged nothing when a listed file had been deleted since the last status ("fatal: pathspec … did not match any files"). Missing paths now go to `git rm --cached --ignore-unmatch` (ADR 1173).
+  - **Free pages** are given back after tabs close and files reload, once 15 s pass with no trigger (at most 60 s). Before, this happened only after test runs and the first index (ADR 1172).
+- **Findings recorded (ADR 1171):**
+  - Refresh Project reopens the folder, so it ends the terminals' shells and a running app without asking.
+  - Two Experts starting together on one cache folder race, and one engine build fails (upstream).
+  - The console keeps the last IEx session's pty until the next run (bounded, by design).
+- **Failing on main, passing now:**
+  - Stage All: `ide-git/tests/writes.rs::paths_gone_since_the_status_still_stage_the_rest` (main: "fatal: pathspec 'lib/made.ex' did not match any files"). The soak on main's binary failed on it in cycle 7.
+  - The trim deadline (`memory::tests::a_release_waits_for_quiet_but_not_for_ever`) is a new API.
+  - Paired soak: anonymous memory at cycle ends was 125.2 MiB on main and 92.0 MiB on the branch.
+- **Runs** (debug build with `--features driver`, `iridis-linux-run:spike`, each IDE on its own Xvfb; ADR 1171):
+  - **Trial, all areas** (main's binary): 14 minutes, load 2.9. The workload ran. The slopes were the first cycle's caches filling (a 6-minute first cycle against a 2.8-minute warm-up); the cycle ends were flat.
+  - **30 minutes on main's binary** (twice; load 6–18):
+    - The first stopped at cycle 5: Refresh Project had ended the long-lived shell. The harness now starts a new one.
+    - The second stopped at cycle 7 on the Stage All bug. Its main IDE had no Expert engine for cycles 1–4 (the race above). The per-kind check caught that too.
+  - **Paired 15 + 15 minutes**, `--only groups,git,bulk`, main's binary then the branch (load 7–16, then 16–3): both passed. Anonymous memory at cycle ends was 125.2 MiB (116.8–130.0) without ADR 1172 and 92.0 MiB (90.5–94.1) with it. The trims took 0.3–7.9 ms on a background thread.
+  - **2 hours, all areas, `--hours 2 --keep`, branch**: **passed**. 7,230 s, 37 cycles. Load 4.0 at the start, 10–42 during (other work on the host), 25.8 at the end; the host swapped in the second hour.
+    - Main IDE: RSS −44.7 MiB/h, anonymous −21.1 MiB/h, live heap +0.8 MiB/h (142 → 141 MiB at idle), handles −0.4/h, threads −0.3/h.
+    - Main IDE at every cycle end: watches 205, ptys 3, and descendants 9 (1 shell, 2 BEAMs, 5 Expert).
+    - Lab IDE: RSS −43.9 MiB/h, anonymous −19.1 MiB/h, live heap +0.8 MiB/h (76 → 77 MiB), handles −0.3/h, threads −0.3/h.
+    - Lab IDE at every cycle end: watches 8, ptys 2, and descendants 8.
+    - Per-area means and the full tables are in ADR 1171. The report and samples are kept for the lead (`report.md`, `samples.csv`, `samples-lab.csv`, `areas.csv`, `cycles.csv`).
+- **Checks** (Linux):
+  - fmt; `perf check-budgets` (48); xtask tests (89, main 81); `check-hot`; `known-limitations` (regenerated, `--check`); `cargo deny check`.
+  - Workspace tests without ide-ui: 1,299 passed, 143 ignored (main 1,291), and one failure caused by the container. `ide-proc --test unix`'s `pty_program_crashing_ends_promptly_with_clean_signal_state` fails in `iridis-linux-run:spike`: the container's shell ignores signal 32. It passes on the host (21 passed). ide-proc is untouched by this batch.
+  - The ide-proc and ide-mix priority tests failed once, under `nice -n 19` (they check priorities). They passed when run again without `nice`.
+  - ide-ui clippy, with and without the driver feature, and ide-ui tests: 358 passed, 2 ignored (main 357). Once, `paths::tests::command_line_names_and_positions_open` failed under parallel load. It passed alone, and in the next full run. It is untouched by this batch.
+  - Gated Elixir suites: none for the touched crates (ide-git, ide-ui, xtask).
+  - Journeys 17/17 and crash cases 11/11 on the branch binary, redaction passing in both, at load 10–29.
+  - `check-macos`, and Windows xwin clippy with `--all-targets` for ide-git, ide-ui and xtask. The first xwin run found three `/proc`-only helpers unused off Linux; they are now allowed there.
+- **ADRs:**
+  - 1170: the soak runs the whole IDE.
+  - 1171: the runs, the findings, and the proposed budgets `soak.watches_slope`, `soak.pty_slope` and `soak.extra_of_a_kind`. These need `perf/budgets.toml` and `fixtures/manifest.toml`, which are protected, so they are for the lead.
+  - 1172: free pages after closes and reloads.
+  - 1173: Stage All with vanished paths.
+  - ADR 1158's coverage list is updated.
+- **F-03a open items after hardening P** (journeys, crash cases and the soak; batch B's items carried over):
+  - **Not done:**
+    - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
+    - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
+    - Refresh Project reopens the folder: it ends the terminals' shells and stops a running app (IEx included) without asking.
+    - Two Experts starting at once (two windows, or Iridis and another editor) can race on the engine build in their shared cache; the one that loses runs without its engine, while the status bar says "Expert: ready", until the project is reopened.
+- **Not done in this batch:**
+  - The soak does not reach a watch limit or sleep and wake (ADR 1158).
+  - Its readings by kind (ptys, watches, threads by name, children by kind) are Linux-only.
+  - No real GPU's memory is read.
+  - The soak does not run on Windows.
+  - ZED-15's IME-composition growth and multi-day runs are still Unknown.
+  - The proposed budgets are not applied (protected files).
+- **Batch O's areas:** nothing touched. The `iridis-readable` threads (the readable output) appear with the first run and stay at two; no growth.
+- **Upstream, worth filing (not filed):**
+  - Expert 0.2.6: concurrent engine builds in one cache folder race ("could not read file stats …/consolidated/Elixir.Enumerable.beam").
+  - GPUI X11's refresh loop (ADR 1158, unchanged).
+- **Mac and Windows checks for the founder:**
+  - `README-macos.md`, "A long session (hardening P)": the soak in two runs (`--skip` and `--only` the lab areas), terminals closed, IEx and the runtime five times, and a branch switch with 30 files open.
+  - `README-windows.md`, "A long session (hardening P)": terminals, IEx and the runtime, the debugger and a branch switch, each with handle and thread counts from Task Manager.

@@ -1538,6 +1538,34 @@ minutes; report any that fails, with what the status bar said.
 11. **Retina and scaled displays.** On an external 1080p display at "Larger Text" scaling,
     text is sharp, not blurry, in the editor and the terminal.
 
+## A long session (hardening P)
+
+Batch P made the soak run the whole IDE and judge ptys, watches, threads and child
+processes by kind on Linux (ADRs 1170–1171). On a Mac only the memory, handle and thread
+totals are read. These checks need a Mac; report the numbers.
+
+1. **The soak on a Mac.** On a Mac left alone for the run, after "Build it":
+
+   ```sh
+   cargo xtask fixtures fetch phoenix-with-deps
+   cargo xtask soak --minutes 30 --skip debugger,runtime,iex --keep --work /tmp/iridis-soak
+   cargo xtask soak --minutes 30 --only debugger,runtime,iex --keep --work /tmp/iridis-soak-lab
+   ```
+
+   Two runs, so only one Iridis window is driven at a time. Send both `report.md` files
+   (in each work folder). A failure names the area and the cycle.
+2. **Terminals by hand.** Open 10 terminal tabs, run `seq 1 400000` in one and
+   `head -c 200000 /dev/zero | tr '\0' '\a'` in another, then close all but one. In
+   Activity Monitor, Iridis's memory comes back to within ~50 MB of where it started, and
+   `lsof -p <pid> | grep -c /dev/ttys` shows one pty per open tab.
+3. **IEx and the runtime.** Run a project in IEx, evaluate `1 + 1`, Stop App; then Run,
+   open the runtime view and the supervision graph, Refresh, close, Stop App. Do this five
+   times. `pgrep -lf beam.smp` lists only Expert's VMs afterwards, and Activity Monitor's
+   thread count for Iridis is the same after the fifth time as after the first.
+4. **A branch switch with many files open.** Open 30 files across two split groups, run
+   `git checkout <another branch>` in a terminal, then back. No tab stays dirty, and the
+   window stays responsive while the files reload.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

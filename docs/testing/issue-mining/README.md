@@ -30,6 +30,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | N: files, index, language server edges, terminal output, platforms, resource use | VSC-12, VSC-15, VSC-16, VSC-20–22, VSC-24; ZED-03, ZED-04, ZED-08 (clipboard stall), ZED-12, ZED-13 (output), ZED-15–18, ZED-20–25, ZED-27–29, ZED-31, ZED-32, ZED-34, ZED-35, ZED-37, ZED-39, ZED-40; JB-17, JB-19, JB-20, JB-32–34; IEX-04, IEX-05, IEX-07 | Merged (ADRs 1150–1159) |
 | L: Mix, toolchain, processes and git | IEX-01, IEX-06, IEX-09, IEX-10, IEX-18; ELS-03, ELS-05–11; JB-18, JB-22–28; VSC-18, VSC-23; ZED-09, ZED-19, ZED-30, ZED-33, ZED-36, ZED-38, ZED-43; EXP-08 | Merged (ADRs 1120–1129); verdicts below; Mac and Windows checks in the demo READMEs |
 | M: debugger, test runner and run output | IEX-02, IEX-03, IEX-08, IEX-11–16, IEX-19; ELS-04, ELS-08, ELS-09 (test routing); JB-29–31 | Merged (ADRs 1140–1146); verdicts below; Mac and Windows checks in the demo READMEs |
+| P: the soak runs the whole IDE | ZED-15 (the gaps ADR 1158 listed) | Done on Linux (ADRs 1170–1173); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -125,8 +126,16 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | ZED-37 | Covered on Linux; Windows and macOS branches now tested on Linux, more install places (ADR 1157) | `ide-nvim` `locate::tests::windows_and_macos_places` |
 | ZED-22 | Exposed (ide-fs's debounce thread woke every 100 ms), fixed (ADR 1158) | `ide-fs/tests/idle.rs::an_idle_workspace_does_not_wake_up` (main: 20 wakeups in 2 s); whole-app numbers in ADR 1158 |
 | ZED-31 | Measured, no regression (ADR 1158) | paired `edit.input` runs |
-| ZED-15 | Covered for what the soak does; its gaps listed (ADR 1158) | soak |
+| ZED-15 | Covered for what the soak did then; its gaps listed (ADR 1158). Batch P closed the gaps: see "Batch P, per class" | soak |
 | ZED-03, ZED-04, ZED-16, ZED-17, ZED-27, ZED-28, ZED-34, JB-20 | Unknown off Linux | founder checks |
+
+### Batch P, per class
+
+| Class | Verdict | Test (how it failed on main) |
+|---|---|---|
+| ZED-15 (memory and resources over a long session) | Covered on Linux for every area the soak runs (ADR 1170); allocator retention after tabs close and reloads, fixed (ADR 1172); no leak in Iridis found (ADR 1171) | the 2-hour soak (ADR 1171); `memory::tests::a_release_waits_for_quiet_but_not_for_ever` (new deadline); IME composition and multi-day runs are still Unknown |
+| ZED-15, the bell flood | Immune (the bell is one flag, `take_bell`), now soaked: 200,000 bells a cycle | soak `terminal` area |
+| Stage All after a file vanished (found by the soak) | Exposed, fixed (ADR 1173) | `ide-git/tests/writes.rs::paths_gone_since_the_status_still_stage_the_rest` (main: "fatal: pathspec 'lib/made.ex' did not match any files") |
 
 ### Batch K1, per class
 

@@ -136,7 +136,8 @@ before `mix deps.clean --unused`.
   In a folder you haven't trusted, git hooks don't run, and the commit box says so.
   Staging a hunk stages just that hunk under any `core.autocrlf` or `.gitattributes`
   line-ending setting, and the gutter marks the same lines `git diff` shows. If a crashed git left `.git/index.lock` behind, the error says so,
-  and Git: Remove Stale Index Lock clears it once no git is running.
+  and Git: Remove Stale Index Lock clears it once no git is running. Stage All works when
+  a listed file was deleted a moment before.
 - **Vim mode.** Turn it on from the first-run sheet, the palette (Toggle Vim Mode) or
   `editor.vim on` in settings. Normal, insert, visual and replace modes; motions,
   operators, counts, dot-repeat, registers, macros, marks, `/` search and `:s`; Elixir

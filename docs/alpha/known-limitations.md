@@ -201,6 +201,8 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 - The fetch panel's "Undo the change" offer does not survive an IDE crash mid-fetch; `mix.exs` keeps the new dependency, unfetched, until Mix: Get Dependencies.
 - On a project whose formatter uses a plugin (Phoenix's HTML formatter) and has no `_build` yet, Format Document only explains why it did not format until Expert has built the project, which can be a while after "Expert: ready" on a large project. The `mix format` fallback never compiles the plugin.
+- Refresh Project reopens the folder: it ends the terminals' shells and stops a running app (IEx included) without asking.
+- Two Experts starting at once (two windows, or Iridis and another editor) can race on the engine build in their shared cache; the one that loses runs without its engine, while the status bar says "Expert: ready", until the project is reopened.
 
 ### Debug agent core: on-demand instrumentation, line breakpoints, stops, Elixir variables [DBG-02]
 

@@ -1998,6 +1998,25 @@ fails, with what the status bar said.
     the end (`git config core.longpaths true` first if git complains). Find in Files finds
     text in it.
 
+## A long session (hardening P)
+
+Batch P made the soak run the whole IDE on Linux (ADRs 1170–1171). The soak does not run
+on Windows, so these checks are by hand, with Task Manager's Details tab showing the
+Handles and Threads columns for `iridis.exe`. Report the numbers before and after.
+
+1. **Terminals.** Open 10 terminal tabs; in one run `for /L %i in (1,1,200000) do @echo %i`;
+   close all but one. Iridis's handles come back to within ~20 of where they started, and
+   no `conhost.exe` or `OpenConsole.exe` children stay for the closed tabs (Process
+   Explorer shows the tree).
+2. **IEx and the runtime.** Run a project in IEx, evaluate `1 + 1`, Stop App; then Run,
+   open the runtime view and the supervision graph, Refresh, close, Stop App. Do this five
+   times. Afterwards no `erl.exe` or `werl.exe` is left besides Expert's, and the thread
+   count is the same as after the first time.
+3. **The debugger.** Set a breakpoint in a test, Debug it, Step Over, Continue, Stop. Five
+   times: the handle and thread counts settle.
+4. **A branch switch with many files open.** Open 30 files across two split groups, run
+   `git checkout <another branch>` in a terminal, then back. No tab stays dirty.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in
