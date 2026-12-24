@@ -13,7 +13,12 @@
 %%     some process, the operation is `{pending, Pids}` and is retried later; a process is
 %%     never killed (`code:purge/1` is never called).
 %%   * The loaded code must be the code on disk (MD5): instrumenting a stale `.beam` would
-%%     silently load different code than the one running.
+%%     silently load different code than the one running. The one exception is our own
+%%     instrumented copy of that disk code, left loaded by an earlier session (a process
+%%     still ran the original code when it detached, or the agent was killed): every copy
+%%     carries the disk code's MD5 in an `iridis_dbg_disk_md5` attribute, so a new agent
+%%     adopts it (ADR 1310). The same recompile gives the same code, so adopting loads
+%%     nothing.
 %%   * A module without a `.beam` (an ExUnit test module compiled from `.exs` in a debug
 %%     test run, DBG-08) is instrumented from the bytecode the compiler tracer captured
 %%     (iridis_dbg_capture), under the same MD5 rule, and those bytes are loaded back on
@@ -30,7 +35,7 @@
 -define(TRY(E), (try E catch _:_ -> '$iridis_dbg_error' end)).
 
 -export([instrument/2, instrument_bin/4, restore/1, is_current/1, old_code_pids/1,
-         module_file/1, debug_warnings/2]).
+         runs_old_code/2, module_file/1, debug_warnings/2]).
 
 -define(IS_ENTRY(C), element(1, C) =:= clause andalso
                      element(4, C) =:= [[{call, element(2, C),
@@ -38,6 +43,9 @@
                                            {atom, element(2, C), is_beam_bif_info}}, []}]]).
 %% Pids listed for a pending load.
 -define(MAX_PIDS, 16).
+%% The attribute every instrumented copy carries: the module MD5 of the disk code it was
+%% made from (ADR 1310).
+-define(DISK_MARK, iridis_dbg_disk_md5).
 
 
 %% The record of an instrumented module, kept by the agent.
@@ -160,10 +168,10 @@ instrument_read(M, File, Read, Opts, T0) ->
     case Read of
         {ok, DiskBin, DiskMd5, Backend, Data, Source} ->
             T1 = erlang:monotonic_time(microsecond),
-            case recompile(M, Backend, Data, Source, source_opt(Source) ++ Opts) of
+            case recompile(M, Backend, Data, Source, DiskMd5, source_opt(Source) ++ Opts) of
                 {ok, Bin, Analysis} ->
                     T2 = erlang:monotonic_time(microsecond),
-                    case load(M, File, Bin) of
+                    case load_unless_loaded(M, File, Bin, DiskMd5) of
                         ok ->
                             T3 = erlang:monotonic_time(microsecond),
                             {ok, #{module => M, file => File, disk_bin => DiskBin,
@@ -205,11 +213,40 @@ read(M, DiskBin) ->
     case beam_lib:md5(DiskBin) of
         {ok, {M, DiskMd5}} ->
             case erlang:get_module_info(M, md5) of
-                DiskMd5 -> chunks(M, DiskBin, DiskMd5);
-                _ -> {error, stale_beam}
+                DiskMd5 ->
+                    chunks(M, DiskBin, DiskMd5);
+                _ ->
+                    %% Not the disk code; unless it is our instrumented copy of it, left by
+                    %% an earlier session (ADR 1310).
+                    case marked(M) of
+                        DiskMd5 -> chunks(M, DiskBin, DiskMd5);
+                        _ -> {error, stale_beam}
+                    end
             end;
         _ ->
             {error, unreadable_beam}
+    end.
+
+%% The disk MD5 the loaded code of M was instrumented from, or `none` (not our copy).
+marked(M) ->
+    case ?TRY(erlang:get_module_info(M, attributes)) of
+        As when is_list(As) ->
+            case lists:keyfind(?DISK_MARK, 1, As) of
+                {?DISK_MARK, [Md5]} when is_binary(Md5) -> Md5;
+                _ -> none
+            end;
+        _ ->
+            none
+    end.
+
+%% The copy of the forms that carries the mark, right after `-module`.
+mark_forms(Forms, DiskMd5) ->
+    case lists:splitwith(fun(F) -> element(1, F) =/= attribute orelse element(3, F) =/= module end,
+                         Forms) of
+        {Before, [{attribute, A, module, _} = Mod | After]} ->
+            Before ++ [Mod, {attribute, A, ?DISK_MARK, DiskMd5} | After];
+        _ ->
+            Forms
     end.
 
 chunks(M, DiskBin, DiskMd5) ->
@@ -230,14 +267,15 @@ chunks(M, DiskBin, DiskMd5) ->
 source_opt(S) when is_binary(S) -> [{source, unicode:characters_to_list(S)}];
 source_opt(_) -> [].
 
-recompile(M, Backend, Data, Source, Opts0) ->
+recompile(M, Backend, Data, Source, DiskMd5, Opts0) ->
     %% `no_iridis_lines` leaves out the line fidelity pass (DBG-06; for comparisons).
     Lines = not lists:member(no_iridis_lines, Opts0),
     Opts = Opts0 -- [no_iridis_lines],
     try checked_forms(M, Backend, Data) of
         {error, on_load} ->
             {error, on_load};
-        {ok, Forms0, Names} ->
+        {ok, Forms00, Names} ->
+            Forms0 = mark_forms(Forms00, DiskMd5),
             Analysis0 = maps:merge(iridis_dbg_table:analyse(Forms0), Names),
             %% Pipeline stages, clause heads and literal bodies get their lines (DBG-06,
             %% ADR 0870); Elixir modules only.
@@ -466,8 +504,8 @@ debug_warnings(M, Opts) ->
     case module_code(M) of
         {ok, _File, Code} ->
             case read(M, Code) of
-                {ok, _, _, Backend, Data, Source} ->
-                    case recompile(M, Backend, Data, Source,
+                {ok, _, DiskMd5, Backend, Data, Source} ->
+                    case recompile(M, Backend, Data, Source, DiskMd5,
                                    source_opt(Source) ++ [return_warnings | Opts]) of
                         {ok, _Bin, Analysis} -> {ok, maps:get(warnings, Analysis, [])};
                         Error -> Error
@@ -477,6 +515,27 @@ debug_warnings(M, Opts) ->
             end;
         Error ->
             Error
+    end.
+
+%% The instrumented copy Bin, unless the loaded code already is that copy: an earlier
+%% session's copy of the same disk code, adopted (read/2) without a load, so a process still
+%% running the original code (the old code) is no obstacle (ADR 1310). Only then is Bin's
+%% MD5 computed: when the disk code is loaded, as usual, Bin is loaded at once.
+load_unless_loaded(M, File, Bin, DiskMd5) ->
+    Loaded = ?TRY(erlang:get_module_info(M, md5)),
+    case Loaded =/= DiskMd5 andalso is_binary(Loaded) andalso beam_lib:md5(Bin) of
+        {ok, {M, Loaded}} ->
+            %% Lines the earlier session left on (its agent was killed) go off; the agent
+            %% turns on those its breakpoints resolve to.
+            _ = case ?TRY(erl_debugger:breakpoints(M)) of
+                    {ok, ByFun} ->
+                        [?TRY(erl_debugger:breakpoint(M, L, false))
+                         || _ := Ls <- ByFun, L := true <- Ls];
+                    _ -> []
+                end,
+            ok;
+        _ ->
+            load(M, File, Bin)
     end.
 
 %% soft_purge, then load: never kills a process. `false` from soft_purge means old code
@@ -516,6 +575,12 @@ restore(#{module := M, file := File, disk_bin := DiskBin} = Info) ->
 -spec is_current(map()) -> boolean().
 is_current(#{module := M, md5 := Md5}) ->
     code:is_loaded(M) =/= false andalso ?TRY(erlang:get_module_info(M, md5)) =:= Md5.
+
+%% Does any of Pids still run the old code of M? Cheap (each process's own stack only): the
+%% restorer asks this before the next soft_purge, which checks every process.
+-spec runs_old_code(module(), [pid()]) -> boolean().
+runs_old_code(M, Pids) ->
+    lists:any(fun(P) -> ?TRY(erlang:check_process_code(P, M)) =:= true end, Pids).
 
 -spec old_code_pids(module()) -> [pid()].
 old_code_pids(M) ->

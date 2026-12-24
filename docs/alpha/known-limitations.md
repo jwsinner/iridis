@@ -233,7 +233,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 
 ### Debug one test [DBG-08]
 
-- While a debug test run is paused, a timeout written in the test (`assert_receive msg, 500`), `refute_receive` and the app's own timeouts (`GenServer.call`, `Task.await`) still run. The default `assert_receive` wait is 5 minutes in debug runs.
+- While a debug test run is paused, the test's own process (and `setup_all`'s) waits, written timeouts and `refute_receive` included. Processes the test started do not: a task's `Task.await`, or a `GenServer.call` made from another process, still times out. Where ExUnit's process table is missing (a future Elixir), the default `assert_receive` wait is 5 minutes instead.
 - There is no Debug for the whole suite or an umbrella.
 
 ### Debug the running app: warm VM and Phoenix without a restart [DBG-09]
@@ -243,6 +243,7 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - A process paused in a module survives the first reload of that module, but a second reload while it is still paused (or still in the old code) ends it: Mix purges old code with `code:purge/1`. Resume before saving that module again.
 - Breakpoints follow edits made in Iridis only: a file changed outside it (another editor, a git checkout) keeps its breakpoints on their line numbers.
 - During a compile the breakpoint may show "not loaded" for up to a second before `on_module` re-arms it (gutter flicker).
+- A module whose original code a process still runs after detach stays instrumented (its lines off) until that process leaves it; the Detached state names it. If the debugger's agent was killed rather than detached, such a copy stays until a breakpoint is set in it again or the VM restarts.
 
 ### Debugger UI [DBG-10]
 

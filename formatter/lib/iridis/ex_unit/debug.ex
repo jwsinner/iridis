@@ -11,13 +11,15 @@ defmodule Iridis.ExUnit.Debug do
   #     each module defined in one to the engine (`:iridis_dbg_capture.put/2`, which arms its
   #     pending breakpoints before ExUnit can run it) and reports each compiled file.
   #   * await/0 runs in the formatter's `init`, which holds the ExUnit runner: the first test
-  #     starts once the IDE has sent its breakpoints and the run's files are compiled. It
-  #     also raises `assert_receive`'s default wait (ADR 0985).
+  #     starts once the IDE has sent its breakpoints and the run's files are compiled.
+  #     While some process is paused, the engine holds the test's processes, so no wait of
+  #     theirs runs out (ADR 1313); only where it cannot, `assert_receive`'s default wait
+  #     goes up instead (ADR 0985).
   #
   # Nothing here runs unless the variable is set, and nothing may raise.
 
   # The engine's capture module comes with the runtime helper (loaded at boot in a debug run).
-  @compile {:no_warn_undefined, :iridis_dbg_capture}
+  @compile {:no_warn_undefined, [:iridis_dbg_capture, :iridis_dbg]}
 
   @var ~c"IRIDIS_EXUNIT_DEBUG"
   @key {__MODULE__, :files}
@@ -53,23 +55,35 @@ defmodule Iridis.ExUnit.Debug do
     end
   end
 
-  # `assert_receive`'s default wait in a debug run (ADR 0985). A test that waits for a
-  # message from a process paused at a breakpoint must not fail at ExUnit's 100 ms while the
-  # user looks around: the default goes up to this (never down). Only the default: a
-  # timeout written in the test, and `refute_receive` (whose wait is the passing case), stay
-  # as they are. The test's own timeout is already off (`--trace`, ADR 0612).
+  # A test that waits for a message from a process paused at a breakpoint must not fail at
+  # ExUnit's 100 ms while the user looks around. The engine suspends the test's processes
+  # while any process is paused, so their timers stand still (ADR 1313): every wait keeps
+  # its length, and a message that never comes still fails at once. Only if the engine
+  # cannot (ExUnit's table of test processes is not there), `assert_receive`'s default wait
+  # goes up to this (never down), as before (ADR 0985). The test's own timeout is already
+  # off (`--trace`, ADR 0612).
   @receive_ms 300_000
 
   defp receive_timeout do
-    case Application.fetch_env(:ex_unit, :assert_receive_timeout) do
-      {:ok, ms} when is_integer(ms) and ms < @receive_ms ->
-        Application.put_env(:ex_unit, :assert_receive_timeout, @receive_ms)
+    if holds_tests?() do
+      :ok
+    else
+      case Application.fetch_env(:ex_unit, :assert_receive_timeout) do
+        {:ok, ms} when is_integer(ms) and ms < @receive_ms ->
+          Application.put_env(:ex_unit, :assert_receive_timeout, @receive_ms)
 
-      _ ->
-        :ok
+        _ ->
+          :ok
+      end
     end
   catch
     _, _ -> :ok
+  end
+
+  defp holds_tests? do
+    :iridis_dbg.holds_tests() == true
+  catch
+    _, _ -> false
   end
 
   @doc false

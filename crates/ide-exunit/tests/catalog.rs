@@ -732,3 +732,85 @@ fn run_without_saving_selects_the_test_the_cursor_is_in() {
     assert_eq!(other.request.args, ["test/demo_test.exs:5"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Hardening AD (ADR 1311, amending 0252): test X passed; it is edited to halt the VM and
+/// run again. The run was not cancelled and its VM died while X ran: X is Interrupted, from
+/// this run, not its earlier pass. A test the run never started keeps its earlier result,
+/// and a cancelled run still replaces nothing (`identity_and_results_survive_edits_…`).
+#[test]
+fn a_test_that_killed_the_vm_loses_its_earlier_pass() {
+    let dir = std::env::temp_dir().join(format!("iridis-catalog-vm-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("test")).unwrap();
+    let app = AppEntry {
+        name: "demo".into(),
+        dir: dir.clone(),
+        test_dirs: vec![dir.join("test")],
+    };
+    let mut c = Catalog::new(&dir, false, vec![app]);
+    let mut d = Discoverer::new();
+    let file = dir.join("test/demo_test.exs");
+    let v1 = "defmodule DemoTest do\n  use ExUnit.Case\n  test \"x\", do: :ok\n  test \"y\", do: :ok\nend\n";
+    c.discover_file(&mut d, &file, v1.as_bytes());
+    let app = c.app_named("demo").unwrap();
+    let x = c.find_test(app, "DemoTest", "test x").unwrap();
+    let y = c.find_test(app, "DemoTest", "test y").unwrap();
+
+    let req = RunRequest::new(&dir, Vec::<String>::new());
+    let mut run = TestRun::new(1, req.clone());
+    let s1 = c.begin_run(1, &req, RunReason::User);
+    for e in [
+        suite(&dir, Some("demo"), 1),
+        finished("DemoTest", "test x", &file, Some(3), TestState::Passed),
+        finished("DemoTest", "test y", &file, Some(4), TestState::Passed),
+    ] {
+        run.apply(&e);
+        c.apply(s1, &run, &e);
+    }
+    run.finish(ExitInfo::Code(0), false);
+    c.finish_run(s1, &run);
+
+    // Run 2: x starts and the VM halts (System.halt, a crash) before x finishes; y was
+    // announced but never started.
+    let mut run2 = TestRun::new(2, req.clone());
+    let s2 = c.begin_run(2, &req, RunReason::User);
+    let module = ModuleInfo {
+        module: "DemoTest".into(),
+        file: Some(file.clone()),
+        setup_all: false,
+        test_count: 2,
+        tests: [("test x", 3), ("test y", 4)]
+            .iter()
+            .map(|(n, l)| DeclaredTest {
+                name: (*n).into(),
+                line: Some(*l),
+                describe: None,
+            })
+            .collect(),
+        truncated: false,
+        at_us: 0,
+    };
+    for e in [
+        suite(&dir, Some("demo"), 2),
+        Event::ModuleStarted(module),
+        Event::TestStarted(id_of_at("DemoTest", "test x", &file, 3)),
+    ] {
+        run2.apply(&e);
+        c.apply(s2, &run2, &e);
+    }
+    let outcome = run2.finish(ExitInfo::Code(0), false);
+    assert_eq!(outcome, ide_exunit::Outcome::Interrupted);
+    c.finish_run(s2, &run2);
+    let rx = c.node(x).result.as_ref().unwrap();
+    assert_eq!(
+        (rx.status, rx.run),
+        (ResultStatus::Interrupted, s2),
+        "the test the VM died in is Interrupted, not its earlier pass"
+    );
+    let ry = c.node(y).result.as_ref().unwrap();
+    assert_eq!(
+        (ry.status, ry.run),
+        (ResultStatus::Passed, s1),
+        "a test that never started keeps its earlier result"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -386,6 +386,90 @@ fn assert_receive_waits_while_the_sender_is_paused() {
     );
 }
 
+/// ADR 1313: a timeout written in the test (`assert_receive msg, 200`) waits too while the
+/// sender is paused: the engine holds the test process, so its timer stands still. Before
+/// (ADR 0985 raised only the default wait), it failed at 200 ms while the sender was paused.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_written_timeout_waits_while_the_sender_is_paused() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    const FILE: &str = "test/shop_web/iridis_receive_test.exs";
+    const SEND_LINE: u32 = 17;
+    const TEST_AT: u32 = 20;
+    std::fs::copy(
+        repo().join("crates/ide-debug/tests/support/receive_test.exs"),
+        source(FILE),
+    )
+    .unwrap();
+    let mut d = debug_run_of(request_for(FILE, TEST_AT), &[(FILE, SEND_LINE)]);
+    let p = paused_at(&mut d, SEND_LINE, T);
+    std::thread::sleep(Duration::from_millis(1500));
+    d.session.resume(p.handle).unwrap();
+    let (o, tests) = d.finish(T);
+    drop(lock(&d.rt).take());
+    let _ = std::fs::remove_file(source(FILE));
+    assert_eq!(o, Outcome::Passed, "debug run: {}", d.output);
+    assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+        if r.id.name.contains("a written timeout waits") && r.state == TestState::Passed)));
+    eprintln!(
+        "had: assert_receive with a written 200 ms waited 1.5 s for a paused sender and passed; load {}",
+        load()
+    );
+}
+
+/// ADR 1313: in a debug run with nothing paused, an `assert_receive` whose message never
+/// comes fails at ExUnit's default wait, as in a plain run. Before (ADR 0985), the default
+/// was raised to 5 minutes and, with `--trace`'s timeouts off, the run looked hung.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_message_that_never_comes_fails_at_once_in_a_debug_run() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    const FILE: &str = "test/shop_web/iridis_receive_test.exs";
+    const TEST_AT: u32 = 26;
+    std::fs::copy(
+        repo().join("crates/ide-debug/tests/support/receive_test.exs"),
+        source(FILE),
+    )
+    .unwrap();
+    // A breakpoint elsewhere in the file, never reached: the run is a real debug run.
+    let mut d = debug_run_of(request_for(FILE, TEST_AT), &[(FILE, 7)]);
+    let t = Instant::now();
+    let mut failed_at = None;
+    while d.finished.is_none() && t.elapsed() < Duration::from_secs(60) {
+        d.pump(Duration::from_millis(100));
+        if failed_at.is_none()
+            && d.tests.iter().any(|e| {
+                matches!(e, Event::TestFinished(r)
+                if r.id.name.contains("never comes") && r.state == TestState::Failed)
+            })
+        {
+            failed_at = Some(t.elapsed());
+        }
+    }
+    if d.finished.is_none() {
+        d.fail("the failing assert_receive did not fail within 60 s".into());
+    }
+    let (o, _) = d.finish(T);
+    drop(lock(&d.rt).take());
+    let _ = std::fs::remove_file(source(FILE));
+    assert_eq!(o, Outcome::Failed, "debug run: {}", d.output);
+    assert!(
+        d.output.contains("no matching message after 100ms"),
+        "ExUnit's default wait: {}",
+        d.output
+    );
+    eprintln!(
+        "had: a message that never comes failed {:.1} s after the run started (the run took {:.1} s); load {}",
+        failed_at.unwrap_or_default().as_secs_f64(),
+        t.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
 fn vm_alive(os_pid: &str) -> bool {
     if cfg!(target_os = "linux") {
         Path::new("/proc").join(os_pid).exists()

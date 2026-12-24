@@ -556,8 +556,7 @@ impl DebugPanel {
                 (_, LinkState::Detached) => (
                     Icon::new(Lucide::Unplug),
                     "Detached",
-                    "Every paused process resumed and the original modules are back. The app keeps running; breakpoints are kept."
-                        .to_owned(),
+                    detached_body(&s.snap.left_instrumented),
                     Some(
                         Button::new("dbg-attach")
                             .label("Attach Again")
@@ -2453,10 +2452,56 @@ pub(crate) fn not_debuggable(why: &NotDebuggable) -> (&'static str, String) {
     ("The App Runs Without the Debugger", body)
 }
 
+/// The Detached empty state's text: what the detach did, naming the modules it left
+/// instrumented because a process still runs their original code (ADR 1310).
+pub(crate) fn detached_body(left: &[Box<str>]) -> String {
+    const SHOWN: usize = 3;
+    if left.is_empty() {
+        return "Every paused process resumed and the original modules are back. The app keeps running; breakpoints are kept."
+            .to_owned();
+    }
+    let names: Vec<&str> = left
+        .iter()
+        .take(SHOWN)
+        .map(|m| m.strip_prefix("Elixir.").unwrap_or(m))
+        .collect();
+    let mut list = names.join(", ");
+    if left.len() > SHOWN {
+        list.push_str(&format!(" and {} more", left.len() - SHOWN));
+    }
+    let (subject, verb) = if left.len() == 1 {
+        ("its", "keeps")
+    } else {
+        ("their", "keep")
+    };
+    format!(
+        "Every paused process resumed. {list} {verb} the debugger's copy for now: a process still runs {subject} original code, and the original comes back as soon as it leaves it (no process is stopped). The app keeps running; breakpoints are kept."
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::EmptyFit;
+    use super::{EmptyFit, detached_body};
     use gpui_kit::px;
+
+    /// ADR 1310: the Detached state says the original modules are back only when they
+    /// are, and names those a process still runs the original code of.
+    #[test]
+    fn detached_names_the_modules_left_instrumented() {
+        assert!(detached_body(&[]).contains("the original modules are back"));
+        let one = detached_body(&["Elixir.Shop.Worker".into()]);
+        assert!(
+            one.contains("Shop.Worker keeps the debugger's copy"),
+            "{one}"
+        );
+        assert!(!one.contains("modules are back"), "{one}");
+        let many: Vec<Box<str>> = ["A", "B", "C", "D", "E"]
+            .iter()
+            .map(|m| format!("Elixir.{m}").into())
+            .collect();
+        let text = detached_body(&many);
+        assert!(text.contains("A, B, C and 2 more keep"), "{text}");
+    }
 
     /// Unmeasured, the full empty state is drawn (and measured); then it stays only while
     /// its box holds it (DBG-14).

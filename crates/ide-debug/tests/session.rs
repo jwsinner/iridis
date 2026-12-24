@@ -802,3 +802,49 @@ fn an_early_refusal_is_pending_and_sent_again_on_modules_changed() {
     assert!(e.to_string().contains("no such module"), "{e}");
     drop(rs);
 }
+
+/// ADR 1310: a detach that left modules instrumented (a process still runs their original
+/// code) names them in the snapshot; the next attach clears them.
+#[test]
+fn detach_names_the_modules_it_left_instrumented() {
+    let (mut rs, mut f) = attach();
+    let d = session();
+    d.bind_session(&mut rs).unwrap();
+    arm(&mut f, &[]);
+    until(&d, "attached", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
+    d.detach().unwrap();
+    let r = f.expect(method::DEBUG_DETACH);
+    f.ok(
+        r.id,
+        &m(vec![
+            ("resumed", T::I(0)),
+            ("restored", T::L(vec![a(CTRL)])),
+            ("pending", T::L(vec![a("Elixir.Shop.Worker")])),
+        ]),
+    );
+    let s = until(&d, "detached", |s| matches!(s.state, LinkState::Detached));
+    assert_eq!(
+        &*s.left_instrumented,
+        &["Elixir.Shop.Worker".into()] as &[Box<str>]
+    );
+    d.attach().unwrap();
+    let r = f.expect(method::DEBUG_INFO);
+    f.ok(r.id, &debug_info(vec![]));
+    let s = until(&d, "attached again", |s| {
+        matches!(s.state, LinkState::Attached { .. })
+    });
+    assert!(s.left_instrumented.is_empty());
+    drop(d);
+    let r = f.expect(method::DEBUG_DETACH);
+    f.ok(
+        r.id,
+        &m(vec![
+            ("resumed", T::I(0)),
+            ("restored", T::L(vec![])),
+            ("pending", T::L(vec![])),
+        ]),
+    );
+    drop(rs);
+}
