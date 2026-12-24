@@ -338,13 +338,16 @@ impl Workspace {
         if name == crate::settings::FILE
             && let Ok(text) = std::fs::read_to_string(&path)
             && !text.contains(SETTINGS_HELP_MARK)
+            && crate::settings::Settings::parse_checked(&text).is_some()
         {
             let mut t = text;
             if !t.ends_with('\n') {
                 t.push('\n');
             }
             t.push_str(SETTINGS_HELP);
-            if let Err(e) = std::fs::write(&path, t) {
+            // In place this was a truncate-and-write: a full disk emptied the file.
+            const OPTS: ide_write::Options = ide_write::Options::new("iridis-settings");
+            if let Err(e) = ide_write::write(&path, t.as_bytes(), &OPTS) {
                 log::warn!(
                     "settings: could not add the key list to {}: {e}",
                     path.display()
@@ -359,7 +362,9 @@ impl Workspace {
                 t.push_str(SETTINGS_HELP);
                 t
             };
-            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text))
+            const OPTS: ide_write::Options = ide_write::Options::new("iridis-settings");
+            if let Err(e) = std::fs::create_dir_all(&dir)
+                .and_then(|()| ide_write::write(&path, text.as_bytes(), &OPTS))
             {
                 let msg = format!("Could not create {}: {e}", path.display());
                 self.status.update(cx, |s, cx| s.notice(msg.into(), cx));

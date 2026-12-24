@@ -476,3 +476,28 @@ fn a_save_waits_for_the_one_in_flight() {
     assert!(!d.is_dirty());
     assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
 }
+
+/// Waiting for a save in flight (window close) runs the same job again: it writes nothing
+/// when that version is already on disk, and still conflicts if the file changed since.
+#[cfg(unix)]
+#[test]
+fn running_a_finished_save_again_writes_nothing() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = common::TempDir::new();
+    let p = dir.path().join("a.ex");
+    fs::write(&p, "x\n").unwrap();
+    let mut s = DocStore::new();
+    let id = s.open(&p).unwrap();
+    let d = s.get_mut(id).unwrap();
+    d.insert(0, "y").unwrap();
+    let job = d.save_job().unwrap();
+    let first = job.clone().run().unwrap();
+    let ino = fs::metadata(&p).unwrap().ino();
+    let again = job.clone().run().unwrap();
+    assert_eq!(fs::metadata(&p).unwrap().ino(), ino, "not rewritten");
+    assert_eq!(again.stamp(), first.stamp());
+    d.finish_save(again);
+    assert!(!d.is_dirty());
+    fs::write(&p, "someone else\n").unwrap();
+    assert!(matches!(job.run(), Err(SaveError::Conflict { .. })));
+}

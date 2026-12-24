@@ -62,7 +62,9 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::*;
-use ide_doc::{DiskStamp, DiskState, DocId, DocStore, LoadedFile, Recovered, SaveError, ViewEdit};
+use ide_doc::{
+    DiskStamp, DiskState, DocId, DocStore, LoadedFile, Recovered, SaveError, SaveJob, ViewEdit,
+};
 use ide_fs::watch::{FsBatch, FsChange};
 use ide_index::ParsedFile;
 
@@ -87,6 +89,9 @@ pub struct Loaded {
     pub parse: Option<(ParsedFile, bool)>,
     /// Where the load's time went (the editor benchmark's `edit.open` breakdown).
     pub timing: LoadTiming,
+    /// The file's real path (symbolic links and `..` resolved), so one file opened under two
+    /// paths gets one tab (JB-13, ADR 1077).
+    pub real: Option<PathBuf>,
 }
 
 /// The phases of one [`load`] (a few `Instant::now` calls; read by `perf_edit`).
@@ -121,6 +126,7 @@ fn loaded(file: LoadedFile, path: &Path, line: Option<u32>, started: Instant) ->
         .then(|| syntax::parse_for_open(file.text(), line));
     let done = Instant::now();
     Loaded {
+        real: std::fs::canonicalize(path).ok(),
         file,
         text,
         parse,
@@ -138,6 +144,8 @@ fn loaded(file: LoadedFile, path: &Path, line: Option<u32>, started: Instant) ->
 pub struct Tab {
     /// Absolute path.
     pub path: PathBuf,
+    /// The real path it was opened as (see [`Loaded::real`]).
+    real: Option<PathBuf>,
     /// File name.
     pub title: SharedString,
     /// Path shown in the status bar (project-relative when possible).
@@ -195,6 +203,28 @@ pub struct Tab {
     /// The HEEx component-call check in flight (C-23).
     heex_task: Option<Task<()>>,
     _subs: [Subscription; 1],
+}
+
+/// A save in flight (VSC-01).
+struct InFlight {
+    doc: DocId,
+    /// The job being run (an O(1) copy), run again to wait for it at close.
+    job: SaveJob,
+}
+
+/// A save asked for while one of the same document was in flight.
+struct SaveAgain {
+    doc: DocId,
+    force: bool,
+    close: bool,
+}
+
+/// Why a save failed, for a list of files ("a.ex (the disk is full)").
+fn save_reason(e: &SaveError) -> String {
+    match e {
+        SaveError::Io(io) => ide_write::describe(io),
+        e => e.to_string(),
+    }
 }
 
 /// Events for the workspace.
@@ -282,9 +312,13 @@ pub struct Editors {
     /// The diagnostic popover last looked at for an explanation (its `Rc` address; N-01).
     popover_seen: usize,
     scratch: String,
-    /// Documents with a save in flight, and those a disk change touched meanwhile (checked
-    /// again when the save ends: ide-fs's `Deferred`).
-    saving: Vec<DocId>,
+    /// Saves in flight (at most one per document from `save`; Save All may add one that
+    /// waits for it in ide-doc), and documents a disk change touched meanwhile (checked
+    /// again when the save ends: ide-fs's `Deferred`). VSC-01, ADR 1073.
+    saving: Vec<InFlight>,
+    /// A save asked for while one was in flight: saved again, with the latest text, when it
+    /// ends (coalesced: one entry per document).
+    save_again: Vec<SaveAgain>,
     recheck: Vec<DocId>,
     _tick: Task<()>,
     /// The language client (C-04), shared with the services.
@@ -393,6 +427,7 @@ impl Editors {
             popover_seen: 0,
             scratch: String::new(),
             saving: Vec::new(),
+            save_again: Vec::new(),
             recheck: Vec::new(),
             _tick: tick,
             lsp: None,
@@ -577,6 +612,28 @@ impl Editors {
 
     /// Number of tabs with unsaved changes (re-checking each against its saved text, so an
     /// edit undone a moment ago does not count).
+    /// `(dirty tabs not being saved at their current version, documents with a save in
+    /// flight)`: a run after Ctrl+S waits for the save instead of asking (VSC-01).
+    pub fn unsaved_counts(&mut self) -> (usize, usize) {
+        self.dirty_count();
+        let dirty = self
+            .tabs
+            .iter()
+            .filter(|t| t.dirty)
+            .filter(|t| {
+                let v = self.store.get(t.doc).map(|d| d.version());
+                !self
+                    .saving
+                    .iter()
+                    .any(|s| s.doc == t.doc && Some(s.job.version()) == v)
+            })
+            .count();
+        let mut docs: Vec<DocId> = self.saving.iter().map(|s| s.doc).collect();
+        docs.sort();
+        docs.dedup();
+        (dirty, docs.len())
+    }
+
     pub fn dirty_count(&mut self) -> usize {
         for t in &mut self.tabs {
             if let Some(d) = self.store.get_mut(t.doc) {
@@ -808,10 +865,20 @@ impl Editors {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A second open may have raced the first.
-        if let Some(ix) = self.tabs.iter().position(|t| t.path == path) {
+        // A second open may have raced the first, or the file is open under another path (a
+        // symbolic link and its target, `a/../b`): one buffer per file (JB-13).
+        if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|t| t.path == path || (loaded.real.is_some() && t.real == loaded.real))
+        {
             if activate {
                 self.activate(ix, window, cx);
+                if let Some(line) = line
+                    && self.tabs[ix].path != path
+                {
+                    self.goto_line(line, window, cx);
+                }
             }
             return;
         }
@@ -820,7 +887,11 @@ impl Editors {
         }
         let lang = languages::for_path(&path);
         let Loaded {
-            file, text, parse, ..
+            file,
+            text,
+            parse,
+            real,
+            ..
         } = loaded;
         let lossy = file.is_lossy();
         let toolchain = self.read_only_next.contains(&path);
@@ -889,6 +960,7 @@ impl Editors {
         );
         let tab = Tab {
             display_path: self.display_path(&path),
+            real,
             path: path.clone(),
             title,
             lang,
@@ -1579,6 +1651,23 @@ impl Editors {
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.tabs.get(ix) else { return };
+        // One save in flight per document (VSC-01): a save asked for meanwhile runs when it
+        // ends, with the text as it is then.
+        if self.is_saving(tab.doc) {
+            let doc = tab.doc;
+            match self.save_again.iter_mut().find(|a| a.doc == doc) {
+                Some(a) => {
+                    a.force |= force;
+                    a.close |= then_close.is_some();
+                }
+                None => self.save_again.push(SaveAgain {
+                    doc,
+                    force,
+                    close: then_close.is_some(),
+                }),
+            }
+            return;
+        }
         let Some(doc) = self.store.get(tab.doc) else {
             return;
         };
@@ -1599,7 +1688,11 @@ impl Editors {
         let path = tab.path.clone();
         let state = tab.state.clone();
         let doc_id = tab.doc;
-        self.saving.push(doc_id);
+        let version = job.version();
+        self.saving.push(InFlight {
+            doc: doc_id,
+            job: job.clone(),
+        });
         // Expert has the text being saved before it hears of the save.
         self.lsp_flush_tab(ix);
         crate::perf::mark(crate::perf::Phase::SaveIssued);
@@ -1609,12 +1702,11 @@ impl Editors {
                 .background_executor()
                 .spawn(async move { (job.run(), Instant::now()) })
                 .await;
-            this.update_in(cx, |this, window, cx| this.save_ended(doc_id, window, cx))
-                .ok();
             match result {
                 Ok(done) => {
                     this.update_in(cx, |this, window, cx| {
                         let Some(ix) = this.tabs.iter().position(|t| t.state == state) else {
+                            this.save_ended(doc_id, version, true, window, cx);
                             return;
                         };
                         let tab = &mut this.tabs[ix];
@@ -1632,13 +1724,21 @@ impl Editors {
                         cx.emit(EditorsEvent::Saved(saved, written));
                         cx.emit(EditorsEvent::Notice(format!("Saved {}", tab.title).into()));
                         cx.notify();
-                        if then_close.is_some() && !this.tabs[ix].dirty {
+                        let close = then_close.is_some() && !this.tabs[ix].dirty;
+                        // After the stamp is the new file's: the recheck and the coalesced
+                        // save compare against our own write, never the file before it.
+                        this.save_ended(doc_id, version, true, window, cx);
+                        if close && let Some(ix) = this.tabs.iter().position(|t| t.state == state) {
                             this.remove_tab(ix, window, cx);
                         }
                     })
                     .ok();
                 }
                 Err(SaveError::Conflict { current }) => {
+                    this.update_in(cx, |this, window, cx| {
+                        this.save_ended(doc_id, version, false, window, cx)
+                    })
+                    .ok();
                     let name = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -1679,16 +1779,64 @@ impl Editors {
                     .ok();
                 }
                 Err(e) => {
-                    log::warn!("save {path:?}: {e}");
-                    let msg = format!("Could not save {}: {e}", path.display());
-                    this.update_in(cx, |_, window, cx| {
-                        drop(window.prompt(PromptLevel::Critical, &msg, None, &["OK"], cx));
+                    this.update_in(cx, |this, window, cx| {
+                        this.save_ended(doc_id, version, false, window, cx)
                     })
                     .ok();
+                    log::warn!("save {path:?}: {e}");
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    // The file on disk was not changed (ADR 1070); the edits stay in the
+                    // dirty buffer. A write-protected file offers to make it writable.
+                    let read_only =
+                        matches!(&e, SaveError::Io(io) if ide_write::is_read_only_file(io));
+                    let (msg, answers): (String, &[&str]) = match &e {
+                        SaveError::Io(_) if read_only => (
+                            format!("{name} is read-only."),
+                            &["Make Writable and Save", "Cancel"],
+                        ),
+                        SaveError::Io(io) => (
+                            format!("Couldn't save {name}: {}", ide_write::describe(io)),
+                            &["OK"],
+                        ),
+                        e => (format!("Couldn't save {name}: {e}"), &["OK"]),
+                    };
+                    let Ok(answer) = this.update_in(cx, |_, window, cx| {
+                        window.prompt(
+                            PromptLevel::Critical,
+                            &msg,
+                            Some("Your edits are still in the editor."),
+                            answers,
+                            cx,
+                        )
+                    }) else {
+                        return;
+                    };
+                    let Ok(choice) = answer.await else { return };
+                    if read_only && choice == 0 {
+                        this.update_in(cx, |this, window, cx| {
+                            if let Err(e) = ide_write::make_writable(&path) {
+                                cx.emit(EditorsEvent::Notice(
+                                    format!("Could not make {name} writable: {e}").into(),
+                                ));
+                                return;
+                            }
+                            if let Some(ix) = this.tabs.iter().position(|t| t.state == state) {
+                                this.save(ix, false, then_close, window, cx);
+                            }
+                        })
+                        .ok();
+                    }
                 }
             }
         })
         .detach();
+    }
+
+    fn is_saving(&self, doc: DocId) -> bool {
+        self.saving.iter().any(|s| s.doc == doc)
     }
 
     /// Replace tab `ix`'s text with the file on disk (discarding edits), read off the UI
@@ -1758,13 +1906,82 @@ impl Editors {
         }
     }
 
-    fn save_ended(&mut self, doc: DocId, window: &mut Window, cx: &mut Context<Self>) {
-        self.saving.retain(|d| *d != doc);
+    /// A save of `doc` at `version` ended (`ok`: and was finished into the document). The
+    /// last one in flight rechecks the disk if a change came meanwhile, then runs a save
+    /// asked for while it ran (dropped if this one failed: the user has just been told why).
+    fn save_ended(
+        &mut self,
+        doc: DocId,
+        version: ide_doc::Version,
+        ok: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(i) = self
+            .saving
+            .iter()
+            .position(|s| s.doc == doc && s.job.version() == version)
+        {
+            self.saving.remove(i);
+        }
+        if self.is_saving(doc) {
+            return;
+        }
         if let Some(i) = self.recheck.iter().position(|d| *d == doc) {
             self.recheck.swap_remove(i);
             let checks = self.checks_for(|t| t.doc == doc, None);
             self.check_disk(checks, window, cx);
         }
+        if let Some(i) = self.save_again.iter().position(|a| a.doc == doc) {
+            let again = self.save_again.swap_remove(i);
+            let ix = self.tabs.iter().position(|t| t.doc == doc);
+            if ok && let Some(ix) = ix {
+                let dirty = self.store.get(doc).is_some_and(|d| d.is_dirty());
+                if dirty || again.force {
+                    self.save(ix, again.force, again.close.then_some(()), window, cx);
+                } else if again.close {
+                    self.remove_tab(ix, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Waits for every save in flight and records it (window close, quit: VSC-01 "Ctrl+S
+    /// then quit"). Blocking: each in-flight job is run again on this thread, which waits
+    /// for the background one in ide-doc and then writes nothing (the same version is
+    /// already on disk). Edits typed after the save stay unsaved, so the close still asks.
+    pub fn settle_saves_blocking(&mut self, cx: &mut Context<Self>) {
+        let pending = std::mem::take(&mut self.saving);
+        self.save_again.clear();
+        for f in pending {
+            let r = f.job.run();
+            let Some(tab) = self.tabs.iter_mut().find(|t| t.doc == f.doc) else {
+                continue;
+            };
+            match (r, self.store.get_mut(f.doc)) {
+                (Ok(done), Some(doc)) => {
+                    tab.disk_version = Some(done.version());
+                    doc.finish_save(done);
+                    tab.dirty = doc.is_dirty();
+                    tab.conflict = None;
+                }
+                (Err(e), _) => log::warn!("save {:?}: {e}", tab.path),
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// The window regained focus (VSC-08): re-stat every open file off the UI thread, for
+    /// changes no watcher event reported (network and container mounts, a watch lost to an
+    /// atomic replace, the watch limit). Clean buffers reload, edited ones get the conflict
+    /// banner, deleted files are marked; files with a save in flight are checked when it
+    /// ends.
+    pub fn recheck_on_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let busy: Vec<DocId> = self.saving.iter().map(|s| s.doc).collect();
+        self.recheck.extend(busy.iter().copied());
+        let checks = self.checks_for(|t| !busy.contains(&t.doc), None);
+        self.check_disk(checks, window, cx);
     }
 
     /// Files changed on disk (B-06, ADR 0143's table): for each open document the batch
@@ -1781,7 +1998,7 @@ impl Editors {
         self.lsp_files_changed(batch);
         let mut busy = Vec::new();
         for t in &self.tabs {
-            if batch.touches(&t.path) && self.saving.contains(&t.doc) {
+            if batch.touches(&t.path) && self.is_saving(t.doc) {
                 busy.push(t.doc);
             }
         }
@@ -1863,7 +2080,7 @@ impl Editors {
         else {
             return;
         };
-        if self.saving.contains(&c.doc) {
+        if self.is_saving(c.doc) {
             self.recheck.push(c.doc);
             return;
         }
@@ -1876,6 +2093,19 @@ impl Editors {
                     doc.set_disk_stamp(Some(s));
                 }
                 self.tabs[ix].deleted = false;
+            }
+            // The check was taken against an older stamp and the "change" is our own save,
+            // finished since: not an external change.
+            DiskState::Modified(s)
+                if self
+                    .store
+                    .get(c.doc)
+                    .and_then(|d| d.disk_stamp())
+                    .is_some_and(|now| now.len == s.len && now.hash == s.hash) =>
+            {
+                if let Some(doc) = self.store.get_mut(c.doc) {
+                    doc.set_disk_stamp(Some(s));
+                }
             }
             DiskState::Modified(s) => {
                 let dirty = self.store.get(c.doc).is_some_and(|d| d.is_dirty());
@@ -2017,8 +2247,10 @@ impl Editors {
     }
 
     /// Save every dirty tab synchronously (used when the window closes). Returns the names of
-    /// files that could not be saved (conflicts included: nothing is overwritten).
+    /// files that could not be saved (conflicts included: nothing is overwritten). A save in
+    /// flight is waited for (ide-doc serialises a document's saves).
     pub fn save_all_blocking(&mut self, cx: &mut Context<Self>) -> Vec<String> {
+        self.settle_saves_blocking(cx);
         let mut failed = Vec::new();
         for tab in self.tabs.iter_mut().filter(|t| t.dirty) {
             let Some(doc) = self.store.get_mut(tab.doc) else {
@@ -2028,7 +2260,7 @@ impl Editors {
                 Ok(_) => tab.dirty = doc.is_dirty(),
                 Err(e) => {
                     log::warn!("save {:?}: {e}", tab.path);
-                    failed.push(format!("{} ({e})", tab.title));
+                    failed.push(format!("{} ({})", tab.title, save_reason(&e)));
                 }
             }
         }
@@ -2036,39 +2268,81 @@ impl Editors {
         failed
     }
 
-    /// "Save All" before a Mix job or test run (C-05 step 3): saves every dirty tab now
-    /// (the run must see the saved files), tells Expert, and emits `Saved` for each so
-    /// stale tests and re-discovery follow. Returns the files that failed.
-    pub fn save_all_now(&mut self, cx: &mut Context<Self>) -> Vec<String> {
-        let mut failed = Vec::new();
+    /// "Save All" before a Mix job or test run (C-05 step 3) and from the generators: saves
+    /// every dirty tab **off the UI thread** (JB-12, ADR 1074) and resolves, once every file
+    /// is durable on disk, to the files that failed; the run starts only then. Tells Expert
+    /// and emits `Saved` for each, so stale tests and re-discovery follow. A save already in
+    /// flight for a document is waited for in ide-doc, then this newer one is written.
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Vec<String>> {
         let issued = Instant::now();
+        let mut jobs: Vec<(DocId, Entity<EditorState>, SharedString, SaveJob)> = Vec::new();
         for ix in 0..self.tabs.len() {
             if !self.tabs[ix].dirty {
                 continue;
             }
             self.lsp_flush_tab(ix);
-            let tab = &mut self.tabs[ix];
-            let Some(doc) = self.store.get_mut(tab.doc) else {
+            let tab = &self.tabs[ix];
+            let Some(doc) = self.store.get(tab.doc) else {
                 continue;
             };
-            crate::perf::mark(crate::perf::Phase::SaveIssued);
-            match doc.save() {
-                Ok(v) => {
-                    tab.dirty = doc.is_dirty();
-                    tab.disk_version = Some(v);
-                    let path = tab.path.clone();
-                    self.lsp_saved(ix, issued);
-                    cx.emit(EditorsEvent::Saved(path, Instant::now()));
+            match doc.save_job() {
+                Ok(job) => {
+                    self.saving.push(InFlight {
+                        doc: tab.doc,
+                        job: job.clone(),
+                    });
+                    jobs.push((tab.doc, tab.state.clone(), tab.title.clone(), job));
                 }
-                Err(e) => {
-                    log::warn!("save {:?}: {e}", tab.path);
-                    failed.push(format!("{} ({e})", tab.title));
-                }
+                Err(SaveError::ReadOnly) => {}
+                Err(e) => log::warn!("save {:?}: {e}", tab.path),
             }
         }
-        cx.emit(EditorsEvent::DirtyChanged);
-        cx.notify();
-        failed
+        crate::perf::mark(crate::perf::Phase::SaveIssued);
+        cx.spawn_in(window, async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    jobs.into_iter()
+                        .map(|(doc, state, title, job)| {
+                            let version = job.version();
+                            (doc, state, title, version, job.run(), Instant::now())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let mut failed = Vec::new();
+                for (doc_id, state, title, version, result, written) in done {
+                    let ok = result.is_ok();
+                    match result {
+                        Ok(done) => {
+                            if let Some(ix) = this.tabs.iter().position(|t| t.state == state) {
+                                let tab = &mut this.tabs[ix];
+                                if let Some(doc) = this.store.get_mut(tab.doc) {
+                                    tab.disk_version = Some(done.version());
+                                    doc.finish_save(done);
+                                    tab.dirty = doc.is_dirty();
+                                }
+                                tab.conflict = None;
+                                tab.deleted = false;
+                                let path = tab.path.clone();
+                                this.lsp_saved(ix, issued);
+                                cx.emit(EditorsEvent::Saved(path, written));
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("save {title}: {e}");
+                            failed.push(format!("{title} ({})", save_reason(&e)));
+                        }
+                    }
+                    this.save_ended(doc_id, version, ok, window, cx);
+                }
+                cx.emit(EditorsEvent::DirtyChanged);
+                cx.notify();
+                failed
+            })
+            .unwrap_or_default()
+        })
     }
 
     /// Before the app exits with nothing left to keep (everything saved, or the user chose

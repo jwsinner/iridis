@@ -277,11 +277,17 @@ impl ImportView {
                     let now = std::fs::read_to_string(&path).ok().or(existing);
                     let text =
                         report::put_block(now.as_deref(), &crate::keymap::template(), &block)?;
-                    let tmp = path.with_extension("txt.import");
+                    // The safe writer (ADR 1070): a symlinked keymap stays a link.
+                    const OPTS: ide_write::Options = ide_write::Options::new("iridis-import");
                     std::fs::create_dir_all(path.parent().unwrap_or(&path))
-                        .and_then(|()| std::fs::write(&tmp, &text))
-                        .and_then(|()| std::fs::rename(&tmp, &path))
-                        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+                        .and_then(|()| ide_write::write(&path, text.as_bytes(), &OPTS))
+                        .map_err(|e| {
+                            format!(
+                                "Could not write {}: {}",
+                                path.display(),
+                                ide_write::describe(&e)
+                            )
+                        })?;
                     Ok::<_, String>(text)
                 })
                 .await;

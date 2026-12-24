@@ -327,8 +327,9 @@ impl SaveJob {
     /// folder (symbolic links followed), `fsync`, rename, folder `fsync`. A save that cannot
     /// finish (disk full, quota, read-only file) leaves the file as it was.
     ///
-    /// If a newer version of this document was already written, nothing is written and the
-    /// newer save is returned (finishing it again is harmless).
+    /// If a newer version of this document was already written, or this version was and the
+    /// file is still as written, nothing is written and that save is returned (finishing it
+    /// again is harmless).
     pub fn run(self) -> Result<SaveDone, SaveError> {
         let mut last = self
             .gate
@@ -336,10 +337,20 @@ impl SaveJob {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ours = last.as_ref().filter(|w| w.path == self.path);
-        if let Some(w) = ours
-            && w.version > self.version
-        {
-            return Ok(w.clone());
+        if let Some(w) = ours {
+            // A newer version is already written; or this very version is, and the file is
+            // still as written (a second Ctrl+S, or waiting at close for a save in flight).
+            let same_on_disk = || {
+                matches!(
+                    disk_state(&self.path, &w.stamp),
+                    Ok(DiskState::Unchanged | DiskState::Touched(_))
+                )
+            };
+            if w.version > self.version
+                || (w.version == self.version && !self.force && same_on_disk())
+            {
+                return Ok(w.clone());
+            }
         }
         if !self.force {
             check_unchanged(&self.path, self.expected, ours.map(|w| w.stamp))?;

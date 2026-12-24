@@ -5042,6 +5042,7 @@ dependencies = [
  "ide-suspect",
  "ide-term",
  "ide-toolchain",
+ "ide-write",
  "libc",
  "log",
  "regex",

@@ -632,9 +632,15 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let dirty = self.editors.update(cx, |e, _| e.dirty_count());
+        let (dirty, in_flight) = self.editors.update(cx, |e, _| e.unsaved_counts());
         if dirty == 0 {
-            then(self, window, cx);
+            if in_flight == 0 {
+                then(self, window, cx);
+            } else {
+                // `:w` or Ctrl+S, then a run key at once: the run waits for the save in
+                // flight, so it reads the new text (VSC-01).
+                self.save_all_then(window, cx, then);
+            }
             return;
         }
         let msg = if dirty == 1 {
@@ -652,17 +658,33 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else { return };
             this.update_in(cx, |this, window, cx| match choice {
-                0 => {
-                    let failed = this.editors.update(cx, |e, cx| e.save_all_now(cx));
-                    if failed.is_empty() {
-                        then(this, window, cx);
-                    } else {
-                        let msg = format!("Not run: could not save {}", failed.join(", "));
-                        this.status.update(cx, |s, cx| s.notice(msg.into(), cx));
-                    }
-                }
+                0 => this.save_all_then(window, cx, then),
                 1 => then(this, window, cx),
                 _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves every dirty tab off the UI thread (JB-12), then runs `then` once every file is
+    /// on disk; a failure is reported and nothing runs.
+    pub(super) fn save_all_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let saves = self.editors.update(cx, |e, cx| e.save_all(window, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let failed = saves.await;
+            this.update_in(cx, |this, window, cx| {
+                if failed.is_empty() {
+                    then(this, window, cx);
+                } else {
+                    let msg = format!("Not run: could not save {}", failed.join(", "));
+                    this.status.update(cx, |s, cx| s.notice(msg.into(), cx));
+                }
             })
             .ok();
         })
