@@ -30,6 +30,7 @@ pub mod procs;
 pub mod redact;
 pub mod smaps;
 pub mod soak;
+pub mod trash;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -125,6 +126,11 @@ impl Env {
                     .into_owned(),
             ),
             ("RUST_LOG".into(), "info".into()),
+            // Deletes go to a scratch trash, never the user's (ADR 1092; Linux).
+            (
+                "IRIDIS_TRASH_DIR".into(),
+                dir.join("trash").to_string_lossy().into_owned(),
+            ),
         ];
         if let Some(h) = &self.hex {
             env.extend(h.env());

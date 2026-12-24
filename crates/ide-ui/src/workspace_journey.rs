@@ -110,6 +110,8 @@ impl Workspace {
                 "text": (text.len() <= TEXT_LIMIT).then_some(text),
                 "cursor_line": cursor,
                 "cursor_col": col,
+                "deleted_on_disk": editors.active_disk_flags().is_some_and(|f| f.0),
+                "conflict": editors.active_disk_flags().is_some_and(|f| f.1),
             })
         });
         let aux = self.aux.as_ref().map(|a| match a {
@@ -224,6 +226,7 @@ impl Workspace {
             // Tabs a Move to Trash closed, kept for its Undo (ADR 1092).
             "parked": parked,
             "trash_undoable": self.trash_undoable(),
+            "tree_files": self.tree.as_ref().map(|t| t.file_count()),
             "active": active,
             "aux": aux,
             "focus": focus,

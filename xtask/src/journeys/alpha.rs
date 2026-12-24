@@ -53,6 +53,7 @@ pub const NAMES: &[&str] = &[
     "credo",
     "phoenix-view",
     "go-to-suspect",
+    "trash-undo",
 ];
 
 /// Runs journey `name` (one of [`NAMES`]).
@@ -72,6 +73,7 @@ pub fn run_one(
         "credo" => credo(env, steps, notes),
         "phoenix-view" => phoenix_view(env, steps, notes),
         "go-to-suspect" => go_to_suspect(env, steps, notes),
+        "trash-undo" => super::trash::trash_undo(env, steps, notes),
         _ => Err(format!("no journey {name}")),
     }
 }
@@ -79,7 +81,7 @@ pub fn run_one(
 // ---- Shared ------------------------------------------------------------------------------
 
 /// Runs `body` on a started app, then the clean quit; a failure leaves a screenshot.
-fn drive(
+pub(super) fn drive(
     env: &Env,
     spec: &super::app::AppSpec,
     n: u32,
@@ -111,7 +113,7 @@ fn vim_keys(a: &mut App, keys: &str) -> Res<()> {
 
 /// Types `text` as one quoted driver argument (the driver trims an unquoted argument, so a
 /// leading space would be lost).
-fn type_q(a: &mut App, text: &str) -> Res<()> {
+pub(super) fn type_q(a: &mut App, text: &str) -> Res<()> {
     let q = text.replace('\\', "\\\\").replace('"', "\\\"");
     a.ok(&format!("type \"{q}\"")).map(drop)
 }

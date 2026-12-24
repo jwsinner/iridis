@@ -162,6 +162,13 @@ impl Editors {
         }
     }
 
+    /// The active tab's disk flags (deleted on disk, changed-on-disk banner), for the
+    /// journey probe: a restore must not look like an external change.
+    pub fn active_disk_flags(&self) -> Option<(bool, bool)> {
+        let t = self.active()?;
+        Some((t.deleted, t.conflict.is_some()))
+    }
+
     /// Parked tabs (path, unsaved changes), for the journey probe and tests.
     pub fn parked_tabs(&self) -> Vec<(PathBuf, bool)> {
         self.parked
