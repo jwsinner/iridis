@@ -83,3 +83,42 @@ pub(crate) fn before_rename(path: &Path) {
         h();
     }
 }
+
+/// Runs `body` in a child copy of the current test binary that runs only test `name`
+/// (its full path, e.g. `project::replace::tests::x`) on one thread, for process-wide
+/// state such as [`limit_file_size`]. In the child, `body` runs; in the parent, the child
+/// must pass.
+pub fn in_child(name: &str, body: impl FnOnce()) {
+    const VAR: &str = "IDE_WRITE_FAULT_CHILD";
+    if std::env::var(VAR).as_deref() == Ok(name) {
+        body();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(VAR, name)
+        .output()
+        .expect("run the child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "child test {name} failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Limits every file this process writes to `bytes` (`RLIMIT_FSIZE`), with SIGXFSZ
+/// ignored so a write past it fails with EFBIG: a full disk or quota without privileges.
+/// Call it only inside [`in_child`].
+#[cfg(unix)]
+pub fn limit_file_size(bytes: u64) {
+    // SAFETY: plain libc calls with valid arguments; the child runs one test thread.
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        let lim = libc::rlimit {
+            rlim_cur: bytes as libc::rlim_t,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &lim), 0, "setrlimit");
+    }
+}

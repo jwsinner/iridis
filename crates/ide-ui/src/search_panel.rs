@@ -1140,7 +1140,14 @@ fn reason_text(r: ConflictReason) -> SharedString {
         ConflictReason::ChangedOnDisk => "changed on disk since the search".into(),
         ConflictReason::BufferChanged { .. } => "edited since the search".into(),
         ConflictReason::Deleted => "deleted".into(),
+        ConflictReason::Io(std::io::ErrorKind::StorageFull) => {
+            "not written: the disk is full (the file is unchanged)".into()
+        }
+        ConflictReason::Io(std::io::ErrorKind::QuotaExceeded) => {
+            "not written: the disk quota is used up (the file is unchanged)".into()
+        }
         ConflictReason::Io(k) => format!("could not be read or written ({k})").into(),
+        ConflictReason::ReadOnly => "read-only: make it writable to replace".into(),
         ConflictReason::WrongSource => "opened or closed since the search".into(),
     }
 }

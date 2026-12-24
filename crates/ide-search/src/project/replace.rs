@@ -35,6 +35,9 @@ pub enum ConflictReason {
     Deleted,
     /// The file could not be read or written.
     Io(io::ErrorKind),
+    /// The file is write-protected: nothing was written (offer "Make writable and
+    /// replace?").
+    ReadOnly,
     /// The target came from a buffer and cannot be applied to disk (apply it through the
     /// editor), or vice versa.
     WrongSource,
@@ -341,16 +344,22 @@ impl FilePlan {
     }
 
     /// Writes the result to a file that is not open in an editor: checks the disk content
-    /// first ([`check_disk`](Self::check_disk)), then writes atomically (temporary file in
-    /// the same directory, then rename; in place if the rename is refused, e.g. a Windows
-    /// sharing violation). Returns the new bytes' `(len, hash)` for the caller's disk stamp.
+    /// first ([`check_disk`](Self::check_disk)), then writes through [`ide_write`]
+    /// (temporary file next to the link's target, `fsync`, rename; a write-protected file is
+    /// [`ConflictReason::ReadOnly`]; a write that cannot finish leaves the file untouched). Returns the new bytes' `(len, hash)` for the caller's disk stamp.
     ///
     /// For files open in an editor apply [`edits`](Self::edits) through the editor instead
     /// (one undo group) after [`check_buffer`](Self::check_buffer).
     pub fn apply_to_disk(&self, path: &Path) -> Result<(u64, u64), Conflict> {
         self.check_disk(path)?;
         let bytes = self.new_file_bytes();
-        write_atomic(path, &bytes).map_err(|e| self.conflict(ConflictReason::Io(e.kind())))?;
+        write_atomic(path, &bytes).map_err(|e| {
+            self.conflict(if ide_write::is_read_only_file(&e) {
+                ConflictReason::ReadOnly
+            } else {
+                ConflictReason::Io(e.kind())
+            })
+        })?;
         Ok((bytes.len() as u64, ide_doc::content_hash(&bytes)))
     }
 
@@ -453,26 +462,10 @@ fn read(path: &Path) -> Result<Vec<u8>, ConflictReason> {
     })
 }
 
+/// Replace in Files on closed files: through the one safe writer (ADR 1070). Symbolic links
+/// are followed, a write-protected file is refused, and a write that cannot finish leaves
+/// the file as it was (there is no buffer behind a closed file to recover from).
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().unwrap_or_default();
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(name);
-    tmp_name.push(".iridis-replace.tmp");
-    let tmp = dir.join(tmp_name);
-    let perms = fs::metadata(path).map(|m| m.permissions()).ok();
-    let written = (|| {
-        fs::write(&tmp, bytes)?;
-        if let Some(p) = perms.clone() {
-            let _ = fs::set_permissions(&tmp, p);
-        }
-        fs::File::open(&tmp)?.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-        // Rename refused (e.g. another process holds the file open on Windows): in place.
-        fs::write(path, bytes)?;
-    }
-    Ok(())
+    const OPTS: ide_write::Options = ide_write::Options::new("iridis-replace");
+    ide_write::write(path, bytes, &OPTS).map(|_| ())
 }
