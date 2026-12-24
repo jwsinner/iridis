@@ -42,8 +42,25 @@ trait Probe {
     fn var(&self, name: &str) -> Option<std::ffi::OsString>;
     /// The start of a small file (`/proc`), or `None` if unreadable.
     fn head(&self, path: &str) -> Option<Vec<u8>>;
-    /// A whole text file of `/proc` (at most 64 KiB), or `None` if unreadable.
-    fn text(&self, path: &str) -> Option<String>;
+    /// A whole file of `/proc` (at most [`TEXT_MAX`] bytes), or `None` if unreadable.
+    fn bytes(&self, path: &str) -> Option<Vec<u8>>;
+}
+
+/// The most of a `/proc` text file read.
+#[cfg(target_os = "linux")]
+const TEXT_MAX: usize = 64 << 10;
+
+/// A `/proc` text file as text (ADR 1263): bytes that are not UTF-8 (a mount path) are
+/// replaced, not a reason to read nothing, and a file cut at [`TEXT_MAX`] keeps its whole
+/// lines only.
+#[cfg(target_os = "linux")]
+fn text(p: &dyn Probe, path: &str) -> Option<String> {
+    let mut b = p.bytes(path)?;
+    if b.len() >= TEXT_MAX {
+        let whole = b.iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
+        b.truncate(whole);
+    }
+    Some(String::from_utf8_lossy(&b).into_owned())
 }
 
 /// This machine.
@@ -68,15 +85,15 @@ impl Probe for Host {
             .ok()?;
         Some(b)
     }
-    fn text(&self, path: &str) -> Option<String> {
+    fn bytes(&self, path: &str) -> Option<Vec<u8>> {
         use std::io::Read as _;
-        let mut t = String::new();
+        let mut b = Vec::new();
         std::fs::File::open(path)
             .ok()?
-            .take(64 << 10)
-            .read_to_string(&mut t)
+            .take(TEXT_MAX as u64)
+            .read_to_end(&mut b)
             .ok()?;
-        Some(t)
+        Some(b)
     }
 }
 
@@ -108,7 +125,7 @@ fn sandbox_from(p: &dyn Probe) -> Option<&'static str> {
 /// `gid=`. Unreadable files count as nothing hidden (as before).
 #[cfg(target_os = "linux")]
 fn proc_hides_others(p: &dyn Probe) -> bool {
-    let Some(mounts) = p.text("/proc/mounts") else {
+    let Some(mounts) = text(p, "/proc/mounts") else {
         return false;
     };
     // The last mount on /proc is the one in effect.
@@ -131,7 +148,7 @@ fn proc_hides_others(p: &dyn Probe) -> bool {
     if !opt("hidepid").is_some_and(|v| v != "0" && v != "off") {
         return false;
     }
-    let status = p.text("/proc/self/status").unwrap_or_default();
+    let status = text(p, "/proc/self/status").unwrap_or_default();
     let field = |name: &str| {
         status
             .lines()
@@ -300,6 +317,62 @@ mod tests {
         }
     }
 
+    /// Hardening Y (finding 5, ADR 1263): `/proc/mounts` is read as bytes, not as UTF-8.
+    /// A mount path that is not UTF-8 (the kernel escapes only spaces, tabs, newlines and
+    /// backslashes), or a read cut inside a multi-byte character, made the whole file
+    /// unreadable on main (`read_to_string` failed: "nothing hidden").
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::disallowed_macros)] // HOT-OK: tests only
+    fn mounts_that_are_not_utf8_are_still_read() {
+        let d = std::env::temp_dir().join(format!("ide-fs-unseen-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("mounts");
+        let mut bytes = b"/dev/sdb1 /media/caf\xe9 vfat rw 0 0\n".to_vec();
+        bytes.extend_from_slice(mounts("rw,relatime,hidepid=2").as_bytes());
+        std::fs::write(&file, &bytes).unwrap();
+        let got = text(&Host, file.to_str().unwrap()).expect("read");
+        assert!(got.contains("hidepid=2"), "{got:?}");
+        // And through the probe: hidepid is reported.
+        let fake = Fake {
+            raw: vec![("/proc/mounts", bytes)],
+            heads: vec![("/proc/self/status", "Uid:\t1000\t1000\t1000\t1000\n")],
+            ..Fake::default()
+        };
+        assert!(sandbox_from(&fake).is_some_and(|w| w.contains("hidepid")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Hardening Y (finding 5, ADR 1263): a `/proc/mounts` longer than what is read, cut
+    /// inside a multi-byte character: the lines before the cut are kept.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::disallowed_macros)] // HOT-OK: tests only
+    fn a_read_cut_inside_a_character_keeps_the_lines_before() {
+        let d = std::env::temp_dir().join(format!("ide-fs-unseen-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("mounts");
+        let mut long = mounts("rw,relatime,hidepid=2").into_bytes();
+        long.resize((64 << 10) - 2, b'x');
+        long.push(b'\n');
+        // "é" is two bytes: the first is the last byte read.
+        long.extend_from_slice("é ext4 rw 0 0\n".as_bytes());
+        std::fs::write(&file, &long).unwrap();
+        let got = text(&Host, file.to_str().unwrap()).expect("read a long file");
+        assert!(got.contains("hidepid=2"));
+        assert!(
+            got.ends_with('\n') && !got.contains('\u{fffd}'),
+            "only whole lines"
+        );
+        let fake = Fake {
+            raw: vec![("/proc/mounts", long[..TEXT_MAX].to_vec())],
+            heads: vec![("/proc/self/status", "Uid:\t1000\t1000\t1000\t1000\n")],
+            ..Fake::default()
+        };
+        assert!(sandbox_from(&fake).is_some_and(|w| w.contains("hidepid")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Inputs for [`sandbox_from`]: the files that exist, the variables set, `/proc` text.
     #[cfg(target_os = "linux")]
     #[derive(Default)]
@@ -307,6 +380,8 @@ mod tests {
         files: Vec<&'static str>,
         vars: Vec<(&'static str, &'static str)>,
         heads: Vec<(&'static str, &'static str)>,
+        /// Files that are not text.
+        raw: Vec<(&'static str, Vec<u8>)>,
     }
 
     #[cfg(target_os = "linux")]
@@ -323,11 +398,12 @@ mod tests {
                 .find(|h| h.0 == path)
                 .map(|h| h.1.as_bytes().to_vec())
         }
-        fn text(&self, path: &str) -> Option<String> {
-            self.heads
+        fn bytes(&self, path: &str) -> Option<Vec<u8>> {
+            self.raw
                 .iter()
                 .find(|h| h.0 == path)
-                .map(|h| h.1.to_owned())
+                .map(|h| h.1.clone())
+                .or_else(|| self.head(path))
         }
     }
 

@@ -42,6 +42,8 @@ pub(crate) struct Options {
     pub waker: Option<Waker>,
     pub watchdog: WatchdogPolicy,
     pub engine_lock: bool,
+    /// The engine lock's times (ADRs 1232, 1260).
+    pub engine: crate::engine::EngineTimes,
 }
 
 impl From<&SessionConfig> for Options {
@@ -54,6 +56,7 @@ impl From<&SessionConfig> for Options {
             waker: c.waker.clone(),
             watchdog: c.watchdog,
             engine_lock: c.engine_lock,
+            engine: crate::engine::EngineTimes::default(),
         }
     }
 }
@@ -230,11 +233,56 @@ struct Server {
     /// Stuck-or-looping detection for this process (ADR 1082).
     watch: Watch,
     cpu: Option<crate::launch::CpuProbe>,
-    /// Held from the spawn until the engine node has started or failed (ADR 1232), with
-    /// when it was taken. Dropped with the server.
-    engine: Option<(crate::engine::EngineLock, Instant)>,
-    /// The engine failure already reported for this process.
+    /// Held from the spawn until the engine node has started or failed (ADR 1232), or the
+    /// start stopped moving (ADR 1260); taken again when this Expert starts its engine again.
+    /// Dropped with the server.
+    engine: Option<Hold>,
+    /// The engine failure already reported for this process; cleared when a later engine
+    /// start in it goes cleanly (ADR 1261).
     engine_failed: bool,
+    /// While an engine start ("Starting engine node") is open: whether a failure line came.
+    engine_start: Option<bool>,
+    /// A clean engine start after a failure ended: the engine counts as running at this
+    /// time unless a failure line comes first (ADR 1261).
+    recover_at: Option<Instant>,
+}
+
+/// The engine lock while held, and how its start is moving (ADR 1260).
+struct Hold {
+    _lock: crate::engine::EngineLock,
+    /// When it was taken.
+    at: Instant,
+    /// The start's last sign of work: taken, a `$/progress` from Expert, or a busy CPU
+    /// sample.
+    moved: Instant,
+    /// The last CPU sample of Expert's processes, and the next one's time.
+    cpu: Option<Duration>,
+    next_check: Instant,
+}
+
+impl Hold {
+    fn new(lock: crate::engine::EngineLock, now: Instant, check_every: Duration) -> Self {
+        Self {
+            _lock: lock,
+            at: now,
+            moved: now,
+            cpu: None,
+            next_check: now + check_every,
+        }
+    }
+}
+
+/// The CPU time so far of a server's processes (Linux), for the watchdog and the engine
+/// lock.
+fn tree_cpu(s: &mut Server) -> Option<Duration> {
+    match (&mut s.cpu, &s.process) {
+        (Some(f), _) => f(),
+        (None, Some(p)) => p
+            .live_processes()
+            .ok()
+            .and_then(|ps| watchdog::cpu_time(&ps.iter().map(|p| p.pid).collect::<Vec<_>>())),
+        (None, None) => None,
+    }
 }
 
 impl Server {
@@ -462,7 +510,7 @@ impl Actor {
             return;
         }
         let Some(engine) = self.take_engine_lock() else {
-            self.restart_at = Some(Instant::now() + crate::engine::RETRY);
+            self.restart_at = Some(Instant::now() + self.opts.engine.retry);
             return;
         };
         self.generation += 1;
@@ -516,8 +564,10 @@ impl Actor {
             semantic_reported: false,
             watch: Watch::new(self.opts.watchdog, Instant::now()),
             cpu,
-            engine: engine.map(|l| (l, Instant::now())),
+            engine: engine.map(|l| Hold::new(l, Instant::now(), self.opts.engine.check_every)),
             engine_failed: false,
+            engine_start: None,
+            recover_at: None,
         });
         self.write_request(id, "initialize", self.initialize_params());
         self.emit(Event::Status(Status::Starting {
@@ -560,7 +610,7 @@ impl Actor {
                         now
                     }
                 };
-                if now.duration_since(since) < crate::engine::WAIT_MAX {
+                if now.duration_since(since) < self.opts.engine.wait_max {
                     return None;
                 }
                 self.lock_wait = None;
@@ -587,9 +637,9 @@ impl Actor {
     /// Lets the engine lock go (the engine started or failed, or it was held too long).
     fn release_engine(&mut self, why: &str) {
         if let Some(s) = &mut self.server
-            && let Some((_, at)) = s.engine.take()
+            && let Some(h) = s.engine.take()
         {
-            let held = at.elapsed().as_secs_f64();
+            let held = h.at.elapsed().as_secs_f64();
             self.log(
                 MessageLevel::Info,
                 format!("engine lock released after {held:.1} s: {why}"),
@@ -604,13 +654,117 @@ impl Actor {
         let Some(line) = crate::engine::failure(text) else {
             return;
         };
-        let Some(s) = self.server.as_mut().filter(|s| !s.engine_failed) else {
+        let Some(s) = self.server.as_mut() else {
             return;
         };
+        if let Some(failed) = &mut s.engine_start {
+            *failed = true;
+        }
+        s.recover_at = None;
+        if s.engine_failed {
+            return;
+        }
         s.engine_failed = true;
         let reason = line.chars().take(300).collect::<String>();
         self.release_engine("the engine failed");
         self.emit(Event::EngineFailed { reason });
+    }
+
+    /// The held engine lock's checks (ADR 1260), and a pending recovery (ADR 1261).
+    fn check_engine(&mut self, now: Instant) {
+        let t = self.opts.engine;
+        let Some(s) = self.server.as_mut() else {
+            return;
+        };
+        if s.recover_at.is_some_and(|at| at <= now) {
+            s.recover_at = None;
+            s.engine_failed = false;
+            self.log(
+                MessageLevel::Info,
+                "Expert started its engine again with no failure: its engine runs",
+            );
+            self.emit(Event::EngineRecovered);
+        }
+        let Some(s) = self.server.as_mut() else {
+            return;
+        };
+        let Some(h) = s.engine.as_mut() else {
+            return;
+        };
+        if now >= h.next_check {
+            h.next_check = now + t.check_every;
+            let last = h.cpu;
+            let cpu = tree_cpu(s);
+            let Some(h) = s.engine.as_mut() else {
+                return;
+            };
+            if let (Some(from), Some(to)) = (last, cpu)
+                && crate::engine::busy(from, to, t.check_every)
+            {
+                h.moved = now;
+            }
+            h.cpu = cpu.or(h.cpu);
+        }
+        let Some(h) = s.engine.as_ref() else {
+            return;
+        };
+        if now.duration_since(h.at) >= t.hold_max {
+            self.release_engine("held for the longest an engine start may take");
+        } else if now.duration_since(h.moved) >= t.quiet_max {
+            let quiet = now.duration_since(h.moved).as_secs();
+            self.release_engine(&format!(
+                "the engine start showed no progress for {quiet} s"
+            ));
+        }
+    }
+
+    /// Expert began an engine start ("Starting engine node"). A start after the first (Expert
+    /// starts its engine node again when it goes down) takes the lock again if it is free
+    /// (ADR 1260); it cannot wait, Expert is already starting.
+    fn engine_start_began(&mut self, now: Instant) {
+        let check_every = self.opts.engine.check_every;
+        let dir = (self.opts.engine_lock
+            && self.server.as_ref().is_some_and(|s| s.engine.is_none()))
+        .then(|| self.launcher.engine_lock_dir())
+        .flatten();
+        let Some(s) = self.server.as_mut() else {
+            return;
+        };
+        s.engine_start = Some(false);
+        s.recover_at = None;
+        let Some(dir) = dir else {
+            return;
+        };
+        match crate::engine::EngineLock::try_take(&dir) {
+            Ok(Some(l)) => {
+                s.engine = Some(Hold::new(l, now, check_every));
+                self.log(
+                    MessageLevel::Info,
+                    "engine lock taken again: Expert is starting its engine again",
+                );
+            }
+            Ok(None) => self.log(
+                MessageLevel::Warning,
+                "Expert is starting its engine again while another Expert holds the engine lock",
+            ),
+            Err(e) => self.log(
+                MessageLevel::Warning,
+                format!("engine lock in {} not taken ({e})", dir.display()),
+            ),
+        }
+    }
+
+    /// Expert's engine start ended. After a failure, a start with no failure line arms the
+    /// recovery (ADR 1261).
+    fn engine_start_ended(&mut self, now: Instant) {
+        let settle = self.opts.engine.settle;
+        if let Some(s) = self.server.as_mut()
+            && s.engine_start.take() == Some(false)
+            && s.engine_failed
+        {
+            s.recover_at = Some(now + settle);
+        }
+        self.release_engine("the engine node started");
     }
 
     fn initialize_params(&self) -> serde_json::Value {
@@ -834,8 +988,14 @@ impl Actor {
                 | Phase::Exiting { deadline } => min(deadline),
                 Phase::Ready { .. } => min(s.watch.next_check),
             }
-            if let Some((_, at)) = &s.engine {
-                min(*at + crate::engine::HOLD_MAX);
+            if let Some(h) = &s.engine {
+                let t = &self.opts.engine;
+                min(h.at + t.hold_max);
+                min(h.moved + t.quiet_max);
+                min(h.next_check);
+            }
+            if let Some(t) = s.recover_at {
+                min(t);
             }
         }
         for p in self.pending.values() {
@@ -848,14 +1008,7 @@ impl Actor {
         if self.restart_at.is_some_and(|t| t <= now) && !self.stopping {
             self.start_server();
         }
-        if self
-            .server
-            .as_ref()
-            .and_then(|s| s.engine.as_ref())
-            .is_some_and(|(_, at)| now.duration_since(*at) >= crate::engine::HOLD_MAX)
-        {
-            self.release_engine("held for the longest an engine start may take");
-        }
+        self.check_engine(now);
         if let Some(s) = &self.server {
             match s.phase {
                 Phase::Initializing { deadline, .. } if deadline <= now => {
@@ -895,14 +1048,7 @@ impl Actor {
             return;
         }
         s.watch.next_check = now + self.opts.watchdog.check_every;
-        let cpu = match (&mut s.cpu, &s.process) {
-            (Some(f), _) => f(),
-            (None, Some(p)) => p
-                .live_processes()
-                .ok()
-                .and_then(|ps| watchdog::cpu_time(&ps.iter().map(|p| p.pid).collect::<Vec<_>>())),
-            (None, None) => None,
-        };
+        let cpu = tree_cpu(s);
         if let Some(c) = cpu {
             s.watch.cpu_sample(now, c);
         }
@@ -918,6 +1064,7 @@ impl Actor {
                     format!("Expert looks stuck: {reason}"),
                 );
                 self.emit(Event::Stuck { reason });
+                self.release_engine("Expert looks stuck");
             }
             Some(_) => {}
             None => {
@@ -1571,6 +1718,9 @@ impl Actor {
                 let lsp::ProgressParamsValue::WorkDone(w) = p.value;
                 let now = Instant::now();
                 if let Some(s) = &mut self.server {
+                    if let Some(h) = &mut s.engine {
+                        h.moved = now;
+                    }
                     match &w {
                         lsp::WorkDoneProgress::Begin(b) => {
                             s.watch.progress_begin(&token, &b.title, now)
@@ -1581,6 +1731,9 @@ impl Actor {
                 }
                 let ev = match w {
                     lsp::WorkDoneProgress::Begin(b) => {
+                        if crate::engine::started(&b.title) {
+                            self.engine_start_began(now);
+                        }
                         self.progress.insert(token.clone(), b.title.clone());
                         Progress {
                             token,
@@ -1601,7 +1754,7 @@ impl Actor {
                         title: {
                             let title = self.progress.remove(&token).unwrap_or_default();
                             if crate::engine::started(&title) {
-                                self.release_engine("the engine node started");
+                                self.engine_start_ended(now);
                             }
                             title
                         },
