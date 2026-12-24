@@ -395,3 +395,31 @@ fn extended_attributes_and_acls_survive() {
         eprintln!("setfacl unavailable: ACLs not checked");
     }
 }
+
+/// Hardening Q (finding 5): `.<name>.<tag>-<pid>-<seq>` adds about 23 bytes, so a file whose
+/// name is near the 255-byte limit could not be saved ("File name too long"). The name part
+/// of the temporary file is shortened (a prefix and a hash) when the whole would not fit.
+#[test]
+fn a_file_with_a_long_name_can_be_saved() {
+    let d = Dir::new("long-name");
+    for len in [200usize, 230, 240, 251] {
+        let name = format!("{}.ex", "n".repeat(len));
+        let p = d.join(&name);
+        fs::write(&p, "old\n").unwrap();
+        let w = ide_write::write(&p, b"new\n", &Options::new("iridis-settings"))
+            .unwrap_or_else(|e| panic!("{len}-byte name: {e}"));
+        assert_eq!(w.how, How::Renamed);
+        assert_eq!(fs::read_to_string(&p).unwrap(), "new\n");
+        // The temporary name stays within the limit and is gone after the write.
+        let t = ide_write::temp_path(&p, "iridis-settings");
+        let tn = t.file_name().unwrap().len();
+        assert!(tn <= 255, "{len}: a {tn}-byte temporary name");
+        assert_eq!(d.names(), std::slice::from_ref(&name));
+        fs::remove_file(&p).unwrap();
+    }
+    // A multi-byte name is cut on a character boundary.
+    let name = format!("{}.ex", "é".repeat(125));
+    let p = d.join(&name);
+    ide_write::write(&p, b"x", &OPTS).unwrap();
+    assert_eq!(fs::read(&p).unwrap(), b"x");
+}
