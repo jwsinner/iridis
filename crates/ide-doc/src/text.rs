@@ -269,7 +269,8 @@ mod tests {
             assert_eq!(&c[want..], &t[o..].replace('\n', "\r\n"), "{o}");
         }
         let t = "a\r\nb\r\n";
-        for (o, want) in [(0, 0), (1, 1), (2, 2), (3, 2), (4, 3), (6, 4)] {
+        // Between `\r` and `\n` (offset 2) the `\r` goes: the offset is before the `\n`.
+        for (o, want) in [(0, 0), (1, 1), (2, 1), (3, 2), (4, 3), (6, 4)] {
             assert_eq!(lf.convert_offset(t, o), want, "{o}");
         }
         assert!(lf.foreign_in("x\r\n") && !lf.foreign_in("x\n"));
