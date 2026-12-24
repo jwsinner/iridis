@@ -104,6 +104,17 @@ impl PtyMaster {
         (&self.file).write_all(bytes)
     }
 
+    /// The terminal's foreground process group (`tcgetpgrp` on the IDE side, which Linux
+    /// and macOS answer for the session's terminal).
+    pub(crate) fn foreground_group(&self) -> io::Result<u32> {
+        // SAFETY: a valid descriptor; no pointers.
+        let g = unsafe { libc::tcgetpgrp(self.file.as_raw_fd()) };
+        if g == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(g as u32)
+    }
+
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         let ws = winsize(size);
         // SAFETY: valid fd and winsize pointer.

@@ -734,6 +734,16 @@ impl PtyProcess {
         sys::pty_resize(&self.master, &self.process.tree, size)
     }
 
+    /// Whether the session runs a program other than its root, so stopping it would end
+    /// that program too (Refresh Project asks first; ADR 1230). Unix: the terminal's
+    /// foreground process group is not the root's (a shell with job control runs a
+    /// command in its own group); one `tcgetpgrp` call. Windows: the job holds a process
+    /// besides the root and console hosts (one job query). A background job alone (`cmd &`)
+    /// does not count on Unix: the shell's prompt is in the foreground.
+    pub fn runs_a_command(&self) -> io::Result<bool> {
+        sys::pty_runs_a_command(&self.master, &self.process.tree, self.process.pid())
+    }
+
     /// Sends Ctrl+C: writes ETX (0x03) as typed input. The terminal turns it into SIGINT
     /// for the foreground job (Unix line discipline) or CTRL_C_EVENT (ConPTY); a program in
     /// raw mode receives the byte itself, exactly as in a real terminal.
