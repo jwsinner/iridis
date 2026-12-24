@@ -53,6 +53,8 @@ impl Fds {
     }
 
     /// Counts one handle by the target of its `/proc/<pid>/fd/<n>` link.
+    // Read from `/proc`: Linux only (the tests run everywhere).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn add(&mut self, target: &str) {
         let slot = if target == "/dev/ptmx" || target.starts_with("/dev/pts/") {
             &mut self.pty
@@ -125,6 +127,8 @@ pub fn read(pid: u32) -> Option<Holdings> {
 }
 
 /// The watches in one inotify instance's `fdinfo` (one `inotify wd:` line each).
+// Read from `/proc`: Linux only (the tests run everywhere).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn inotify_watches(fdinfo: &str) -> u64 {
     fdinfo
         .lines()
@@ -133,6 +137,8 @@ pub fn inotify_watches(fdinfo: &str) -> u64 {
 }
 
 /// A thread name with its trailing number folded, so a pool's threads count together.
+// Read from `/proc`: Linux only (the tests run everywhere).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn fold_name(name: &str) -> String {
     let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
     if base.len() == name.len() || base.is_empty() {
