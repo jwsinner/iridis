@@ -870,6 +870,7 @@ impl StatusEngine {
             let mut wt = wt?;
             if let Some(index) = self.index.as_ref() {
                 fix_collapsed(&self.local, index, &mut wt.items, &self.options)?;
+                collapse_upward(index, &mut wt.items, &self.options);
             }
             stats.worktree_us = us;
             stats.worktree = Some(paths.map_or(0, <[BString]>::len));
@@ -1397,6 +1398,40 @@ fn fix_collapsed(
     items.sort_by(|a, b| a.path.cmp(&b.path));
     items.dedup_by(|a, b| a.path == b.path);
     Ok(())
+}
+
+/// git lists an untracked folder as `dir/` whatever it holds, nested repositories and
+/// linked worktrees included; gix's walk stops at a nested repository and lists it (and the
+/// files beside it) instead of the folder above (`.worktrees/b` for git's `.worktrees/`).
+/// In [`Untracked::Collapsed`] mode each untracked entry is replaced by its highest
+/// ancestor folder without index entries, if it has one (ADR 1162). A folder with index
+/// entries below it is never collapsed (git's rule, as in [`fix_collapsed`]).
+fn collapse_upward(index: &gix::index::File, items: &mut Vec<Unstaged>, options: &StatusOptions) {
+    if options.untracked != Untracked::Collapsed {
+        return;
+    }
+    let mut changed = false;
+    for e in items.iter_mut() {
+        if !matches!(e.kind, EntryKind::Untracked | EntryKind::UntrackedDir) {
+            continue;
+        }
+        let mut at = 0;
+        while let Some(slash) = e.path[at..].iter().position(|&b| b == b'/') {
+            let dir = e.path[..at + slash].as_bstr();
+            if !has_index_entries_under(index, dir) {
+                let dir = dir.to_owned();
+                e.path = dir;
+                e.kind = EntryKind::UntrackedDir;
+                changed = true;
+                break;
+            }
+            at += slash + 1;
+        }
+    }
+    if changed {
+        items.sort_by(|a, b| a.path.cmp(&b.path));
+        items.dedup_by(|a, b| a.path == b.path);
+    }
 }
 
 /// Whether `path` is `scope` or below it.

@@ -289,3 +289,94 @@ fn ahead_behind() {
     );
     assert_eq!(v.trim(), "3\t2");
 }
+
+/// Hardening O (ADR 1162): an untracked folder that holds a nested repository or a linked
+/// worktree is listed as git lists it. git collapses an untracked folder to `dir/` whatever
+/// is inside; on main the walk stopped at the nested repository (`.worktrees/b`). Each
+/// shape is compared with `git status --porcelain` in both untracked modes, with untracked
+/// files from gix's walk and from the project tree.
+#[test]
+fn folders_holding_only_nested_repositories_collapse_as_git_does() {
+    if !git_available() {
+        return;
+    }
+    let d = repo_with(
+        "nested",
+        &[
+            ("README.md", "r\n"),
+            ("lib/app.ex", "a\n"),
+            ("vendor/keep.txt", "k\n"),
+        ],
+    );
+    let p = d.path();
+    let nested = |rel: &str| {
+        let dir = p.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        write(&dir, "inner.txt", "i\n");
+    };
+    // A linked worktree in a hidden folder (the usual `.worktrees/<branch>` setup).
+    let w = p.join(".worktrees").join("b");
+    git(
+        p,
+        &["worktree", "add", "-q", "-b", "b", w.to_str().unwrap()],
+    );
+    // A plain nested repository two folders down, one beside a file, one in a tracked
+    // folder (that folder is not collapsed: only the repository is listed).
+    nested("outer/deeper/inner");
+    nested("mixed/repo");
+    write(p, "mixed/notes.txt", "n\n");
+    nested("vendor/lib_repo");
+    // Two nested repositories side by side.
+    nested("pair/one");
+    nested("pair/two");
+    let repo = open(p);
+    for (mode, flag) in [
+        (ide_git::Untracked::Collapsed, "-unormal"),
+        (ide_git::Untracked::Files, "-uall"),
+    ] {
+        let options = StatusOptions {
+            untracked: mode,
+            ..StatusOptions::default()
+        };
+        let ours = our_status(&status_with(&repo, options));
+        let theirs = git_status(p, &["--ignore-submodules=dirty", flag]);
+        assert_eq!(ours, theirs, "{flag}");
+    }
+    let untracked: Vec<String> = our_status(&status(&repo))
+        .into_iter()
+        .map(|e| e.1)
+        .collect();
+    assert!(untracked.iter().any(|p| p == ".worktrees"), "{untracked:?}");
+
+    // Watcher-driven partial refreshes: a nested repository appears, gains a file, and
+    // goes; another folder's repository goes and leaves a file.
+    let mut eng = StatusEngine::new(&repo, StatusOptions::default());
+    let mut latest = eng.refresh(&Refresh::all()).unwrap();
+    let steps: [(&str, &[&str]); 4] = [
+        ("init late/sub/repo", &["late", "late/sub", "late/sub/repo"]),
+        ("write late/sub/repo/more.txt", &["late/sub/repo/more.txt"]),
+        ("rmdir pair/two", &["pair/two"]),
+        ("rmdir late", &["late"]),
+    ];
+    for (what, paths) in steps {
+        let (op, f) = what.split_once(' ').unwrap();
+        match op {
+            "init" => nested(f),
+            "write" => write(p, f, "w\n"),
+            "rmdir" => std::fs::remove_dir_all(p.join(f)).unwrap(),
+            _ => unreachable!(),
+        }
+        let abs: Vec<std::path::PathBuf> = paths.iter().map(|s| p.join(s)).collect();
+        let r = Refresh {
+            paths: ide_git::status::scope_paths(Some(&latest), &repo, &abs),
+            ..Default::default()
+        };
+        latest = eng.refresh(&r).unwrap();
+        assert_eq!(
+            our_status(&latest),
+            git_status(p, &["--ignore-submodules=dirty"]),
+            "after {what}"
+        );
+    }
+}
