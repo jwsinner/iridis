@@ -383,6 +383,32 @@ impl App {
         self.wait_exit(timeout)
     }
 
+    /// Quits like [`Self::quit`]; if Iridis asks first because work still runs (ADR
+    /// 1250), answers Quit. Returns the exit and the question, if one was asked.
+    pub fn quit_answering(&mut self, timeout: Duration) -> Res<(ExitStatus, Option<String>)> {
+        super::track_descendants(self.pid, &mut self.seen);
+        self.step("quit (Quit command; answering a question about running work)");
+        let _ = self.cmd_within("key secondary-q", Duration::from_secs(10));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(st) = self.child.try_wait().map_err(|e| e.to_string())? {
+                self.stdin = None;
+                return Ok((st, None));
+            }
+            let asked = self.state().and_then(|s| {
+                (s["shown"]["quit_answer"] == "" && s["dialog"] == Value::Bool(true))
+                    .then(|| s["shown"]["quit_question"].as_str().map(str::to_owned))
+                    .flatten()
+            });
+            if let Some(q) = asked {
+                self.click_to_exit("quit-confirm");
+                return Ok((self.wait_exit(timeout)?, Some(q)));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok((self.wait_exit(timeout)?, None))
+    }
+
     /// Clicks element `id` whose answer quits the app: the reply may never come.
     pub fn click_to_exit(&mut self, id: &str) {
         super::track_descendants(self.pid, &mut self.seen);

@@ -84,13 +84,7 @@ impl Conn {
                 String::from_utf8_lossy(&body[..usize::from(head[1]).min(body.len())]).into_owned();
             return Err(format!("the X server refused the connection: {why}"));
         }
-        let vendor = usize::from(u16_at(&body, 16));
-        let formats = usize::from(body[21]);
-        let screen = 32 + pad4(vendor) + 8 * formats;
-        if body.len() < screen + 4 {
-            return Err("short X setup reply".into());
-        }
-        Ok(u32_at(&body, screen))
+        root_window(&body)
     }
 
     /// One reply (events and errors skipped and reported).
@@ -111,13 +105,7 @@ impl Conn {
     }
 
     fn intern(&mut self, name: &str) -> Res<u32> {
-        let n = name.len();
-        let mut req = vec![16, 0];
-        req.extend(((2 + pad4(n) / 4) as u16).to_le_bytes());
-        req.extend((n as u16).to_le_bytes());
-        req.extend([0, 0]);
-        req.extend(name.as_bytes());
-        req.resize(8 + pad4(n), 0);
+        let req = intern_request(name);
         self.send(&req)?;
         Ok(u32_at(&self.reply()?, 8))
     }
@@ -155,5 +143,60 @@ impl Conn {
         ev.resize(32, 0);
         req.extend(ev);
         self.send(&req)
+    }
+}
+
+/// The first screen's root window in a successful setup reply's body (after its 8-byte
+/// head).
+fn root_window(body: &[u8]) -> Res<u32> {
+    if body.len() < 32 {
+        return Err("short X setup reply".into());
+    }
+    let vendor = usize::from(u16_at(body, 16));
+    let formats = usize::from(body[21]);
+    let screen = 32 + pad4(vendor) + 8 * formats;
+    if body.len() < screen + 4 {
+        return Err("short X setup reply".into());
+    }
+    Ok(u32_at(body, screen))
+}
+
+/// `InternAtom` for `name` (only-if-exists off), padded to 4 bytes.
+fn intern_request(name: &str) -> Vec<u8> {
+    let n = name.len();
+    let mut req = vec![16, 0];
+    req.extend(((2 + pad4(n) / 4) as u16).to_le_bytes());
+    req.extend((n as u16).to_le_bytes());
+    req.extend([0, 0]);
+    req.extend(name.as_bytes());
+    req.resize(8 + pad4(n), 0);
+    req
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{intern_request, root_window};
+
+    #[test]
+    fn the_root_window_follows_the_vendor_and_formats() {
+        // Vendor "Xvfb" (4 bytes), two pixmap formats, then the screen: root 0x1e5.
+        let mut body = vec![0u8; 32];
+        body[16] = 4;
+        body[21] = 2;
+        body.extend(b"Xvfb");
+        body.extend([0u8; 16]);
+        body.extend(0x1e5u32.to_le_bytes());
+        assert_eq!(root_window(&body), Ok(0x1e5));
+        assert!(root_window(&body[..40]).is_err());
+    }
+
+    #[test]
+    fn intern_atom_requests_are_padded_and_sized_in_words() {
+        let r = intern_request("WM_PROTOCOLS");
+        assert_eq!(r.len(), 20);
+        assert_eq!(u16::from_le_bytes([r[2], r[3]]), 5);
+        assert_eq!(u16::from_le_bytes([r[4], r[5]]), 12);
+        let r = intern_request("WM_DELETE_WINDOW");
+        assert_eq!((r.len(), r[2]), (24, 6));
     }
 }
