@@ -4494,3 +4494,9 @@ Running log of ticket work, decisions and deviations, newest first.
   - The quit guard still misses a quit through a macro or a function pointer under another name (ADR 1367).
   - `xtask` `demo::tests::a_missing_windows_target_is_added_and_a_present_one_left` failed once in four runs on a loaded host (it runs a fake `rustup` script it has just written); not touched here.
   - The Mac and Windows checks are the founder's: "Review of the system end (hardening AI)" in `docs/demo/README-macos.md` and `README-windows.md`.
+- **Checks** (Linux):
+  - fmt; `perf check-budgets` (51, valid); xtask tests (135; one run of four hit the flaky `demo` test above); `check-hot`; `check-private` (2,606 tracked files clean); `known-limitations` (regenerated: unchanged) and `--check`; `cargo deny check`: all pass.
+  - Workspace tests without ide-ui: 1,401 passed, 0 failed, 150 ignored (main about 1,396; the 5 new `ide-doc` tests). No gated Elixir suite covers `ide-doc`, `ide-ui` or `xtask`.
+  - ide-ui in Docker: clippy with and without `--features driver`: clean; tests 433 passed, 2 ignored (main 432). Journeys 19/19 (load 8–24) and crash cases 23/23 (18 + `rename-mid-edit`, `sigterm-mid-save`, `sigint-again-mid-end`, `sigterm-hung-keep`, `display-gone-hung-save`; load 9–19), each with redaction.
+  - Windows xwin clippy `--all-targets` for ide-doc, ide-ui and xtask: clean. `check-macos`: clean.
+- **Upstream, worth filing (not filed; GitHub is read-only here):** none new. ADR 1300's (GPUI: no hook for `WM_QUERYENDSESSION`, no quit reason in `on_app_quit`, a lost X11 connection ends the loop with a log line only) and ADR 1334's (gpui-kit: the driver's quit is indistinguishable) stand.
