@@ -28,7 +28,8 @@ pub enum Area {
     /// Edit, save, undo, save; a test run (every third cancelled); search; a reload every
     /// fifth cycle (the soak of ADR 0625).
     Editor,
-    /// A long-lived shell; three more tabs, one printing ~2.7 MB; closed again.
+    /// A long-lived shell; three more tabs, one printing ~2.7 MB, one ringing 200,000 bells;
+    /// closed again.
     Terminal,
     /// Vim mode on; motions, a macro, `:s`, undo; off.
     Vim,
@@ -521,12 +522,20 @@ fn editor(a: &mut App, c: &mut Ctx) -> Res<()> {
         a.wait_state("the project reloaded", 3 * MIN, move |st| {
             st["root"].as_str() == Some(root.as_str()) && st["tests_ready"] == Value::Bool(true)
         })?;
+        // Refresh Project reopens the folder, which ends its terminals (ADRs 0192, 1084;
+        // recorded in ADR 1171): the next terminal pass starts a new long-lived shell.
+        a.wait_state("the reopened folder's terminals ended", MIN, |st| {
+            tab_ids(st).is_empty()
+        })?;
+        c.long_shell = None;
     }
     Ok(())
 }
 
 /// Lines `seq` prints in the flood tab: ~2.7 MB.
 const FLOOD_LINES: u32 = 400_000;
+/// Bells the second tab rings: 200,000 in one burst.
+const BELLS: u32 = 200_000;
 
 fn terminal(a: &mut App, c: &mut Ctx) -> Res<()> {
     let n = c.cycle;
@@ -559,7 +568,8 @@ fn terminal(a: &mut App, c: &mut Ctx) -> Res<()> {
     wait_until(a, "the long-lived shell ran the command", MIN, || {
         std::fs::read_to_string(&mark).is_ok_and(|t| t.trim() == want)
     })?;
-    // Three more tabs: one floods, two print a line; then all three close.
+    // Three more tabs: one floods with lines, one with bells, one prints a line; then all
+    // three close.
     let mut opened = Vec::new();
     for i in 0..3u32 {
         let before = tab_ids(&a.state().ok_or("no probe state")?);
@@ -576,6 +586,12 @@ fn terminal(a: &mut App, c: &mut Ctx) -> Res<()> {
         let _ = std::fs::remove_file(&mark);
         let cmd = if i == 0 {
             format!("seq 1 {FLOOD_LINES}; echo done-{n} > '{}'", mark.display())
+        } else if i == 1 {
+            // A flood of bells (ZED-15: a terminal flooded with bells leaked in Zed).
+            format!(
+                "head -c {BELLS} /dev/zero | tr '\\0' '\\a'; echo done-{n} > '{}'",
+                mark.display()
+            )
         } else {
             format!("echo done-{n} > '{}'", mark.display())
         };

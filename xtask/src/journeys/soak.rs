@@ -738,9 +738,40 @@ fn judge(p: &Probe, ends: &[&CycleEnd], warm_s: f64, errors: &mut Vec<String>) -
         )),
         _ => {}
     }
+    // Descendants, watches and ptys at each cycle's end (after 20 s idle, the same point of
+    // every cycle), from the first after the warm-up. A terminal pass holds a pty per open
+    // tab while it runs: the 30 s samples catch some of those, so ptys and watches are
+    // judged where every cycle is alike, and the samples' slopes are informational.
+    let ends_after: Vec<&&CycleEnd> = ends.iter().filter(|e| e.m.t_s >= warm_s).collect();
+    let end_slope = |f: &dyn Fn(&Meas) -> f64| -> Option<f64> {
+        let pts: Vec<(f64, f64)> = ends_after.iter().map(|e| (e.m.t_s, f(&e.m))).collect();
+        (pts.len() >= 3).then(|| slope_per_hour(&pts))
+    };
+    // The watch and pty slopes the run is judged on, for the summary line.
+    let mut shown = (watches_h, pty_h);
     if linux {
-        match (watches_h, pty_h) {
-            (Some(w), Some(y)) => {
+        let at_ends = (
+            end_slope(&|m| m.watches as f64),
+            end_slope(&|m| m.pty as f64),
+        );
+        match (at_ends, watches_h, pty_h) {
+            ((Some(w), Some(y)), _, _) => {
+                shown = (Some(w), Some(y));
+                judged.push((
+                    "inotify watches at cycle ends, slope (/h)".into(),
+                    w,
+                    t.watches_per_h,
+                ));
+                judged.push((
+                    "pty handles at cycle ends, slope (/h)".into(),
+                    y,
+                    t.pty_per_h,
+                ));
+            }
+            // Fewer than 3 cycle ends after the warm-up (a short run of long cycles): the
+            // samples' slopes.
+            (_, Some(w), Some(y)) => {
+                shown = (Some(w), Some(y));
                 judged.push(("inotify watches slope (/h)".into(), w, t.watches_per_h));
                 judged.push(("pty handles slope (/h)".into(), y, t.pty_per_h));
             }
@@ -762,7 +793,6 @@ fn judge(p: &Probe, ends: &[&CycleEnd], warm_s: f64, errors: &mut Vec<String>) -
         }
     }
     // Descendants at each cycle's end, against the first after the warm-up.
-    let ends_after: Vec<&&CycleEnd> = ends.iter().filter(|e| e.m.t_s >= warm_s).collect();
     let base = ends_after.first().map(|e| e.m);
     let max_by = |f: &dyn Fn(&Meas) -> i64| ends_after.iter().map(|e| f(&e.m)).max();
     let mut kid_rows = Vec::new();
@@ -939,8 +969,12 @@ fn judge(p: &Probe, ends: &[&CycleEnd], warm_s: f64, errors: &mut Vec<String>) -
     let note = format!(
         "RSS {rss_h:.1} MiB/h, anonymous {}, handles {fds_h:.1}/h, watches {}, ptys {}",
         anon_h.map_or_else(|| "–".to_owned(), |h| format!("{h:.1} MiB/h")),
-        watches_h.map_or_else(|| "–".to_owned(), |h| format!("{h:.1}/h")),
-        pty_h.map_or_else(|| "–".to_owned(), |h| format!("{h:.1}/h")),
+        shown
+            .0
+            .map_or_else(|| "–".to_owned(), |h| format!("{h:.1}/h")),
+        shown
+            .1
+            .map_or_else(|| "–".to_owned(), |h| format!("{h:.1}/h")),
     );
     Judged { md, note }
 }
@@ -1273,6 +1307,59 @@ mod tests {
         assert!(
             errors.iter().any(|e| e.contains("pty handles"))
                 && errors.iter().any(|e| e.contains("inotify watches")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn ptys_and_watches_are_judged_at_cycle_ends_where_they_are_given() {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let end = |cycle: u32, t_s: f64, pty: u64, watches: u64| CycleEnd {
+            ide: "main",
+            cycle,
+            m: Meas {
+                t_s,
+                pty,
+                watches,
+                ..Meas::default()
+            },
+        };
+        // Samples taken while a terminal pass had its tabs open (12 ptys) land late in a
+        // short run, and their slope is high; at every cycle's end the long shell's 3 are
+        // all that is left: passes.
+        let spiky: Vec<Sample> = (0..30)
+            .map(|i| {
+                let pty = if i == 11 || i == 25 || i == 28 { 12 } else { 3 };
+                sample(f64::from(i) * 30.0, 200.0, 205, pty)
+            })
+            .collect();
+        let flat: Vec<CycleEnd> = (1..10)
+            .map(|c| end(c, f64::from(c) * 90.0, 3, 205))
+            .collect();
+        let refs: Vec<&CycleEnd> = flat.iter().collect();
+        let mut errors = Vec::new();
+        judge(&probe(spiky.clone()), &refs, 180.0, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        // Without cycle ends the same samples fail on their slope (the fallback).
+        let mut errors = Vec::new();
+        judge(&probe(spiky.clone()), &[], 180.0, &mut errors);
+        assert!(
+            errors.iter().any(|e| e.contains("pty handles slope")),
+            "{errors:?}"
+        );
+        // A pty left behind at every cycle's end fails, however flat the samples.
+        let leaking: Vec<CycleEnd> = (1..10)
+            .map(|c| end(c, f64::from(c) * 90.0, 3 + u64::from(c), 205))
+            .collect();
+        let refs: Vec<&CycleEnd> = leaking.iter().collect();
+        let mut errors = Vec::new();
+        judge(&probe(spiky), &refs, 180.0, &mut errors);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("pty handles at cycle ends")),
             "{errors:?}"
         );
     }
