@@ -69,6 +69,10 @@ const BLOCK_CURSOR_ALPHA: f32 = 0.45;
 const MATCH_ALPHA: f32 = 0.35;
 /// The steps one keystroke may take (a runaway macro stops here).
 const MAX_STEPS: usize = 200_000;
+/// The steps after the cap for the interrupted run to end what it was doing.
+const STOP_STEPS: usize = 64;
+/// What the user is told when a macro reaches [`MAX_STEPS`] (ADR 1195).
+const RUNAWAY: &str = vim::RUNAWAY_MACRO;
 
 /// Vim mode's state in the editor area.
 #[derive(Default)]
@@ -349,7 +353,14 @@ impl Editors {
         };
         let state = self.tabs[ix].state.clone();
         let buffer = state.entity_id().as_u64();
-        for _ in 0..MAX_STEPS {
+        for step in 0..MAX_STEPS + STOP_STEPS {
+            if step == MAX_STEPS
+                && let Some(vim) = self.vim.vim.as_mut()
+            {
+                // A macro that never fails (`qaqqa…@aq@a`): end it, so the keys typed next
+                // run instead of queueing behind it (hardening R, ADR 1195).
+                vim.interrupt(RUNAWAY);
+            }
             let effects = {
                 let s = state.read(cx);
                 let text = s.text().clone();
@@ -401,7 +412,45 @@ impl Editors {
                 }
             }
         }
+        self.vim_settle(&state, cx);
         self.vim_after(&state, window, cx);
+    }
+
+    /// An edit can join clusters around the caret (deleting what stood between two
+    /// regional indicators, or between `\r` and `\n`): the caret goes to the joined
+    /// cluster's start before anything is typed into it (hardening R, ADR 1190). Two byte
+    /// reads for ASCII text.
+    fn vim_settle(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let s = state.read(cx);
+            (s.text().clone(), s.cursor())
+        };
+        if vim::text::Text::new(&text).is_boundary(cursor.min(text.len())) {
+            return;
+        }
+        let Some(vim) = self.vim.vim.as_mut() else {
+            return;
+        };
+        let read_clip = || None;
+        let paths = |_: &str| Vec::new();
+        let ctx = Ctx {
+            text: &text,
+            cursor,
+            view: View::default(),
+            syntax: None,
+            native_insert: true,
+            clipboard: &read_clip,
+            buffer: state.entity_id().as_u64(),
+            dirty: false,
+            elixir: false,
+            heex: false,
+            paths: &paths,
+        };
+        for e in vim.sync(&ctx) {
+            if let Effect::Cursor(c) = e {
+                state.update(cx, |s, cx| s.set_selected_range(c..c, cx));
+            }
+        }
     }
 
     fn vim_apply(

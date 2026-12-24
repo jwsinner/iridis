@@ -62,6 +62,16 @@ struct Sim {
     complete: Option<(&'static str, &'static str)>,
     /// Steps the last key took (a runaway macro stops at [`MAX_STEPS`]).
     steps: usize,
+    /// Carets the engine's effects left inside a grapheme cluster or a `\r\n` (checked
+    /// after every step; hardening R, ADR 1190).
+    bad_cursors: Vec<String>,
+}
+
+/// Whether `c` is a grapheme cluster boundary of `s` (UAX #29, extended clusters: `\r\n`
+/// is one cluster).
+pub(super) fn on_boundary(s: &str, c: usize) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    c == s.len() || (s.is_char_boundary(c) && s.grapheme_indices(true).any(|(i, _)| i == c))
 }
 
 impl Sim {
@@ -91,6 +101,31 @@ impl Sim {
             autopair: false,
             complete: None,
             steps: 0,
+            bad_cursors: Vec::new(),
+        }
+    }
+
+    /// Records the caret when it is not on a grapheme boundary (outside the command line).
+    /// After a step, only a character boundary: an edit can join clusters around the caret
+    /// (deleting what stood between two regional indicators, or between `\r` and `\n`),
+    /// and the editor settles the caret when the keys have run.
+    fn check_cursor(&mut self, after: &str, whole: bool) {
+        if matches!(self.vim.mode(), Mode::Cmdline(_)) {
+            return;
+        }
+        let s = self.text.to_string();
+        let ok = if whole {
+            on_boundary(&s, self.cursor)
+        } else {
+            self.cursor <= s.len() && s.is_char_boundary(self.cursor)
+        };
+        if !ok {
+            let mut shown = s.clone();
+            if s.is_char_boundary(self.cursor) {
+                shown.insert(self.cursor, CUR);
+            }
+            self.bad_cursors
+                .push(format!("caret {} after {after}: {shown:?}", self.cursor));
         }
     }
 
@@ -124,17 +159,17 @@ impl Sim {
         if !self.crlf || self.text == *before {
             return;
         }
-        let (s, _, eb) = diff(before, &self.text);
         let fin = self.text.to_string();
         let nl = ide_doc::LineEnding::CrLf;
-        let std::borrow::Cow::Owned(conv) = nl.convert(&fin[s..eb]) else {
+        let Some(c) = crate::editor::line_ending_conversion(before, &self.text, nl) else {
             return;
         };
-        self.cursor = crate::editor::map_offset(self.cursor, s, eb, &fin, nl);
+        self.cursor = crate::editor::map_offset(self.cursor, c.s, c.eb, &fin, nl);
         let mut t = fin.clone();
-        t.replace_range(s..eb, &conv);
+        t.replace_range(c.s..c.eb, &c.text);
         self.text = Rope::from(t.as_str());
-        self.vim.observed_edit(1, s, eb, s + conv.len(), false);
+        self.vim
+            .observed_edit(1, c.s, c.eb, c.s + c.text.len(), false);
     }
 
     fn native(mut self) -> Self {
@@ -197,50 +232,63 @@ impl Sim {
         self.run();
     }
 
+    /// One engine step and its effects; `false` when nothing was queued.
+    fn step_once(&mut self) -> bool {
+        let effects = {
+            let parsed = self
+                .parse
+                .then(|| ide_index::ParsedFile::new(self.text.to_string()));
+            let syn = parsed.as_ref().map(syntax::Parsed::new);
+            let clip = &self.clip;
+            let read_clip = || clip.borrow().clone();
+            let paths = |typed: &str| -> Vec<String> {
+                ["lib/app.ex", "lib/app_web.ex", "mix.exs"]
+                    .iter()
+                    .filter(|p| p.starts_with(typed))
+                    .map(|p| p.to_string())
+                    .collect()
+            };
+            let ctx = Ctx {
+                text: &self.text,
+                cursor: self.cursor,
+                view: View { top: 0, bottom: 20 },
+                syntax: syn.as_ref().map(|s| s as &dyn Syntax),
+                native_insert: self.native,
+                clipboard: &read_clip,
+                buffer: 1,
+                dirty: self.dirty,
+                elixir: self.elixir,
+                heex: self.heex,
+                paths: &paths,
+            };
+            self.vim.step(&ctx)
+        };
+        let Some(effects) = effects else {
+            return false;
+        };
+        let before = self.text.clone();
+        for e in effects {
+            self.apply(e);
+        }
+        self.match_line_endings(&before);
+        self.check_cursor("a step", false);
+        true
+    }
+
     fn run(&mut self) {
         self.steps = 0;
         loop {
             self.steps += 1;
-            if self.steps > MAX_STEPS {
+            if self.steps == MAX_STEPS + 1 {
+                // As the adapter does at its cap (`vim_keys::vim_run`, ADR 1195).
+                self.vim.interrupt(super::RUNAWAY_MACRO);
+            }
+            if self.steps > MAX_STEPS + 64 {
                 break;
             }
-            let effects = {
-                let parsed = self
-                    .parse
-                    .then(|| ide_index::ParsedFile::new(self.text.to_string()));
-                let syn = parsed.as_ref().map(syntax::Parsed::new);
-                let clip = &self.clip;
-                let read_clip = || clip.borrow().clone();
-                let paths = |typed: &str| -> Vec<String> {
-                    ["lib/app.ex", "lib/app_web.ex", "mix.exs"]
-                        .iter()
-                        .filter(|p| p.starts_with(typed))
-                        .map(|p| p.to_string())
-                        .collect()
-                };
-                let ctx = Ctx {
-                    text: &self.text,
-                    cursor: self.cursor,
-                    view: View { top: 0, bottom: 20 },
-                    syntax: syn.as_ref().map(|s| s as &dyn Syntax),
-                    native_insert: self.native,
-                    clipboard: &read_clip,
-                    buffer: 1,
-                    dirty: self.dirty,
-                    elixir: self.elixir,
-                    heex: self.heex,
-                    paths: &paths,
-                };
-                self.vim.step(&ctx)
-            };
-            let Some(effects) = effects else {
+            if !self.step_once() {
                 break;
-            };
-            let before = self.text.clone();
-            for e in effects {
-                self.apply(e);
             }
-            self.match_line_endings(&before);
         }
         // As the editor reports a caret it moved itself (an undo).
         let clip = &self.clip;
@@ -263,6 +311,7 @@ impl Sim {
         for e in effects {
             self.apply(e);
         }
+        self.check_cursor("the keys ran", true);
     }
 
     fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
@@ -404,11 +453,8 @@ impl Sim {
             }
             keys::Code::Enter => (self.cursor..self.cursor, "\n".to_owned()),
             keys::Code::Backspace if self.cursor > 0 => {
-                let s = self.text.to_string();
-                let mut p = self.cursor - 1;
-                while !s.is_char_boundary(p) {
-                    p -= 1;
-                }
+                // gpui-base deletes the grapheme cluster before the caret, a `\r\n` whole.
+                let p = super::text::Text::new(&self.text).prev(self.cursor);
                 (p..self.cursor, String::new())
             }
             _ => {
@@ -458,6 +504,10 @@ fn run_cases(cases: &[Case], setup: &dyn Fn(Sim) -> Sim) -> usize {
             failures.push(format!(
                 "{name}: {keys:?}\n    before {before:?}\n    want   {after:?}\n    got    {got:?}"
             ));
+            continue;
+        }
+        if !sim.bad_cursors.is_empty() {
+            failures.push(format!("{name}: {keys:?}: {}", sim.bad_cursors.join("; ")));
             continue;
         }
         if sim.failed_collapses > 0 {
@@ -1653,3 +1703,6 @@ fn crlf_files_keep_their_line_endings() {
 
 /// Hardening batch K2 (ADRs 1130-1139).
 mod k2;
+
+/// Hardening batch R (ADRs 1190-1199).
+mod hr;

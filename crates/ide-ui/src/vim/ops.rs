@@ -347,7 +347,10 @@ impl Vim {
                     ide_index::CommentStyle::Hash
                 };
                 let mut out = String::new();
-                ide_index::toggle_comments(&old, style, &mut out);
+                let left = ide_index::toggle_comments(&old, style, &mut out);
+                if left > 0 {
+                    self.message(super::heex_stuck_notice(left));
+                }
                 out
             }
             _ => old.clone(),
@@ -429,11 +432,13 @@ impl Vim {
                 );
             }
             let start = range.start;
+            let end = range.end;
             self.edit(ctx, range, text.clone());
             let c = if reg.kind == RegKind::Linewise {
                 start + usize::from(!linewise_sel)
             } else {
-                start + text.len() - text.chars().last().map_or(0, char::len_utf8)
+                // On the last character put, a whole cluster (a `\r\n` too, ADR 1191).
+                t.put_end(start, end, &text)
             };
             self.set_cursor(c, usize::MAX);
             self.finish_command();
@@ -454,7 +459,8 @@ impl Vim {
                 } else if text.contains('\n') {
                     at
                 } else {
-                    at + text.len() - text.chars().last().map_or(0, char::len_utf8)
+                    // On the last character put, a whole cluster (ADR 1191).
+                    t.put_end(at, at, &text)
                 };
                 self.set_cursor(c, usize::MAX);
             }
@@ -462,11 +468,13 @@ impl Vim {
                 let mut text = reg.text.repeat(count);
                 let (at, first) = if after {
                     let e = t.line_end_incl(l);
-                    if e == t.len() && !(!t.is_empty() && t.char_at(t.len() - 1) == Some('\n')) {
-                        // After the last line, which has no line break.
-                        text.pop();
-                        text.insert(0, '\n');
-                        (e, e + 1)
+                    if e == t.len() && !t.ends_with_newline() {
+                        // After the last line, which has no line break: the text's own
+                        // break, all of a `\r\n` (ADR 1192), goes before it instead.
+                        let nl = if text.ends_with("\r\n") { "\r\n" } else { "\n" };
+                        text.truncate(text.len() - nl.len().min(text.len()));
+                        text.insert_str(0, nl);
+                        (e, e + nl.len())
                     } else {
                         (e, e)
                     }
@@ -490,7 +498,11 @@ impl Vim {
                     t.col(self.cursor)
                 };
                 let rows: Vec<&str> = reg.text.split('\n').collect();
-                let width = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0);
+                let width = rows
+                    .iter()
+                    .map(|r| super::text::str_clusters(r))
+                    .max()
+                    .unwrap_or(0);
                 let last_needed = l + rows.len() - 1;
                 let last = t.last_line();
                 let span_end_line = last_needed.min(last);
@@ -506,17 +518,18 @@ impl Vim {
                     } else {
                         String::new()
                     };
-                    let chars: Vec<char> = line.chars().collect();
-                    let mut s: String = chars.iter().take(col).collect();
-                    while s.chars().count() < col {
+                    // Columns count clusters (ADR 1191).
+                    let split = super::text::str_at_cluster(&line, col);
+                    let mut s = line[..split].to_owned();
+                    for _ in super::text::str_clusters(&s)..col {
                         s.push(' ');
                     }
                     s.push_str(&row.repeat(count));
-                    let rest: String = chars.iter().skip(col).collect();
+                    let rest = &line[split..];
                     if !rest.is_empty() {
-                        let pad = width.saturating_sub(row.chars().count());
+                        let pad = width.saturating_sub(super::text::str_clusters(row));
                         s.push_str(&" ".repeat(pad));
-                        s.push_str(&rest);
+                        s.push_str(rest);
                     }
                     out.push_str(&s);
                 }
@@ -582,12 +595,13 @@ impl Vim {
         let r = self.cursor..b;
         let new = change_case(&t.slice(r.clone()), Op::ToggleCase);
         let len = new.len();
+        let last = t.put_end(r.start, r.end, &new);
         self.edit(ctx, r.clone(), new.clone());
         let end = r.start + len;
-        // Past the line's last character: stay on it.
+        // Past the line's last character: stay on it (a whole cluster, ADR 1191).
         let new_e = e + len - r.len();
         let c = if end >= new_e && new_e > t.line_start(l) {
-            new_e - new.chars().last().map_or(0, char::len_utf8)
+            last
         } else {
             end
         };
@@ -601,9 +615,16 @@ impl Vim {
         if let Mode::Visual(_) = self.mode {
             let region = self.visual_region(ctx);
             self.mode = Mode::Normal;
+            // Each cluster is one character; line breaks stay (`:help v_r`; ADR 1191).
             let map = |s: &str| {
-                s.chars()
-                    .map(|x| if x == '\n' || x == '\r' { x } else { c })
+                unicode_segmentation::UnicodeSegmentation::graphemes(s, true)
+                    .map(|g| {
+                        if g.contains(['\n', '\r']) {
+                            g.to_owned()
+                        } else {
+                            c.to_string()
+                        }
+                    })
                     .collect::<String>()
             };
             let (span, new, start) = match region {
@@ -650,10 +671,9 @@ impl Vim {
             self.set_cursor(start + 1, usize::MAX);
         } else {
             let new: String = std::iter::repeat_n(c, n).collect();
-            let start = r.start;
-            let len = new.len();
+            let c = t.put_end(r.start, r.end, &new);
             self.edit(ctx, r, new);
-            self.set_cursor(start + len - c.len_utf8(), usize::MAX);
+            self.set_cursor(c, usize::MAX);
         }
         self.finish_command();
     }
@@ -686,7 +706,7 @@ impl Vim {
     ) {
         let t = Text::new(ctx.text);
         let l = lines.0;
-        let line_len = t.line_text(l).chars().count();
+        let line_len = super::text::str_clusters(&t.line_text(l));
         let at = if to_eol {
             t.line_end(l)
         } else if append && col > line_len {

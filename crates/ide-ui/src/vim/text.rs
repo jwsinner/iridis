@@ -14,9 +14,6 @@ const LT: LineType = LineType::LF;
 /// How wide the editor draws a tab (gpui-base's `TabSize` default, which Iridis keeps).
 pub const TAB_WIDTH: usize = 2;
 
-/// A grapheme cluster longer than this is cut there (no real text has one).
-const GRAPHEME_WINDOW: usize = 128;
-
 /// A read-only view of the text with Vim's line rules.
 #[derive(Clone, Copy)]
 pub struct Text<'a> {
@@ -56,7 +53,8 @@ impl<'a> Text<'a> {
         }
     }
 
-    fn ends_with_newline(&self) -> bool {
+    /// Whether the text ends with a line break (its last byte is `\n`).
+    pub fn ends_with_newline(&self) -> bool {
         let len = self.rope.len();
         len > 0 && self.rope.byte(len - 1) == b'\n'
     }
@@ -124,75 +122,195 @@ impl<'a> Text<'a> {
         }
     }
 
-    /// The character at `b` (`None` at the end).
+    /// The character at `b` (`None` at the end). `b` is a character boundary; one inside a
+    /// character (an engine slip) reads the character it is in rather than panicking in
+    /// the app, and fails the tests (`debug_assert`).
     pub fn char_at(&self, b: usize) -> Option<char> {
-        (b < self.len()).then(|| self.rope.char(b))
+        if b >= self.len() {
+            return None;
+        }
+        let ok = self.rope.is_char_boundary(b);
+        debug_assert!(ok, "char_at({b}) inside a character");
+        let b = if ok {
+            b
+        } else {
+            self.rope.floor_char_boundary(b)
+        };
+        Some(self.rope.char(b))
     }
 
-    /// The boundary after the character at `b`: after its whole grapheme cluster, so a
-    /// letter and its combining marks, an emoji with its modifiers or a ZWJ sequence are
-    /// one character, as Vim treats composing characters (`:help mbyte-combining`; VIM-11,
-    /// ADR 1135). `\r` and `\n` stay characters of their own (ADR 1112).
+    /// The boundary after the character at `b`: after its whole grapheme cluster (UAX #29,
+    /// extended), so a letter and its combining marks, an emoji with its modifiers, a ZWJ
+    /// sequence, a flag and a `\r\n` are one character each, as Vim treats composing
+    /// characters (`:help mbyte-combining`; VIM-11, ADR 1135) and a CRLF as one line break
+    /// (hardening R, ADR 1190). A lone `\r` and `\n` are characters of their own.
     pub fn next(&self, b: usize) -> usize {
         let Some(c) = self.char_at(b) else {
             return self.len();
         };
         let n = b + c.len_utf8();
-        // ASCII is never extended by an ASCII character: the common case is one look.
-        if c == '\r' || c == '\n' || (c.is_ascii() && self.char_at(n).is_none_or(|d| d.is_ascii()))
-        {
+        // ASCII is never extended by an ASCII character, except `\r` by `\n`: the common
+        // case is one look.
+        let after = self.char_at(n);
+        if c == '\r' {
+            return if after == Some('\n') { n + 1 } else { n };
+        }
+        if c.is_ascii() && after.is_none_or(|d| d.is_ascii()) {
             return n;
         }
-        let end = self.snap_forward((b + GRAPHEME_WINDOW).min(self.len()));
-        let s = self.slice(b..end);
-        let g = unicode_segmentation::UnicodeSegmentation::graphemes(s.as_str(), true)
-            .next()
-            .map_or(c.len_utf8(), str::len);
-        // A grapheme never crosses a line break here.
-        let g = s[..g].find(['\r', '\n']).map_or(g, |i| i.max(c.len_utf8()));
-        b + g
+        self.boundary_after(self.rope.floor_char_boundary(b))
     }
 
-    /// The boundary before `b`: the start of the grapheme cluster that ends there.
+    /// The boundary before `b`: the start of the grapheme cluster that ends there (or that
+    /// `b` is inside).
     pub fn prev(&self, b: usize) -> usize {
         if b == 0 {
             return 0;
         }
-        let b = b.min(self.len());
+        let b = self.rope.floor_char_boundary(b.min(self.len()));
         let Some(p) = self.rope.chars_at(b).prev() else {
             return 0;
         };
         let pb = b - p.len_utf8();
-        if p.is_ascii() {
+        if p == '\n' {
+            return if pb > 0 && self.rope.byte(pb - 1) == b'\r' {
+                pb - 1
+            } else {
+                pb
+            };
+        }
+        if p.is_ascii() && (pb == 0 || self.rope.byte(pb - 1).is_ascii()) {
             return pb;
         }
-        let start = self.snap_back(b.saturating_sub(GRAPHEME_WINDOW));
-        let s = self.slice(start..b);
-        let last = unicode_segmentation::UnicodeSegmentation::graphemes(s.as_str(), true)
-            .next_back()
-            .map_or(p.len_utf8(), str::len);
-        // Not back over a line break.
-        let tail = &s[s.len() - last..];
-        let last = tail
-            .rfind(['\r', '\n'])
-            .map_or(last, |i| (tail.len() - i - 1).max(p.len_utf8()));
-        b - last
+        self.boundary_before(b)
     }
 
-    /// `b`, or the next character boundary after it.
-    fn snap_forward(&self, mut b: usize) -> usize {
-        while b < self.len() && !self.rope.is_char_boundary(b) {
-            b += 1;
+    /// Whether `b` is a grapheme cluster boundary (never inside a character, a cluster or a
+    /// `\r\n`): where a cursor may rest.
+    pub fn is_boundary(&self, b: usize) -> bool {
+        let len = self.len();
+        if b == 0 || b >= len {
+            return b <= len;
         }
-        b
+        if !self.rope.is_char_boundary(b) {
+            return false;
+        }
+        let (x, y) = (self.rope.byte(b - 1), self.rope.byte(b));
+        if x.is_ascii() && y.is_ascii() {
+            return !(x == b'\r' && y == b'\n');
+        }
+        use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+        let mut gc = GraphemeCursor::new(b, len, true);
+        // The chunk holding the character at `b`; the rules ask for the text before it.
+        let (chunk, start) = self.rope.chunk(b);
+        loop {
+            match gc.is_boundary(chunk, start) {
+                Ok(yes) => return yes,
+                Err(GraphemeIncomplete::PreContext(at)) => {
+                    let (c, s) = self.rope.chunk(at - 1);
+                    gc.provide_context(&c[..at - s], s);
+                }
+                Err(_) => return true,
+            }
+        }
     }
 
-    /// `b`, or the character boundary before it.
-    fn snap_back(&self, mut b: usize) -> usize {
-        while b > 0 && !self.rope.is_char_boundary(b) {
-            b -= 1;
+    /// `b`, or the start of the cluster it is inside: the nearest place a cursor may rest.
+    pub fn snap(&self, b: usize) -> usize {
+        let b = b.min(self.len());
+        if self.is_boundary(b) { b } else { self.prev(b) }
+    }
+
+    /// The next grapheme boundary after `b` (a char boundary), segmenting the rope's chunks
+    /// with as much context as the rules need.
+    fn boundary_after(&self, b: usize) -> usize {
+        use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+        let len = self.len();
+        let mut gc = GraphemeCursor::new(b, len, true);
+        let (mut chunk, mut start) = self.rope.chunk(b);
+        loop {
+            match gc.next_boundary(chunk, start) {
+                Ok(Some(n)) => return n,
+                Ok(None) => return len,
+                Err(GraphemeIncomplete::NextChunk) => {
+                    let next = start + chunk.len();
+                    if next >= len {
+                        return len;
+                    }
+                    (chunk, start) = self.rope.chunk(next);
+                }
+                Err(GraphemeIncomplete::PreContext(at)) => {
+                    let (c, s) = self.rope.chunk(at - 1);
+                    gc.provide_context(&c[..at - s], s);
+                }
+                Err(_) => return self.char_after(b),
+            }
         }
-        b
+    }
+
+    /// The grapheme boundary before `b` (a char boundary).
+    fn boundary_before(&self, b: usize) -> usize {
+        use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+        let len = self.len();
+        let mut gc = GraphemeCursor::new(b, len, true);
+        let (mut chunk, mut start) = self.rope.chunk(b.saturating_sub(1));
+        loop {
+            match gc.prev_boundary(chunk, start) {
+                Ok(Some(p)) => return p,
+                Ok(None) => return 0,
+                Err(GraphemeIncomplete::PrevChunk) => {
+                    if start == 0 {
+                        return 0;
+                    }
+                    (chunk, start) = self.rope.chunk(start - 1);
+                }
+                Err(GraphemeIncomplete::PreContext(at)) => {
+                    let (c, s) = self.rope.chunk(at - 1);
+                    gc.provide_context(&c[..at - s], s);
+                }
+                Err(_) => return self.rope.floor_char_boundary(b.saturating_sub(1)),
+            }
+        }
+    }
+
+    /// The char boundary after the character at `b`.
+    fn char_after(&self, b: usize) -> usize {
+        self.char_at(b).map_or(self.len(), |c| b + c.len_utf8())
+    }
+
+    /// Where the cluster that ends a put starts, once `lo..hi` is replaced with `new`: the
+    /// cursor "on the last character put" (`p`, `r`, `~`), and one back from the end of an
+    /// insert. Only the cluster before `lo` and the one at `hi` are read, so a long line
+    /// costs nothing extra (hardening R, ADR 1191).
+    pub fn put_end(&self, lo: usize, hi: usize, new: &str) -> usize {
+        use unicode_segmentation::GraphemeCursor;
+        let (lo, hi) = (lo.min(self.len()), hi.min(self.len()));
+        let from = self.prev(lo);
+        let mut s = self.slice(from..lo);
+        s.push_str(new);
+        let caret = s.len();
+        let after = self.next(hi);
+        s.push_str(&self.slice(hi..after));
+        let p = GraphemeCursor::new(caret, s.len(), true)
+            .prev_boundary(&s, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        from + p
+    }
+
+    /// Insert mode's Esc: one character back from the caret at `lo + new.len()` after
+    /// `lo..hi` became `new`, unless the caret is at a line's start (`:help i_<Esc>`).
+    pub fn back_from_insert(&self, lo: usize, hi: usize, new: &str) -> usize {
+        let caret = lo + new.len();
+        let before = new.chars().next_back().or_else(|| {
+            let lo = lo.min(self.len());
+            self.rope.chars_at(lo).prev()
+        });
+        match before {
+            None | Some('\n') => caret,
+            Some(_) => self.put_end(lo, hi, new),
+        }
     }
 
     /// The screen column of `b` on its line: the width of the characters before it, wide
@@ -265,24 +383,47 @@ impl<'a> Text<'a> {
         self.slice(self.line_start(l)..self.line_end(l))
     }
 
-    /// The character column of `b` on its line.
+    /// The character column of `b` on its line: the characters before it, a grapheme
+    /// cluster counting as one (block visual mode, `|`, `.` of a selection; ADR 1191).
     pub fn col(&self, b: usize) -> usize {
         let l = self.line_of(b);
         let s = self.line_start(l);
-        self.rope.slice(s..b.min(self.len())).chars().count()
+        let b = self.snap(b.min(self.line_end(l)));
+        if self.rope.slice(s..b).chunks().all(|c| c.is_ascii()) {
+            return b - s;
+        }
+        let mut at = s;
+        let mut n = 0;
+        while at < b {
+            at = self.next(at);
+            n += 1;
+        }
+        n
     }
 
-    /// The byte at character column `col` of line `l`, clamped to the line's end.
+    /// The byte at character column `col` of line `l` (clusters counting as one), clamped
+    /// to the line's end.
     pub fn at_col(&self, l: usize, col: usize) -> usize {
         let (s, e) = (self.line_start(l), self.line_end(l));
         let mut b = s;
-        for (i, c) in self.rope.slice(s..e).chars().enumerate() {
-            if i == col {
-                return b;
+        for _ in 0..col {
+            if b >= e {
+                return e;
             }
-            b += c.len_utf8();
+            b = self.next(b);
         }
-        e
+        b.min(e)
+    }
+
+    /// The characters in `r` (clusters counting as one).
+    pub fn clusters(&self, r: std::ops::Range<usize>) -> usize {
+        let mut at = r.start;
+        let mut n = 0;
+        while at < r.end.min(self.len()) {
+            at = self.next(at);
+            n += 1;
+        }
+        n
     }
 
     /// The leading blanks of line `l`.
@@ -296,6 +437,8 @@ impl<'a> Text<'a> {
     pub fn class(&self, b: usize, extra: &str) -> Class {
         match self.char_at(b) {
             None | Some('\n') => Class::Eol,
+            // A CRLF is one line break (ADR 1190).
+            Some('\r') if self.char_at(b + 1) == Some('\n') => Class::Eol,
             Some(c) => class_of(c, extra),
         }
     }
@@ -312,6 +455,22 @@ pub fn class_of(c: char, extra: &str) -> Class {
     } else {
         Class::Punct
     }
+}
+
+/// The characters of `s` (grapheme clusters counting as one).
+pub fn str_clusters(s: &str) -> usize {
+    if s.is_ascii() && !s.contains("\r\n") {
+        return s.len();
+    }
+    unicode_segmentation::UnicodeSegmentation::graphemes(s, true).count()
+}
+
+/// The byte offset after the first `n` characters of `s` (clusters counting as one), or
+/// its length when it is shorter.
+pub fn str_at_cluster(s: &str, n: usize) -> usize {
+    unicode_segmentation::UnicodeSegmentation::grapheme_indices(s, true)
+        .nth(n)
+        .map_or(s.len(), |(i, _)| i)
 }
 
 #[cfg(test)]
@@ -349,7 +508,16 @@ mod tests {
         let t = Text::new(&r);
         assert_eq!(t.next(0), 3, "e and its combining acute");
         assert_eq!(t.prev(3), 0);
-        assert_eq!(t.next(4), 5, "\\r alone");
+        assert_eq!(t.next(4), 6, "\\r\\n is one line break (ADR 1190)");
+        assert_eq!(t.prev(6), 4);
+        assert!(
+            !t.is_boundary(5) && t.snap(5) == 4,
+            "never between \\r and \\n"
+        );
+        assert!(
+            !t.is_boundary(1) && t.snap(1) == 0,
+            "never before a combining mark"
+        );
         let thumb = 6;
         assert_eq!(t.next(thumb), thumb + 8, "the emoji and its skin tone");
         assert_eq!(t.prev(thumb + 8), thumb);
@@ -365,5 +533,39 @@ mod tests {
         let r = Rope::from_str("👨\u{200d}👩\u{200d}👧x");
         let t = Text::new(&r);
         assert_eq!(t.next(0), r.len() - 1, "a ZWJ family is one");
+    }
+
+    /// Hardening R (ADR 1190): boundaries are UAX #29's exactly, however long the cluster
+    /// and wherever the rope's chunks end; lone CRs stay characters of their own.
+    #[test]
+    fn exact_boundaries_across_chunks_and_long_clusters() {
+        use unicode_segmentation::UnicodeSegmentation;
+        let long: String = std::iter::once('e')
+            .chain(std::iter::repeat_n('\u{301}', 300))
+            .collect();
+        let flags = "🇩🇪".repeat(40) + "🇫";
+        let texts = [
+            format!("a{long}b\r\n{long}"),
+            format!("x{flags}y\r\rz\r\n\n"),
+            "a\rb\r\nc\n\rd".to_owned(),
+            format!("{}{long}", "ab ".repeat(2000)),
+        ];
+        for text in &texts {
+            let r = Rope::from_str(text);
+            let t = Text::new(&r);
+            let want: Vec<usize> = text
+                .grapheme_indices(true)
+                .map(|(i, _)| i)
+                .chain(std::iter::once(text.len()))
+                .collect();
+            for w in want.windows(2) {
+                assert_eq!(t.next(w[0]), w[1], "next({}) in {:?}", w[0], &text[..20]);
+                assert_eq!(t.prev(w[1]), w[0], "prev({})", w[1]);
+            }
+            for (i, _) in text.char_indices() {
+                assert_eq!(t.is_boundary(i), want.contains(&i), "is_boundary({i})");
+                assert!(want.contains(&t.snap(i)));
+            }
+        }
     }
 }
