@@ -250,6 +250,16 @@ pub enum Event {
         /// Text.
         text: String,
     },
+    /// The server is running but looks stuck or looping (EXP-03): its work in progress
+    /// stopped moving, its answers stopped, it restarts the same work with no edit, or it
+    /// keeps a core busy with nothing in progress. It is not restarted: offer the user a
+    /// restart ([`crate::Session::restart`]). [`Event::Unstuck`] follows if it recovers.
+    Stuck {
+        /// Why, as a clause: "“Building app” has shown no progress for 12 min".
+        reason: String,
+    },
+    /// The condition behind the last [`Event::Stuck`] cleared.
+    Unstuck,
     /// The first definition request with a non-empty answer since this server process
     /// started: semantic navigation works (TTW stage 3). Sent once per server process.
     SemanticReady {

@@ -118,6 +118,8 @@ pub struct SessionConfig {
     pub initialize_timeout: Duration,
     /// See [`Waker`].
     pub waker: Option<Waker>,
+    /// When a server that is still running counts as stuck ([`crate::Event::Stuck`]).
+    pub watchdog: crate::WatchdogPolicy,
 }
 
 impl SessionConfig {
@@ -133,6 +135,7 @@ impl SessionConfig {
             request_timeout: Duration::from_secs(30),
             initialize_timeout: Duration::from_secs(120),
             waker: None,
+            watchdog: crate::WatchdogPolicy::default(),
         }
     }
 }

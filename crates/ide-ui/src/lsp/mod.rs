@@ -50,6 +50,9 @@ pub enum ExpertState {
     Starting,
     /// Ready but Expert reports work in progress (`$/progress`): its title and percent.
     Busy(SharedString, Option<u32>),
+    /// Running, but its watchdog says it looks stuck or looping (ADR 1082): why. Requests
+    /// are still sent; the status item offers Restart.
+    Stuck(SharedString),
     /// Ready and idle.
     Ready,
     /// Expert exited; restarting in that long (`None`: the restart policy gave up).
@@ -76,6 +79,7 @@ impl ExpertState {
             Self::Busy(t, Some(p)) => format!("Expert: {t} {p}%").into(),
             Self::Busy(t, None) => format!("Expert: {t}").into(),
             Self::Ready => "Expert: ready".into(),
+            Self::Stuck(_) => "Expert looks stuck. Restart?".into(),
             Self::Crashed {
                 restart_in: Some(d),
                 ..
@@ -91,7 +95,7 @@ impl ExpertState {
 
     /// Whether requests can be made now.
     pub fn accepts_requests(&self) -> bool {
-        matches!(self, Self::Ready | Self::Busy(..))
+        matches!(self, Self::Ready | Self::Busy(..) | Self::Stuck(_))
     }
 }
 

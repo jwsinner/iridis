@@ -19,7 +19,12 @@ pub(crate) struct Launched {
     pub stderr: Option<Box<dyn Read + Send>>,
     /// The owned process tree, if a real process (stopped and reaped by the session).
     pub process: Option<OwnedProcess>,
+    /// The server's CPU time, for the watchdog (tests; `None`: read from `process`).
+    pub cpu: Option<CpuProbe>,
 }
+
+/// Reports a server's total CPU time so far (the watchdog's busy check, ADR 1082).
+pub(crate) type CpuProbe = Box<dyn FnMut() -> Option<std::time::Duration> + Send>;
 
 /// Something that can start the server, possibly after provisioning it.
 pub(crate) trait Launch: Send + 'static {
@@ -140,6 +145,7 @@ impl Launch for ExpertLauncher {
             stdout: Box::new(stdout),
             stderr: stderr.map(|s| Box::new(s) as Box<dyn Read + Send>),
             process: Some(p),
+            cpu: None,
         })
     }
 

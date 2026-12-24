@@ -323,6 +323,8 @@ pub struct ProjectServices {
     progress: HashMap<String, (SharedString, Option<u32>)>,
     /// When Expert reported a crash, and the restart delay.
     crashed_at: Option<(Instant, SharedString, Duration)>,
+    /// Why Expert's watchdog says it looks stuck, while it does (ADR 1082).
+    stuck: Option<SharedString>,
     /// The model from files (re-read before each re-probe; the file-mode fallback).
     provisional: Option<Arc<ProjectModel>>,
     /// The model shown: provisional, probed or file mode.
@@ -376,6 +378,7 @@ impl ProjectServices {
             wake_tx: None,
             progress: HashMap::new(),
             crashed_at: None,
+            stuck: None,
             provisional: None,
             model: None,
             probing: false,
@@ -419,6 +422,7 @@ impl ProjectServices {
         }
         self.semantic = false;
         self.crashed_at = None;
+        self.stuck = None;
         self.progress.clear();
         self.set_expert(ExpertState::Starting, cx);
         true
@@ -435,6 +439,7 @@ impl ProjectServices {
         let old = self.client.borrow_mut().set_session(None);
         self.progress.clear();
         self.crashed_at = None;
+        self.stuck = None;
         if let Some(mut session) = old {
             cx.background_executor()
                 .spawn(async move {
@@ -1145,6 +1150,7 @@ impl ProjectServices {
                 Event::Status(Status::Starting { attempt }) => {
                     log::debug!("Expert: starting (attempt {attempt})");
                     self.crashed_at = None;
+                    self.stuck = None;
                     self.set_expert(ExpertState::Starting, cx);
                 }
                 Event::Status(Status::Stopped) => {
@@ -1180,6 +1186,26 @@ impl ProjectServices {
                             .insert(p.token, (p.title.into(), p.percentage));
                     }
                     if self.client.borrow().session().is_some() && self.ready_state() {
+                        let s = self.busy_state();
+                        self.set_expert(s, cx);
+                    }
+                }
+                Event::Stuck { reason } => {
+                    log::warn!("Expert looks stuck: {reason}");
+                    self.expert_status = format!("looks stuck: {reason}").into();
+                    self.stuck = Some(reason.into());
+                    if self.ready_state() {
+                        let s = self.busy_state();
+                        self.set_expert(s, cx);
+                    }
+                    cx.emit(ServicesEvent::Notice(
+                        "Expert looks stuck. Click its status item to restart it.".into(),
+                    ));
+                }
+                Event::Unstuck => {
+                    log::info!("Expert is moving again");
+                    self.stuck = None;
+                    if self.ready_state() {
                         let s = self.busy_state();
                         self.set_expert(s, cx);
                     }
@@ -1234,6 +1260,9 @@ impl ProjectServices {
 
     /// Ready, or busy with the most recent work in progress.
     fn busy_state(&self) -> ExpertState {
+        if let Some(why) = &self.stuck {
+            return ExpertState::Stuck(why.clone());
+        }
         match self.progress.values().next() {
             Some((t, p)) => ExpertState::Busy(t.clone(), *p),
             None => ExpertState::Ready,

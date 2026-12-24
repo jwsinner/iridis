@@ -82,6 +82,8 @@ struct FakeLauncher {
     body: Body,
     launches: Arc<AtomicU32>,
     log: Arc<Mutex<Vec<Value>>>,
+    /// The fake server's CPU time, for the watchdog.
+    cpu: Option<Arc<dyn Fn() -> Option<Duration> + Send + Sync>>,
 }
 
 impl Launch for FakeLauncher {
@@ -105,6 +107,10 @@ impl Launch for FakeLauncher {
             stdout: Box::new(cli_rx),
             stderr: None,
             process: None,
+            cpu: self.cpu.as_ref().map(|f| {
+                let f = f.clone();
+                Box::new(move || f()) as crate::launch::CpuProbe
+            }),
         })
     }
 }
@@ -118,6 +124,14 @@ struct Harness {
 }
 
 fn harness(opts: Options, body: impl Fn(Conn, u32) + Send + Sync + 'static) -> Harness {
+    harness_cpu(opts, None, body)
+}
+
+fn harness_cpu(
+    opts: Options,
+    cpu: Option<Arc<dyn Fn() -> Option<Duration> + Send + Sync>>,
+    body: impl Fn(Conn, u32) + Send + Sync + 'static,
+) -> Harness {
     let log = Arc::new(Mutex::new(Vec::new()));
     let launches = Arc::new(AtomicU32::new(0));
     let root = std::env::temp_dir().join("ide-lsp-fake");
@@ -126,6 +140,7 @@ fn harness(opts: Options, body: impl Fn(Conn, u32) + Send + Sync + 'static) -> H
             body: Arc::new(body),
             launches: launches.clone(),
             log: log.clone(),
+            cpu,
         }),
         root.clone(),
         opts,
@@ -152,6 +167,7 @@ fn opts() -> Options {
         request_timeout: Duration::from_secs(5),
         initialize_timeout: Duration::from_secs(5),
         waker: None,
+        watchdog: crate::WatchdogPolicy::default(),
     }
 }
 
@@ -988,4 +1004,127 @@ fn server_requests_are_answered_and_never_block() {
     }
     // Settings are sent once, after `initialized`, even though the server also asked.
     assert_eq!(h.sent("workspace/didChangeConfiguration").len(), 1);
+}
+
+fn watchdog_opts() -> Options {
+    let mut o = opts();
+    o.watchdog = crate::WatchdogPolicy {
+        check_every: Duration::from_millis(20),
+        progress_quiet: Duration::from_millis(400),
+        timeouts: 3,
+        loop_begins: 5,
+        loop_window: Duration::from_secs(60),
+        busy_for: Duration::from_millis(400),
+        busy_share: 0.9,
+    };
+    o
+}
+
+fn wait_stuck(h: &Harness) -> String {
+    match h.wait_for("stuck", |e| matches!(e, Event::Stuck { .. })) {
+        Event::Stuck { reason } => reason,
+        _ => unreachable!(),
+    }
+}
+
+/// EXP-03: a server whose work in progress stops moving, and never exits, is reported
+/// stuck (the restart policy never fires for it); it is reported moving again when its
+/// progress resumes. Not restarted by the session.
+#[test]
+fn watchdog_reports_progress_that_stops_moving() {
+    let h = harness(watchdog_opts(), |mut c, _| {
+        c.handshake(json!({}));
+        c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": {"kind": "begin", "title": "Building app"}}}));
+        // Hangs: no report, no end, for longer than the quiet bound.
+        thread::sleep(Duration::from_millis(1200));
+        c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": {"kind": "report", "message": "compiling"}}}));
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let reason = wait_stuck(&h);
+    assert!(
+        reason.contains("“Building app” has shown no progress"),
+        "{reason}"
+    );
+    h.wait_for("unstuck", |e| matches!(e, Event::Unstuck));
+    assert_eq!(
+        h.launches.load(Ordering::SeqCst),
+        1,
+        "never restarted by the watchdog"
+    );
+}
+
+/// EXP-03: requests that keep timing out (a hung engine behind a live process).
+#[test]
+fn watchdog_reports_a_server_that_stopped_answering() {
+    let mut o = watchdog_opts();
+    o.request_timeout = Duration::from_millis(60);
+    let h = harness(o, |mut c, _| {
+        c.handshake(json!({"textDocumentSync": 1, "hoverProvider": true}));
+        while c.recv().is_some() {} // never answers
+    });
+    let p = h.path("hang.ex");
+    h.session.open(&p, 1, TEXT);
+    h.wait_ready();
+    for _ in 0..3 {
+        assert_eq!(
+            h.session.hover(&p, 1, TextPos::new(0, 0)).wait(T),
+            Err(LspError::Timeout)
+        );
+    }
+    let reason = wait_stuck(&h);
+    assert!(
+        reason.contains("did not answer the last 3 requests"),
+        "{reason}"
+    );
+}
+
+/// EXP-03: the same work begun again and again with no edit (an indexer crash loop).
+#[test]
+fn watchdog_reports_a_build_loop_without_edits() {
+    let h = harness(watchdog_opts(), |mut c, _| {
+        c.handshake(json!({}));
+        for i in 0..5 {
+            c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": i, "value": {"kind": "begin", "title": "Indexing"}}}));
+            c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": i, "value": {"kind": "end"}}}));
+        }
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let reason = wait_stuck(&h);
+    assert!(reason.contains("started “Indexing” 5 times"), "{reason}");
+}
+
+/// EXP-03: a core kept busy with nothing in progress and nothing asked (the process tree's
+/// CPU time; here a fake probe that grows as fast as the clock).
+#[test]
+fn watchdog_reports_a_busy_core_with_nothing_in_progress() {
+    let t0 = Instant::now();
+    let cpu: Arc<dyn Fn() -> Option<Duration> + Send + Sync> = Arc::new(move || Some(t0.elapsed()));
+    let h = harness_cpu(watchdog_opts(), Some(cpu), |mut c, _| {
+        c.handshake(json!({}));
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let reason = wait_stuck(&h);
+    assert!(reason.contains("% of a core busy"), "{reason}");
+}
+
+/// The default bounds do not fire on a normal session (no events in a quiet half second).
+#[test]
+fn watchdog_is_quiet_on_a_healthy_server() {
+    let h = harness(opts(), |mut c, _| {
+        c.handshake(json!({}));
+        c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": {"kind": "begin", "title": "Building app"}}}));
+        c.send(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": {"kind": "end"}}}));
+        while c.recv().is_some() {}
+    });
+    h.wait_ready();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while let Ok(e) = h
+        .events
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        assert!(!matches!(e, Event::Stuck { .. }), "{e:?}");
+    }
 }

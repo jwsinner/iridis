@@ -31,6 +31,7 @@ use crate::types::{
     MessageLevel, Progress, Status, TextChange,
 };
 use crate::uri;
+use crate::watchdog::{self, Watch, WatchdogPolicy};
 
 /// Session options the thread needs.
 pub(crate) struct Options {
@@ -39,6 +40,7 @@ pub(crate) struct Options {
     pub request_timeout: Duration,
     pub initialize_timeout: Duration,
     pub waker: Option<Waker>,
+    pub watchdog: WatchdogPolicy,
 }
 
 impl From<&SessionConfig> for Options {
@@ -49,6 +51,7 @@ impl From<&SessionConfig> for Options {
             request_timeout: c.request_timeout,
             initialize_timeout: c.initialize_timeout,
             waker: c.waker.clone(),
+            watchdog: c.watchdog,
         }
     }
 }
@@ -222,6 +225,9 @@ struct Server {
     spawned: Instant,
     phase: Phase,
     semantic_reported: bool,
+    /// Stuck-or-looping detection for this process (ADR 1082).
+    watch: Watch,
+    cpu: Option<crate::launch::CpuProbe>,
 }
 
 impl Server {
@@ -445,6 +451,7 @@ impl Actor {
             stdout,
             stderr,
             mut process,
+            cpu,
         } = launched;
         if let Some(p) = &process {
             self.shared.pid.store(p.pid(), Ordering::Relaxed);
@@ -473,6 +480,8 @@ impl Actor {
                 deadline: Instant::now() + self.opts.initialize_timeout,
             },
             semantic_reported: false,
+            watch: Watch::new(self.opts.watchdog, Instant::now()),
+            cpu,
         });
         self.write_request(id, "initialize", self.initialize_params());
         self.emit(Event::Status(Status::Starting {
@@ -699,7 +708,7 @@ impl Actor {
                 Phase::Initializing { deadline, .. }
                 | Phase::ShuttingDown { deadline, .. }
                 | Phase::Exiting { deadline } => min(deadline),
-                Phase::Ready { .. } => {}
+                Phase::Ready { .. } => min(s.watch.next_check),
             }
         }
         for p in self.pending.values() {
@@ -732,7 +741,54 @@ impl Actor {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
+            if let Some(s) = &mut self.server {
+                s.watch.timed_out();
+            }
             self.cancel_id(id, LspError::Timeout);
+        }
+        self.check_watchdog(now);
+    }
+
+    /// Asks the watchdog, every `check_every` while a server is ready, and reports a change
+    /// of verdict (ADR 1082).
+    fn check_watchdog(&mut self, now: Instant) {
+        let waiting = !self.pending.is_empty();
+        let Some(s) = self.server.as_mut().filter(|s| s.ready()) else {
+            return;
+        };
+        if now < s.watch.next_check {
+            return;
+        }
+        s.watch.next_check = now + self.opts.watchdog.check_every;
+        let cpu = match (&mut s.cpu, &s.process) {
+            (Some(f), _) => f(),
+            (None, Some(p)) => p
+                .live_processes()
+                .ok()
+                .and_then(|ps| watchdog::cpu_time(&ps.iter().map(|p| p.pid).collect::<Vec<_>>())),
+            (None, None) => None,
+        };
+        if let Some(c) = cpu {
+            s.watch.cpu_sample(now, c);
+        }
+        let verdict = s.watch.verdict(now, waiting);
+        if verdict == s.watch.reported {
+            return;
+        }
+        let was = std::mem::replace(&mut s.watch.reported, verdict.clone());
+        match verdict {
+            Some(reason) if was.is_none() => {
+                self.log(
+                    MessageLevel::Warning,
+                    format!("Expert looks stuck: {reason}"),
+                );
+                self.emit(Event::Stuck { reason });
+            }
+            Some(_) => {}
+            None => {
+                self.log(MessageLevel::Info, "Expert is moving again");
+                self.emit(Event::Unstuck);
+            }
         }
     }
 
@@ -805,6 +861,9 @@ impl Actor {
                 changes,
             } => self.change(path, version, changes),
             Command::Save { path } => {
+                if let Some(s) = &mut self.server {
+                    s.watch.edited(Instant::now());
+                }
                 if let (true, Some(d)) = (self.ready(), self.docs.get(&path)) {
                     let mut p = json!({"textDocument": {"uri": uri::path_to_uri(&path)}});
                     if self.caps.as_ref().is_some_and(|c| c.save_includes_text) {
@@ -944,6 +1003,9 @@ impl Actor {
             doc.index = crate::pos::LineIndex::new(&doc.text);
         }
         doc.version = version;
+        if let Some(s) = &mut self.server {
+            s.watch.edited(Instant::now());
+        }
         self.make_stale(&path, version);
         if !self.ready() {
             return;
@@ -1189,6 +1251,9 @@ impl Actor {
             }
             _ => {}
         }
+        if let Some(s) = &mut self.server {
+            s.watch.answered();
+        }
         // Unknown IDs are answers to requests already cancelled, timed out or stale.
         let Some(p) = self.pending.remove(&id) else {
             return;
@@ -1370,6 +1435,16 @@ impl Actor {
                     lsp::NumberOrString::String(s) => s,
                 };
                 let lsp::ProgressParamsValue::WorkDone(w) = p.value;
+                let now = Instant::now();
+                if let Some(s) = &mut self.server {
+                    match &w {
+                        lsp::WorkDoneProgress::Begin(b) => {
+                            s.watch.progress_begin(&token, &b.title, now)
+                        }
+                        lsp::WorkDoneProgress::Report(_) => s.watch.progress_report(&token, now),
+                        lsp::WorkDoneProgress::End(_) => s.watch.progress_end(&token),
+                    }
+                }
                 let ev = match w {
                     lsp::WorkDoneProgress::Begin(b) => {
                         self.progress.insert(token.clone(), b.title.clone());
