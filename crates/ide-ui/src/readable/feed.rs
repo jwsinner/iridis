@@ -3,7 +3,8 @@
 //! what it was (the console's `LogBuf` push is unchanged).
 //!
 //! - [`LogFeed`]: the run console. The view, woken by the reader threads as before, kicks
-//!   it; it copies the console's new complete lines and pushes them into the model.
+//!   it; it copies the console's new settled lines (complete, and out of a redraw's reach;
+//!   ADR 1161) and pushes them into the model.
 //! - [`BytesFeed`]: a job's output, generator output, pasted text: bytes or lines sent to it.
 //! - [`HandlerFeed`]: an instrumented run's Logger handler (ADR 0797): long-polls LOG_READ
 //!   and pushes the records, which give the entries their structure.
@@ -38,7 +39,7 @@ pub struct LogFeed {
 }
 
 impl LogFeed {
-    /// Feeds `model` from `buf`'s complete lines, from the first one kept.
+    /// Feeds `model` from `buf`'s settled lines, from the first one kept.
     pub fn start(buf: Arc<Mutex<LogBuf>>, model: Shared, done: Done) -> LogFeed {
         let (kick, rx) = mpsc::sync_channel::<()>(1);
         spawn("iridis-readable-log", move || {
@@ -48,9 +49,16 @@ impl LogFeed {
                 loop {
                     lines.clear();
                     {
-                        let b = buf.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut b = buf.lock().unwrap_or_else(|e| e.into_inner());
                         let dropped = b.dropped_lines();
-                        let end = dropped + b.complete() as u64;
+                        // A redraw rewrote lines already taken: take their final text
+                        // again once they settle (ADR 1161).
+                        if let Some(r) = b.take_rewritten() {
+                            next = next.min(r);
+                        }
+                        // Only settled lines: those a redraw can still reach wait in the
+                        // view's tail.
+                        let end = dropped + b.settled() as u64;
                         // Lines the console's cap dropped before we read them are gone.
                         next = next.max(dropped);
                         let upto = end.min(next + BATCH as u64);
@@ -242,6 +250,37 @@ mod tests {
         feed.kick();
         wait_for(&rx, &model, |m| lock(m).out.end_line() == 2);
         assert_eq!(lock(&model).out.line(1), "12:00:00.001 [info] two");
+    }
+
+    /// ADR 1161: a multi-line progress display that redraws with cursor-up. On main the
+    /// readable view kept whichever frame it had read first ("0%") and never the last one.
+    /// Now the frames in between wait in the tail and the final text is taken.
+    #[test]
+    fn the_log_feed_takes_the_last_frame_of_a_redraw() {
+        let buf = Arc::new(Mutex::new(LogBuf::new()));
+        let model = Readable::shared(Classifier::with_apps(&["shop"]));
+        let (tx, rx) = async_channel::bounded(1);
+        let feed = LogFeed::start(buf.clone(), model.clone(), tx);
+        buf.lock().unwrap().push(b"Fetching\na 0%\nb 0%\n");
+        feed.kick();
+        wait_for(&rx, &model, |m| lock(m).out.end_line() == 3);
+        for i in 1..=50 {
+            buf.lock()
+                .unwrap()
+                .push(format!("\x1b[2A\x1b[2Ka {i}%\n\x1b[2Kb {i}%\n").as_bytes());
+            feed.kick();
+        }
+        buf.lock().unwrap().push(b"done\n");
+        buf.lock().unwrap().settle();
+        feed.kick();
+        wait_for(&rx, &model, |m| lock(m).out.end_line() == 6);
+        let m = lock(&model);
+        let lines: Vec<&str> = (0..m.out.end_line()).map(|i| m.out.line(i)).collect();
+        // The first frame was taken before any redraw; then the final one, then the rest.
+        assert_eq!(
+            lines,
+            ["Fetching", "a 0%", "b 0%", "a 50%", "b 50%", "done"]
+        );
     }
 
     #[test]

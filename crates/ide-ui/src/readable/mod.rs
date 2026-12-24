@@ -683,15 +683,14 @@ impl ReadableView {
         let mut buf = String::new();
         for i in range {
             if i >= n {
-                // The console's open last line.
+                // The console's lines not taken yet: the open last line, and lines a
+                // redraw can still reach (ADR 1161).
                 let text = self
                     .tail
                     .as_ref()
                     .map(|t| {
-                        t.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .open_line()
-                            .to_owned()
+                        let b = t.lock().unwrap_or_else(|e| e.into_inner());
+                        b.line(b.settled() + (i - n)).to_owned()
                     })
                     .unwrap_or_default();
                 out.push(
@@ -1306,13 +1305,11 @@ impl Render for ReadableView {
         } else {
             let m = lock(&self.model);
             {
-                let tail = self.tail.as_ref().is_some_and(|t| {
-                    !t.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .open_line()
-                        .is_empty()
+                let tail = self.tail.as_ref().map_or(0, |t| {
+                    let b = t.lock().unwrap_or_else(|e| e.into_inner());
+                    b.len().saturating_sub(b.settled())
                 });
-                let n = m.rows.len() + usize::from(tail);
+                let n = m.rows.len() + tail;
                 let empty = n == 0;
                 (n, empty && m.out.end_line() == 0)
             }
