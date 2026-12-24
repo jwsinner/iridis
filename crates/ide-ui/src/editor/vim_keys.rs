@@ -507,6 +507,9 @@ impl Editors {
         }
         vim.interrupt(INTERRUPTED);
         self.vim_run(window, cx);
+        // The run's Undo and Redo are actions, and an action stops the event it runs in: the
+        // click must still reach the editor.
+        cx.propagate();
     }
 
     /// Runs the rest of a long run after a pause, once.
