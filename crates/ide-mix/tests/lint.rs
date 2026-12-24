@@ -359,6 +359,43 @@ fn untrusted_runs_nothing_and_a_cancelled_run_stops() {
     assert!(t0.elapsed() < Duration::from_secs(5));
 }
 
+/// ELS-10: the PLT folder (here the project's `priv/plts`, as `mix.exs` sets) cannot be
+/// written. The run fails within seconds, not after a full build, and the reason Problems
+/// shows is Dialyzer's own, with the way out, not Dialyxir's misleading last line.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs Elixir on PATH; run with IRIDIS_ELIXIR_TESTS=1"]
+fn an_unwritable_plt_folder_fails_fast_with_the_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    if !enabled() {
+        return;
+    }
+    let e = env("plt-readonly");
+    let plts = e.root.join("priv").join("plts");
+    let _ = std::fs::remove_dir_all(&plts);
+    std::fs::create_dir_all(&plts).unwrap();
+    std::fs::set_permissions(&plts, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let t0 = Instant::now();
+    let h = e
+        .queue
+        .submit(
+            &e.token,
+            &e.tc,
+            dialyzer_request(e.linters.dialyzer.as_ref().unwrap()),
+        )
+        .unwrap();
+    let rec = h.wait(T).unwrap();
+    let took = t0.elapsed();
+    std::fs::set_permissions(&plts, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eprintln!("failed in {:.1} s", took.as_secs_f64());
+    assert!(!rec.outcome.success(), "{}", text(&h, None));
+    let why = dialyzer::failure(&text(&h, Some(Stream::Stderr)))
+        .unwrap_or_else(|| panic!("no reason in: {}", text(&h, None)));
+    assert!(why.contains("is not writable"), "{why}");
+    assert!(why.contains("plt_core_path"), "{why}");
+    assert!(took < Duration::from_secs(120), "{took:?}");
+}
+
 #[test]
 #[ignore = "needs Elixir on PATH; run with IRIDIS_ELIXIR_TESTS=1"]
 fn an_interrupted_dependency_build_is_named_and_rebuilt() {
