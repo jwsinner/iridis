@@ -1498,6 +1498,27 @@ debugger panel said.
    use Rerun Test on that test in TEST RESULTS. Exactly that test runs. Rename the test,
    save, and Rerun Test again: it says the test is no longer in its file.
 
+## Follow-ups and polish (hardening O)
+
+Batch O fixed follow-ups from batches L and M and six polish items (ADRs 1160–1169).
+Linux runs everything below in tests and screenshots; these checks need a Mac. Report any
+that fails, with a screenshot.
+
+1. **Two Dialyzer runs at once.** Open two projects that depend on `dialyxir`, each in its
+   own window, in a fresh `MIX_HOME` (or after deleting the `dialyxir_erlang-*.plt` files
+   in it). Click Run Dialyzer in both within a second. One builds the shared PLTs. The
+   other's toolbar says "waiting for another run to finish the shared PLTs…" until the
+   first reaches its own PLT, and then it runs. Both finish with their warnings. Cancel
+   during the wait stops it at once.
+2. **Text cut at the right place** (1280×720 window, Retina and not):
+   - a breakpoint in a deep path shows the start of the path and `file.ex:7`, cut in the
+     middle;
+   - in Packages, `phoenix_live_reload` shows "locked 1.7.0" whole;
+   - the Runtime header's "…" sits right after the last field shown.
+3. **Run Without Saving.** Type a comment line above a test without saving, put the
+   cursor in that test and run it, choosing Run Without Saving. Exactly that test runs,
+   and the run says it was picked by its name.
+
 ## Known limitations on macOS
 
 Everything under "Known limitations" in README-windows.md applies. In addition:

@@ -3362,3 +3362,82 @@ Running log of ticket work, decisions and deviations, newest first.
   - Fix: the test now retries the next start for up to 2 s. In the app a next start comes far later, and children never keep the lock past their exec.
   - After the fix, 3/3 full runs pass.
 - M's gated Elixir suites (ide-exunit, ide-output, ide-proc, ide-runtime, ide-debug) are its own runs. K1 and K2 touched none of those crates.
+
+## 2026-12-24 — Hardening batch O: follow-ups of batches L and M, and six U-01 polish items (ADRs 1160–1169)
+
+- **Hardening batch O done on Linux** (ADRs 1160–1169), on branch `ticket/hardening-o`. No new features (ADR 0711). "Failed on main" means the test was run against main's code (the source files swapped back for the run), or main's behaviour was recorded by the same gated test.
+- **Fixed (the test failed on main):**
+  - **Run Without Saving** (D-02, JB-29). The selection came from the editor's text while Mix ran the file on disk. With one unsaved comment line above three tests and the cursor in `test b`, main ran `mix test test/demo_test.exs:5`, and real Mix ran `test c`. Tests in files with unsaved changes are now selected by name, with a note. A line in no test is refused. `--only` that matches nothing is Nothing Ran, not Failed (ADR 1160).
+    - `ide-exunit/tests/catalog.rs::run_without_saving_selects_the_test_the_cursor_is_in` records main's command.
+    - Gated `truth.rs::run_without_saving_runs_the_test_the_cursor_is_in`: main's command ran `test c`, the new one runs `test b`. A test only in the editor gives `NothingRan`.
+  - **Cursor down after a redraw** (C-06, JB-31). On main, lines below a cursor-up were dropped, so a program that redrew one line and went back down with `ESC [ B` lost them, and the rewritten line too: `["Resolving", "fetch a ...", "next"]` for five lines. They are now kept until written. `ESC [ B`, `ESC [ E` and line feeds move back over them, within ADR 1142's bounds (64 KiB lines, a 100-line screen) (ADR 1161). `runtime_ui/log.rs` `hardening_o::*`.
+  - **The readable view and redraws** (O-01). It took every frame. On main it kept the first frame and never the last (`["Fetching", "a 0%", "b 0%", "done"]`). It now takes only settled lines, and takes a rewritten line's final text again. A progress display shows its first and last frame, not every frame (ADR 1161). `readable/feed.rs::the_log_feed_takes_the_last_frame_of_a_redraw`.
+  - **Folders holding only nested repositories** (C-09b, JB-25). On main, `.worktrees/b`, `outer/deeper/inner`, `pair/one` and `pair/two` were listed, and `mixed/notes.txt` with `mixed/repo`. Git lists `.worktrees/`, `outer/`, `pair/` and `mixed/`. Untracked entries now collapse to their highest folder without index entries, as git does, in full and partial refreshes (ADR 1162). `ide-git/tests/status_parity.rs::folders_holding_only_nested_repositories_collapse_as_git_does` compares with `git status --porcelain` in `-unormal` and `-uall`.
+  - **Two projects building the shared PLTs** (C-22, ELS-10). Dialyxir copies PLTs with `File.cp!`, and OTP writes them in place (`dialyzer_iplt:to_file` and `dialyzer_cplt:to_file` call `file:write_file`). A run without its own PLT also checks and can rewrite the shared ones. Gated `ide-mix/tests/lint.rs::two_first_runs_build_the_shared_plts_once`:
+    - run main's way, two first runs on one fresh core folder both built the Erlang and Elixir PLTs, at the same time (0.0–58.8 s and 0.0–59.5 s);
+    - a second project's first run still rewrote the existing Elixir PLT (`Removing 6 modules`, `Adding 6 modules`).
+    Iridis's runs now take a per-user lock in the cache folder before they start. They let go once Dialyxir works on the project's own PLT. With the lock, the shared steps ran 0–29.1 s and 29.3–74.4 s, and the Erlang PLT was built once. A waiting run says so in the toolbar, and Cancel ends the wait (ADR 1163). `lint::tests::the_shared_plts_are_done_once_the_project_plt_is_worked_on` and `the_plt_lock_has_one_holder_at_a_time`.
+- **U-01 polish** (before and after in `docs/demo/img/ho-*-{before,after}.png`; every item was shot at 1280×720 and 1440×900, light and dark, with main's and this branch's driver builds):
+  - The Runtime header's "…" sits right after the last field shown: "OTP 29 …" at 1280×720, "up 12s …" at 1440×900 (ADR 1164; `ho-runtime-header`).
+  - A long breakpoint location is cut in the middle of its path: `lib/shop_web/controllers/pro…ontroller.ex:7` (ADR 1165; `ho-breakpoints`).
+  - A Packages row shows its lock first and whole ("phoenix_live_reload locked 1.7.0"). The requirement and the umbrella app give way whole (ADR 1166; `ho-packages`; `hex_ui::tests::installed_rows_put_the_lock_first`).
+  - Generate's "Array items" hint wraps onto its own line under Add Field and is built once (ADR 1167; `ho-generate-hint`).
+  - The Keys sheet with no view focused is "Keyboard Shortcuts". A note says to click a panel or the editor for its own keys (ADR 1168; `ho-keys-sheet`; `keys::tests::with_no_view_focused_the_sheet_is_keyboard_shortcuts`).
+  - The graph's minimap moves to the corner with no cards under it, and stays while that corner is clear (ADR 1169; `ho-minimap`). `scene::tests::the_minimap_sits_where_no_card_is`: main is always bottom right. `steady_frames_allocate_nothing` now includes the corner choice and still allocates nothing.
+- **Perf, paired and alternating** (`log-flood-50k`, `cargo xtask perf-e2e --exe`, release builds of main d518b31 and this branch, 3 rounds of 5 runs, llvmpipe in the run container):
+  - Round 1 (load 4.9–8.2): `log.flood.frame` p95 main 2.7 ms, branch 12.2 ms. `log.flood.latency` p95 89.2 and 88.0 ms. The 12.2 ms was one frame of 9 in one run, and main had a 10.9 ms frame in the same round. With 8 frames a run, the p95 is the worst frame.
+  - Round 2 (load 8.2–8.6): frame 3.1 and 4.1 ms; latency 58.6 and 59.1 ms.
+  - Round 3 (load 7.0–8.0): frame 2.3 and 2.8 ms; latency 58.1 and 57.9 ms.
+  - The append per 4 KiB chunk is level (p50 12–26 µs on both). Budgets 8 and 100 ms. No budget change.
+  - The graph's corner choice is one pass over the visible cards per frame, only while the minimap is drawn, with no allocation.
+- **Checks:**
+  - fmt; `perf check-budgets` (48, valid); xtask tests (81); `check-hot`; `cargo deny`; known-limitations, then `--check`.
+  - Workspace tests without ide-ui: 1,268 passed, 0 failed, 145 ignored (main 1,264 and 143; the 2 new ignored are this batch's gated tests).
+  - ide-ui in Docker: clippy with and without `--features driver`; tests 356 passed, 2 ignored (main 349); journeys 17/17 and redaction; crash cases 11/11 and redaction.
+  - Gated suites (release, Elixir 1.20.5 / OTP 29.2, `HEX_OFFLINE=1`): ide-exunit `elixir` 7, `phase_d` 8 and `truth` 4; ide-mix `lint` 7. All passed.
+  - check-macos; Windows clippy (`cargo xwin clippy --all-targets`) for ide-exunit, ide-git, ide-mix and ide-ui.
+- **O-01 open items after hardening O** (readable output):
+  - **Not done:**
+    - **Show Process** searches the process table by the crash's registered name. A crash of an unnamed process has no Show Process.
+    - The explanation card under an error is mouse-only. Its text is also in the problem popover and in TEST RESULTS.
+    - Test logs open in a readable tab in the editor area, not inline in TEST RESULTS.
+    - The terminal is not recognised continuously: it has links and **Open Last Error in Readable View** only, as the ticket says.
+    - Pasted text and the dock classify frames by the folder's own apps (`apps/*`, the folder name) only.
+    - Events 0x04E0–0x04EF are reserved but unused: records are polled with LOG_READ.
+    - A multi-line progress display that redraws with cursor movement shows its first and its last frame in the readable view (the model is append-only); the run console shows only the last.
+- **C-06 open items after hardening O** (run dock and configurations):
+  - **Not done:**
+    - An IEx configuration cannot keep IEx's own options (`--sname`, `--dot-iex`, `--erl`). Use a Custom configuration with the program `iex`; the form says so.
+    - A run's console redraws within a 100-line screen: a cursor-up never reaches further than 100 lines above the end.
+- **D-02 open items after hardening O** (runner and reruns):
+  - **Not done:**
+    - With two test modules in one file that both have a test of the same name, Run Test on one runs both. The note says so.
+    - Run Without Saving selects a test in an unsaved file by its name: a test renamed or added only in the editor is not on disk, so the run says No tests ran.
+- **C-09b open items after hardening O** (git; batch L's list without the nested-repository item, fixed here, and the gutter-marker item, fixed by batch K2, ADR 1138):
+  - **Not done:**
+    - On a case-insensitive file system (macOS by default) git does not see a case-only rename made in Files (`core.ignorecase`); use `git mv` in the terminal.
+    - Files edited inside a submodule don't mark the submodule as modified (ADR 0223); a new commit in it does.
+    - No inline end-of-line blame: blame is the gutter column only (the editor has no end-of-line text yet).
+    - Blame Line opens the commit view, not a popup.
+    - Lines edited since the blame show "Not Committed Yet" until the next save.
+    - Unstage Hunk at the cursor maps editor rows to the staged text approximately when staged and unstaged changes overlap.
+    - The UI finds `git` once per run on `PATH` and the install locations; it does not skip `PATH` entries inside the project.
+    - A push sets an upstream only when the repository has exactly one remote.
+    - No commit graph or log tool window: Git Log is a picker of the last 500 commits.
+- **C-22 open items after hardening O** (Dialyzer):
+  - **Not done:**
+    - A `mix dialyzer` started outside Iridis (a terminal, a script) does not take Iridis's PLT lock, so it can still race an Iridis run on the shared PLTs. Only Dialyxir or OTP writing PLTs atomically fixes that.
+    - Dialyzer on save (on demand only, as specified).
+    - A UI override of Credo's `strict:` (`.credo.exs` decides).
+    - Disable for several lines or for the file.
+    - Persisted Problems filters.
+    - An IDE perf scenario for Credo on save (`perf/*.toml` is lead-only).
+    - A save during a run can leave the next result's positions one save behind until the coalesced follow-up run lands.
+    - A diagnostic popover stays open when the pointer leaves the editor straight from a squiggle (gpui-kit closes it on the next move over the text). This is not new: N-01's explained popovers do the same.
+- **U-01 open items after hardening O** (the design pass):
+  - **Not done:**
+    - At 1280×720 with the Files sidebar, the Console dock and the inspector open, the Supervision graph opens with the application cards cut at the canvas's left edge (its first view keeps reading distance from the graph's start).
+    - Packages rows put the lock before the requirement, unlike `mix.exs`; the tooltip has the whole line.
+- **Not done (batch O):**
+  - The Mac and Windows checks are the founder's ("Follow-ups and polish (hardening O)" in `docs/demo/README-macos.md` and `README-windows.md`).
+  - Upstream reports worth filing (not filed; GitHub is read-only here): Dialyxir building each PLT into a temp file and renaming it, and OTP Dialyzer writing PLTs atomically.

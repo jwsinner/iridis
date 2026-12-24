@@ -90,7 +90,8 @@ shortened, so minified files no longer freeze the view.
   what failed, or let the stale tests run on save. A run is green only when tests passed
   and every result arrived: "No tests ran" when the selection matched none, "Results
   incomplete" when a result was lost. Rerun Test finds the test again after you edit the
-  file, and refuses one you renamed.
+  file, and refuses one you renamed. Run Without Saving picks the test the cursor is in by
+  its name, so an unsaved edit above it never runs its neighbour.
 - **Runtime view.** Browse the running app's supervision tree and process table, which
   update incrementally, and inspect a process's state. Jump from a process to its
   source.
@@ -152,6 +153,8 @@ shortened, so minified files no longer freeze the view.
   and priority, and Alt+Enter (⌥↩) to disable the check for that line in the comment
   style your project already uses. Run Dialyzer from the palette or the Problems toolbar.
   The first run builds the PLT, with progress in the status bar; later runs reuse it.
+  Two projects never build the shared PLTs at the same time: the second waits, and says
+  so.
   Saves never hold up a test run, and nothing runs in a folder you haven't trusted.
 - **Phoenix routes, HEEx and Ecto.** Phoenix: Show Routes lists every route with its verb,
   path, controller or LiveView, action and pipelines, read from your router. Enter opens

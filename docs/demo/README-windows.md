@@ -1960,6 +1960,25 @@ RESULTS or the debugger panel said.
    click the gutter inside `def count` while debugging. The breakpoint is refused as
    Elixir's own module.
 
+## Follow-ups and polish (hardening O)
+
+Batch O fixed follow-ups from batches L and M and six polish items (ADRs 1160–1169).
+Report any check that fails, with a screenshot.
+
+1. **Two Dialyzer runs at once.** Open two projects that depend on `dialyxir`, each in its
+   own window, after deleting the `dialyxir_erlang-*.plt` files in your Mix home
+   (`%USERPROFILE%\.mix` by default). Click Run Dialyzer in both within a second. One
+   builds the shared PLTs. The other says "waiting for another run to finish the shared
+   PLTs…" and then runs. Both finish with their warnings. The lock file is
+   `%LOCALAPPDATA%\Iridis\cache\locks\dialyzer-plt.lock`; nothing stays locked after
+   quitting.
+2. **Text cut at the right place** (1280×720, 100 % and 125 % scaling): a breakpoint in a
+   deep path keeps `file.ex:7`; in Packages, `phoenix_live_reload` shows "locked 1.7.0"
+   whole; the Runtime header's "…" sits right after the last field shown.
+3. **Run Without Saving through `mix.bat`.** Type a comment line above a test named
+   `test "50% off & ^caret"` without saving, and run it with Run Without Saving. Exactly
+   that test runs, picked by its name.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

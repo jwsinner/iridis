@@ -29,6 +29,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | K2: Vim mode, keyboard decoding and HEEx comments | VIM-01–04, VIM-06–13, VIM-15–22; VSC-09, JB-09, ZED-05 (Option and AltGr); ZED-06 (HEEx comments); batch L's gutter item (ADR 1120) | Merged (ADRs 1130–1139) |
 | L: Mix, toolchain, processes and git | IEX-01, IEX-06, IEX-09, IEX-10, IEX-18; ELS-03, ELS-05–11; JB-18, JB-22–28; VSC-18, VSC-23; ZED-09, ZED-19, ZED-30, ZED-33, ZED-36, ZED-38, ZED-43; EXP-08 | Merged (ADRs 1120–1129); verdicts below; Mac and Windows checks in the demo READMEs |
 | M: debugger, test runner and run output | IEX-02, IEX-03, IEX-08, IEX-11–16, IEX-19; ELS-04, ELS-08, ELS-09 (test routing); JB-29–31 | Merged (ADRs 1140–1146); verdicts below; Mac and Windows checks in the demo READMEs |
+| O: follow-ups of batches L and M, and U-01 polish | JB-29 (Run Without Saving), JB-31 (cursor down), JB-25 (folders of nested repositories), ELS-10 (concurrent PLT builds) | Done on Linux (ADRs 1160–1169); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -108,6 +109,14 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
 | VSC-26 | Immune | no untitled tabs (ADR 0152) |
 | ZED-41 | Immune | the `mix format` fallback writes a file; LSP edits are structured |
 
+### Batch O verdicts
+| Class | Verdict after batch O | Test |
+|---|---|---|
+| JB-29 (Run Without Saving) | Exposed (an unsaved edit above a test ran its neighbour: real Mix ran `test c` for `test b`), fixed (ADR 1160) | `ide-exunit/tests/catalog.rs::run_without_saving_selects_the_test_the_cursor_is_in`; gated `truth.rs::run_without_saving_runs_the_test_the_cursor_is_in` |
+| JB-31 (cursor down) | Exposed (lines below a redraw lost on `ESC [ B`), fixed (ADR 1161); the readable view now takes a redraw's last frame | `runtime_ui/log.rs` `hardening_o::cursor_down_after_a_redraw_keeps_the_lines_below`; `readable/feed.rs::the_log_feed_takes_the_last_frame_of_a_redraw` |
+| JB-25 (folders of nested repositories) | Exposed (`.worktrees/b` where git lists `.worktrees/`), fixed (ADR 1162) | `ide-git/tests/status_parity.rs::folders_holding_only_nested_repositories_collapse_as_git_does` |
+| ELS-10 (concurrent PLT builds) | Exposed (two first runs built the shared PLTs at once, into the same files), fixed for Iridis's own runs (ADR 1163); a terminal `mix dialyzer` is not covered | `lint::tests::the_shared_plts_are_done_once_the_project_plt_is_worked_on`; gated `ide-mix/tests/lint.rs::two_first_runs_build_the_shared_plts_once` |
+
 ### Batch M verdicts
 | Class | Verdict after batch M | Test |
 |---|---|---|
@@ -145,6 +154,7 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
   - A Finder tag survives a save.
 - **Launched from the Dock:** a Homebrew Neovim import works, and a mise-only `PATH` is found.
 - **Debugger (batch M):** with Homebrew's Elixir, a breakpoint in Elixir's own code (open `$(brew --prefix elixir)/lib/elixir/lib/enum.ex` and click the gutter inside `def count`) is refused as Elixir's own module; five debug runs of the Phoenix app in a row each stop, and Activity Monitor shows no `beam.smp` left.
+- **Two Dialyzer runs at once (batch O):** two windows, a fresh `MIX_HOME`, Run Dialyzer in both: the second waits for the shared PLTs, then both finish.
 - **Case-only renames (batch L):** rename `école.ex` to `École.ex` and back in Files with the file open; then commit a case-only rename of a tracked file (git with `core.ignorecase=true` does not see it: use `git mv` in the terminal).
 
 **Windows**
@@ -157,6 +167,7 @@ Tests are in `crates/ide-ui/src/vim/tests/k2.rs` unless named otherwise. Each Vi
   - Quit while `mix phx.server` runs in a run tab: no `erl.exe`, `esbuild.exe` or `node.exe` left, port 4000 free (batch L).
   - Renaming or deleting folders while a project is open.
   - Test names with `%`, `^`, `&`, quotes and Unicode run exactly from the gutter and from Rerun Test through `mix.bat` (batch M).
+  - Two Dialyzer runs at once in two windows: the second waits for the shared PLTs (the lock under `%LOCALAPPDATA%\Iridis\cache\locks`), then both finish (batch O).
   - Other editors' saves failing with error 1175.
 - **Terminal:** resize, and Ctrl+C.
 - **Display:**
