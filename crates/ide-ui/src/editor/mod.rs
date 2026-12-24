@@ -1994,8 +1994,10 @@ impl Editors {
 
     /// Puts a reread file's text in tab `ix` (ADR 1110): as one undoable edit when the
     /// buffer is still the text the edit was planned from, every view keeping its cursor
-    /// and scroll; whole otherwise (a file over the diff limit, or a buffer edited since the
-    /// read), still keeping each view's cursor and scroll. The document is clean afterwards.
+    /// and scroll; whole otherwise (a file over the diff limit, or a buffer changed since the
+    /// read but back to its saved text), still keeping each view's cursor and scroll. The
+    /// document is clean afterwards. A buffer typed in since the read is never replaced: it
+    /// gets the changed-on-disk banner instead (ADR 1187).
     fn apply_reload(
         &mut self,
         ix: usize,
@@ -2022,9 +2024,28 @@ impl Editors {
             cx.emit(EditorsEvent::Notice(kind.notice().into()));
         }
         let state = tab.state.clone();
-        let current = self.store.get(tab.doc).is_some_and(|d| d.version() == base);
+        let doc = tab.doc;
+        let current = self.store.get(doc).is_some_and(|d| d.version() == base);
         // A reload in flight is replaced by this one (its edit, if any, is in the editor).
         self.tabs[ix].reloading = None;
+        // Typed while the file was read (ADR 1187): the read was planned for a buffer that is
+        // gone, and replacing the text would throw the keystrokes away. Ask instead, with the
+        // changed-on-disk banner (Reload, Keep mine, Compare).
+        if !current && self.store.get_mut(doc).is_some_and(|d| d.refresh_dirty()) {
+            log::info!(
+                "{} was edited while it was reloaded: asking",
+                self.tabs[ix].path.display()
+            );
+            let now = file
+                .stamp()
+                .or_else(|| self.store.get(doc).and_then(|d| d.disk_stamp()));
+            self.tabs[ix].dirty = true;
+            self.tabs[ix].conflict = now;
+            self.tabs[ix].deleted = false;
+            cx.emit(EditorsEvent::DirtyChanged);
+            cx.notify();
+            return;
+        }
         match plan {
             reload::Plan::Edit { old, plan } if current => {
                 let parse = self.tabs[ix].parse.clone();

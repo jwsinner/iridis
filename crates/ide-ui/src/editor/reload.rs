@@ -51,9 +51,28 @@ pub(super) struct Reread {
 /// Reads `path` and plans the edit from the buffer's text `rope` (the document at `base`).
 /// Blocking: run it off the UI thread.
 pub(super) fn reread(path: &Path, base: Version, rope: Rope) -> std::io::Result<Reread> {
+    journey_gate();
     let file = LoadedFile::read(path)?;
     Ok(plan(file, base, &rope))
 }
+
+/// Journeys only (the driver build): while the file named by `IRIDIS_JOURNEY_RELOAD_GATE`
+/// exists, a reread waits (at most 30 s), so a journey can type while a reload reads
+/// (`reload-keeps-undo` step 7, ADR 1187).
+#[cfg(feature = "driver")]
+fn journey_gate() {
+    let Some(gate) = std::env::var_os("IRIDIS_JOURNEY_RELOAD_GATE") else {
+        return;
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while Path::new(&gate).exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(not(feature = "driver"))]
+#[inline]
+fn journey_gate() {}
 
 /// Plans the edit taking `rope` (the document at `base`) to `file`'s text. Pure; off the
 /// UI thread (a 10,000-line file with one changed line: well under a millisecond, see ADR

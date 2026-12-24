@@ -6,7 +6,8 @@
 //!   (dirty: it is not what is on disk), redo puts the disk's text back (clean again, by
 //!   content). Typing and undoing is clean. Then, with unsaved text, a `touch` and a
 //!   rewrite with the same bytes through a rename (a `git checkout` of the same content)
-//!   show no banner and keep the text.
+//!   show no banner and keep the text. Last (hardening Q, ADR 1187): Reload on the banner,
+//!   keys typed while the file is read: kept, and the banner asks again.
 //! - `crlf-line-endings` (VSC-13, JB-14, ZED-10, VIM-05): a CRLF `money.ex`; Enter, a
 //!   paste of lines copied from an LF file, and Vim's `o`, `O`, `A`, `J` and `yyp`; after
 //!   the save the file has no bare LF and each change is in it.
@@ -68,6 +69,10 @@ pub fn reload_keeps_undo(
     let saved = read(&money)?;
     let mut spec = env.spec("reload-keeps-undo", vec![s(&project), s(&money)], &project);
     spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    // Step 7: a reread waits while this file exists (driver builds only).
+    let gate = spec.dir.join("reload-gate");
+    spec.env
+        .push(("IRIDIS_JOURNEY_RELOAD_GATE".into(), s(&gate)));
     drive(env, &spec, 0, steps, notes, |a, notes| {
         wait_open(a, &project)?;
         a.wait_state("the editor has focus", MIN, |st| st["focus"] == "editor")?;
@@ -163,10 +168,49 @@ pub fn reload_keeps_undo(
         if read(&money)? != theirs {
             return Err("the file changed under the journey".into());
         }
-        // Leave nothing unsaved for the clean quit.
-        a.key("secondary-z")?;
-        let want = theirs.clone();
-        a.wait_state("the unsaved text undone", MIN, move |st| {
+
+        // 7. Hardening Q (finding 8, ADR 1187): another program changes the file under the
+        // unsaved text; Reload on the banner; keys typed while the file is read are kept,
+        // and the banner asks again. On main the reload replaced the whole text.
+        a.step("external change under unsaved text");
+        let third = format!("# third\n{theirs}");
+        std::fs::write(&money, &third).map_err(|e| e.to_string())?;
+        a.wait_state("the changed-on-disk banner", MIN, |st| {
+            st["active"]["conflict"] == Value::Bool(true)
+        })?;
+        std::fs::write(&gate, "").map_err(|e| e.to_string())?;
+        a.step("Reload, then type while it reads");
+        a.click_id("conflict-reload")?;
+        a.wait_state("the banner answered", MIN, |st| {
+            st["active"]["conflict"] == Value::Bool(false)
+        })?;
+        type_q(a, " # during")?;
+        a.wait_state("typed during the read", MIN, |st| {
+            active_text(st).contains(" # during")
+        })?;
+        let _ = std::fs::remove_file(&gate);
+        let st = settle(a)?;
+        if !active_text(&st).contains(" # during") || !active_text(&st).contains(" # mine") {
+            return Err(format!(
+                "the reload threw away text typed while it read: dirty {} notice {:?}",
+                st["active"]["dirty"], st["status"]["notice"]
+            ));
+        }
+        if st["active"]["conflict"] != Value::Bool(true)
+            || st["active"]["dirty"] != Value::Bool(true)
+        {
+            return Err(format!(
+                "the typed text kept, but not asked about: conflict {} dirty {}",
+                st["active"]["conflict"], st["active"]["dirty"]
+            ));
+        }
+        notes.push(
+            "keys typed while a reload read the file: kept, and the banner asks again".into(),
+        );
+        // Reload again (nothing typed this time): the disk's text, clean.
+        a.click_id("conflict-reload")?;
+        let want = third.clone();
+        a.wait_state("reloaded: the disk's text, clean", MIN, move |st| {
             active_text(st) == want && clean(st)
         })?;
         Ok(())
