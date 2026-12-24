@@ -377,8 +377,9 @@ pub fn crlf_line_endings(
             split_after(active_text(st), VIM_WIDE_HEAD, VIM_WIDE_TAIL)
         })?;
         // `o` then `k.`: the line again above it, both ending in CRLF (on main, a blank
-        // line and the next line joined to the text).
-        vim_keys(a, "o")?;
+        // line and the next line joined to the text). Below the split line's tail, which
+        // the saved file is checked for.
+        vim_keys(a, "jo")?;
         wait_vim(a, "INSERT")?;
         type_q(a, DOT_LINE)?;
         a.key("escape")?;

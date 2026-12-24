@@ -76,6 +76,9 @@ const SLICE_CHECK: usize = 64;
 /// How long keys run in one go before the window takes the input typed meanwhile and paints
 /// (a long macro, a counted `.`; hardening U, ADR 1228). A short run ends well within it.
 const SLICE: Duration = Duration::from_millis(8);
+/// The longest slice: a slice is as long as the pause before it (a frame, the input), so a
+/// long run gets at least half the time on a loaded machine, up to this.
+const SLICE_MAX: Duration = Duration::from_millis(100);
 /// The pause before the next slice, so the input and a frame come first.
 const SLICE_PAUSE: Duration = Duration::from_millis(1);
 /// What the user is told when a macro reaches [`MAX_STEPS`] (ADR 1195).
@@ -97,6 +100,9 @@ pub(super) struct VimKeys {
     run_steps: usize,
     /// The next slice of a long run is scheduled.
     resume: bool,
+    /// When the last slice paused, and the length of the next (zero: [`SLICE`]).
+    paused: Option<Instant>,
+    slice: Duration,
     /// Keystrokes recently fed, to hand back unchanged.
     recent: VecDeque<(Key, Keystroke)>,
     timer: Option<Task<()>>,
@@ -360,6 +366,7 @@ impl Editors {
     fn vim_switch(&mut self, id: EntityId) {
         self.vim.buffer = Some(id);
         self.vim.run_steps = 0;
+        self.vim.slice = Duration::ZERO;
         if let Some(v) = self.vim.vim.as_mut() {
             v.reset();
         }
@@ -378,6 +385,7 @@ impl Editors {
         let state = self.tabs[ix].state.clone();
         let buffer = state.entity_id().as_u64();
         let t0 = Instant::now();
+        let slice = self.vim.slice.max(SLICE);
         let mut ran = 0;
         loop {
             let step = self.vim.run_steps;
@@ -391,7 +399,7 @@ impl Editors {
                 // run instead of queueing behind it (hardening R, ADR 1195).
                 vim.interrupt(RUNAWAY);
             }
-            if ran > 0 && ran % SLICE_CHECK == 0 && t0.elapsed() >= SLICE {
+            if ran > 0 && ran % SLICE_CHECK == 0 && t0.elapsed() >= slice {
                 self.vim_resume_later(window, cx);
                 self.vim_settle(&state, cx);
                 self.vim_after(&state, window, cx);
@@ -446,12 +454,14 @@ impl Editors {
                 if self.active != Some(ix) {
                     // A command switched or closed the tab.
                     self.vim.run_steps = 0;
+                    self.vim.slice = Duration::ZERO;
                     self.vim_refresh(cx);
                     return;
                 }
             }
         }
         self.vim.run_steps = 0;
+        self.vim.slice = Duration::ZERO;
         self.vim_settle(&state, cx);
         self.vim_after(&state, window, cx);
     }
@@ -462,10 +472,14 @@ impl Editors {
             return;
         }
         self.vim.resume = true;
+        self.vim.paused = Some(Instant::now());
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SLICE_PAUSE).await;
             this.update_in(cx, |this, window, cx| {
                 this.vim.resume = false;
+                if let Some(at) = this.vim.paused.take() {
+                    this.vim.slice = at.elapsed().clamp(SLICE, SLICE_MAX);
+                }
                 // The run belongs to the editor Vim is in; a switch since started over.
                 let active = this.active.map(|ix| this.tabs[ix].state.entity_id());
                 if this.vim.vim.is_some() && active.is_some() && this.vim.buffer == active {
