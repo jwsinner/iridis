@@ -146,13 +146,23 @@ pub struct Pipeline {
     /// The formatter (only sent for a usable toolchain).
     pub formatter: Receiver<Result<Prepared, String>>,
     /// The Expert session (only sent for a usable toolchain).
-    pub expert: Receiver<Result<(Session, Receiver<Event>), String>>,
+    pub expert: Receiver<Result<(Session, Receiver<Event>), NotStarted>>,
     /// The project probe's answer (not sent when the root has no `mix.exs`).
     pub model: Receiver<Result<ProjectModel, ProbeError>>,
     /// Woken (coalesced) whenever the session has delivered an event or a result.
     pub wake: async_channel::Receiver<()>,
     /// The same channel's sender (timers wake the drain with it).
     pub wake_tx: async_channel::Sender<()>,
+}
+
+/// Why the pipeline did not start Expert.
+#[derive(Debug)]
+pub enum NotStarted {
+    /// It could not start.
+    Failed(String),
+    /// The folder has no `mix.exs` but holds Mix projects below it (ELS-01, ADR 1085): Expert
+    /// at the folder would know none of them. The project view offers to open one.
+    MixProjectsBelow(usize),
 }
 
 impl Pipeline {
@@ -176,6 +186,12 @@ impl Pipeline {
                 perf::mark(Phase::ToolchainResolveEnd);
                 let _ = tc_tx.send(tc.clone());
                 let has_mix = root.join("mix.exs").is_file();
+                // Bounded (three levels, 2000 folders) and only for a folder without mix.exs.
+                let below = if has_mix {
+                    0
+                } else {
+                    files::mix_roots_below(&root).len()
+                };
                 if !tc.is_usable() {
                     if has_mix {
                         let _ = model_tx.send(Err(ProbeError::NoElixir));
@@ -210,6 +226,10 @@ impl Pipeline {
                         };
                         let _ = fmt_tx.send(r);
                     });
+                if below > 0 {
+                    let _ = ex_tx.send(Err(NotStarted::MixProjectsBelow(below)));
+                    return;
+                }
                 let expert = ProvisionOptions {
                     cache_root: std::env::var_os(ENV_EXPERT_CACHE)
                         .filter(|v| !v.is_empty())
@@ -230,7 +250,8 @@ impl Pipeline {
                 cfg.waker = Some(Arc::new(move || {
                     let _ = waker_tx.try_send(());
                 }));
-                let _ = ex_tx.send(Session::start(&sup, cfg).map_err(|e| e.to_string()));
+                let _ = ex_tx
+                    .send(Session::start(&sup, cfg).map_err(|e| NotStarted::Failed(e.to_string())));
             });
         if let Err(e) = spawned {
             log::warn!("could not start the toolchain thread: {e}");
@@ -778,7 +799,7 @@ impl ProjectServices {
 
     fn expert_started(
         &mut self,
-        r: Result<(Session, Receiver<Event>), String>,
+        r: Result<(Session, Receiver<Event>), NotStarted>,
         wake: async_channel::Receiver<()>,
         wake_tx: async_channel::Sender<()>,
         cx: &mut Context<Self>,
@@ -802,10 +823,20 @@ impl ProjectServices {
                 cx.emit(ServicesEvent::Session);
                 self.start_polling(wake, cx);
             }
-            Err(e) => {
+            Err(NotStarted::Failed(e)) => {
                 log::warn!("Expert not started: {e}");
                 self.expert_status = format!("not started: {e}").into();
                 self.set_expert(ExpertState::Failed(e.into()), cx);
+            }
+            Err(NotStarted::MixProjectsBelow(n)) => {
+                log::info!("Expert not started: no mix.exs here, {n} Mix project(s) below");
+                self.expert_status = "not started: the folder is not a Mix project".into();
+                let why = if n == 1 {
+                    "this folder is not a Mix project; open the one inside it (Project view)"
+                } else {
+                    "this folder is not a Mix project; open one of those inside it (Project view)"
+                };
+                self.set_expert(ExpertState::Off(why.into()), cx);
             }
         }
     }

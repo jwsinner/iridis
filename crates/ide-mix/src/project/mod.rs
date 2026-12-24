@@ -59,10 +59,10 @@ pub enum Origin {
 /// Why a project is in fallback file mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileModeReason {
-    /// The folder has no `mix.exs`. `candidates` are direct subfolders that have one (the UI
-    /// can offer to open one of them as the project).
+    /// The folder has no `mix.exs`. `candidates` are the Mix projects below it
+    /// ([`files::mix_roots_below`]; the UI offers to open one of them as the project).
     NoMixProject {
-        /// Subfolders with a `mix.exs`, sorted.
+        /// Folders below with a `mix.exs`, sorted.
         candidates: Vec<PathBuf>,
     },
     /// The probe could not describe the project.

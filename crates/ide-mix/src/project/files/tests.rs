@@ -269,3 +269,38 @@ fn parse_is_fast_enough_for_the_open_path() {
     // Generous bound for debug builds; the release figure is in docs/perf/c-02-probe.md.
     assert!(per < std::time::Duration::from_millis(100), "{per:?}");
 }
+
+/// ELS-01: the Mix projects of a monorepo are found a few levels down; dependencies, build
+/// output, hidden folders and an umbrella's own apps are not candidates.
+#[test]
+fn mix_roots_below_a_monorepo() {
+    let t = TempDir::new("files-roots");
+    let p = "defmodule P.MixProject do end";
+    t.write("services/api/mix.exs", p);
+    t.write("services/api/deps/plug/mix.exs", p);
+    t.write("services/api/_build/dev/lib/x/mix.exs", p);
+    t.write("elixir/umbrella/mix.exs", p);
+    t.write("elixir/umbrella/apps/web/mix.exs", p);
+    t.write("tools/a/b/c/mix.exs", p); // four levels: too deep
+    t.write("deps/x/mix.exs", p);
+    t.write("node_modules/phoenix/mix.exs", p);
+    t.write(".git/x/mix.exs", p);
+    t.write("frontend/package.json", "{}");
+    assert_eq!(
+        mix_roots_below(t.path()),
+        [
+            t.path().join("elixir/umbrella"),
+            t.path().join("services/api")
+        ]
+    );
+    let m = detect(t.path());
+    assert_eq!(
+        m.origin,
+        Origin::FileMode(FileModeReason::NoMixProject {
+            candidates: vec![
+                t.path().join("elixir/umbrella"),
+                t.path().join("services/api")
+            ]
+        })
+    );
+}

@@ -81,16 +81,60 @@ fn read_mix_exs(dir: &Path) -> Option<MixExs> {
     Some(MixExs::parse(&text))
 }
 
-fn candidates(root: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.join("mix.exs").is_file())
-        .collect();
+/// How deep below the opened folder [`mix_roots_below`] looks (`a/b/c/mix.exs`).
+const ROOTS_DEPTH: usize = 3;
+/// How many folders [`mix_roots_below`] reads at most: it runs when a folder opens.
+const ROOTS_DIRS: usize = 2000;
+/// Folders [`mix_roots_below`] never enters (besides hidden ones): dependencies and build
+/// output hold other projects' `mix.exs`.
+const ROOTS_SKIP: &[&str] = &["deps", "_build", "node_modules", "target", "cover"];
+
+/// Mix projects below `root` (ELS-01, ADR 1085): folders with a `mix.exs`, at most
+/// three levels down, sorted. Never enters `deps`, `_build`, `node_modules`, `target`,
+/// `cover`, hidden folders (`.git`, `.expert`, `.elixir_ls`) or symbolic links, nor a
+/// project it found (an umbrella's apps belong to it); stops after 2000 folders. Reads
+/// directories only.
+pub fn mix_roots_below(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut level = vec![root.to_owned()];
+    let mut read = 0;
+    for _ in 0..ROOTS_DEPTH {
+        let mut next = Vec::new();
+        for dir in level {
+            if read == ROOTS_DIRS {
+                break;
+            }
+            read += 1;
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                // `file_type` does not follow symbolic links.
+                if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.') || ROOTS_SKIP.contains(&name.as_ref()) {
+                    continue;
+                }
+                let p = e.path();
+                if p.join("mix.exs").is_file() {
+                    out.push(p);
+                } else {
+                    next.push(p);
+                }
+            }
+        }
+        next.sort();
+        level = next;
+    }
     out.sort();
     out
+}
+
+fn candidates(root: &Path) -> Vec<PathBuf> {
+    mix_roots_below(root)
 }
 
 fn has_child_project(apps: &Path) -> bool {
