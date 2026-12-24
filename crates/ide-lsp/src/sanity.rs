@@ -12,9 +12,9 @@
 //! - **The same words.** A formatter moves whitespace, brackets, commas and quotes; it
 //!   does not add, drop or repeat names, atoms, numbers, keywords (`do`, `end`, `fn`) or the
 //!   words in strings and comments. The multiset of words (runs of ASCII letters, digits,
-//!   `_` and non-ASCII characters, case folded, without sigil names such as the `c` of
-//!   `~c"…"`, which the formatter adds for charlists) removed must equal the multiset
-//!   inserted. Plugins that reorder (class lists, aliases) keep it.
+//!   `_` and non-ASCII characters, case folded, digit groups joined, without sigil names
+//!   such as the `c` of `~c"…"`, which the formatter adds for charlists) removed must equal
+//!   the multiset inserted. Plugins that reorder (class lists, aliases) keep it.
 //! - **The same bracket balance.** A formatter adds or drops brackets only in pairs
 //!   (`foo bar` → `foo(bar)`), so for each of `()`, `[]`, `{}` and `<>` the opening minus
 //!   closing count removed equals the count inserted. A stray `(` breaks it.
@@ -43,15 +43,21 @@ fn each_word(text: &str, mut f: impl FnMut(u64)) {
     let mut h = BASIS;
     let mut len = 0usize;
     let mut sigil = false;
+    let mut number = false;
     let mut prev = 0u8;
     for &b in text.as_bytes().iter().chain(std::iter::once(&b' ')) {
         // Bytes of multi-byte characters count as word bytes: letters in any script.
         if b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80 {
             if len == 0 {
                 sigil = prev == b'~';
+                number = b.is_ascii_digit();
+            }
+            len += 1;
+            // The formatter groups digits (`1000000` → `1_000_000`).
+            if number && b == b'_' {
+                continue;
             }
             h = (h ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(PRIME);
-            len += 1;
         } else if len > 0 {
             if !sigil {
                 f(h);
@@ -102,7 +108,9 @@ fn counts<'a>(texts: impl Iterator<Item = &'a str>) -> HashMap<String, i64> {
                 if word.is_empty() {
                     sigil = prev == '~';
                 }
-                word.push(c.to_ascii_lowercase());
+                if !(c == '_' && word.starts_with(|d: char| d.is_ascii_digit())) {
+                    word.push(c.to_ascii_lowercase());
+                }
             } else if !word.is_empty() {
                 if !sigil {
                     *m.entry(std::mem::take(&mut word)).or_default() += 1;
@@ -178,6 +186,8 @@ mod tests {
         assert!(ok("x = :\"ok\"\ny = %{\"k\": 1}", "x = :ok\ny = %{k: 1}\n"));
         assert!(ok("x = 'abc'", "x = ~c\"abc\"\n"));
         assert!(ok("x = 1.0E10", "x = 1.0e10\n"));
+        assert!(ok("[1111111111, 0xffff]", "[1_111_111_111, 0xFFFF]\n"));
+        assert!(!ok("x = _a", "x = a\n"));
         // Reordered words (a class-sorting plugin) keep the multiset.
         assert!(ok("<div class=\"b a\"/>", "<div class=\"a b\" />\n"));
         // Several edits, words moved between them.

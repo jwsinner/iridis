@@ -42,6 +42,20 @@ If the check fails, the session does three things:
 - If the server is ready, it sends `didClose` and then `didOpen` at the same version and
   text. That brings the server's copy back in line.
 
+Checked against Elixir's own formatter, with Elixir 1.20.5 and 1,500 `.ex` and `.exs`
+files from Expert's engine source and its dependencies. Each file was messed up in three
+ways and then formatted:
+- indentation stripped;
+- re-wrapped at 40 columns;
+- digit groups and `~c` sigils undone.
+
+That gave 4,066 changed pairs, and the check accepted every one. Digit grouping
+(`1000000` → `1_000_000`) is the one word change the formatter makes; the first version
+rejected it until digit groups were joined. A garble was then simulated by doubling or
+dropping the middle line of each formatted result. The check caught 6,276 of 6,720 (93 %).
+The misses were lines with no word and no bracket, such as a heredoc's closing `"""`
+or a lone `:/,`.
+
 The cost now follows the size of the change. Measured on the 10k-line file, with a
 2976-edit answer of 385 KB:
 - the check adds about 2 ms;
