@@ -125,7 +125,13 @@ forms. `unmap` removes a mapping. A line that does not parse is skipped and logg
     insert.
 - **Undo:** after a change that ends as it began (typing, then Backspace over all of it),
   `u` takes back the change before it; in Vim the first `u` takes back the empty change.
-  `Ctrl-r` right after such a change can bring back its first step.
+  `Ctrl-r` right after such a change can bring back its first step. After `u` the cursor
+  is at the start of the text taken back; when the change began elsewhere on the line,
+  Vim's goes back to where it was before the change. Edit → Undo from the menu in the
+  middle of an insert can leave that insert as more than one step for `u`.
+- **Read-only files:** a change is refused with `E21` and nothing moves (marks, the cursor,
+  the mode), as in Vim with `nomodifiable`; but a refused `d`, `c` or `x` still copies the
+  text to the register.
 - **Marks:** after a counted insert of text with accented or other non-ASCII characters
   (`2iaé`), `'.` can be one character from where Vim puts it.
 - **Block cursor:** it does not show on an empty line. The mode badge still says NORMAL.

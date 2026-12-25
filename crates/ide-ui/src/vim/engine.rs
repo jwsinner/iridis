@@ -21,6 +21,7 @@ use std::ops::Range;
 
 use ide_doc::Rope;
 
+pub use super::events::Scope;
 use super::keys::{Code, Key};
 use super::mapping::{Lookup, MapMode, Mappings, Rhs};
 use super::motion::{self, MotionKind, Target};
@@ -101,7 +102,13 @@ pub struct Ctx<'a> {
     pub heex: bool,
     /// File names for `:e` completion, given what was typed.
     pub paths: &'a dyn Fn(&str) -> Vec<String>,
+    /// The tab is read-only: the engine makes no edit (hardening AO, ADR 1421).
+    pub read_only: bool,
 }
+
+/// What a read-only tab says when a command would change it (Vim's `E21`, for its
+/// `nomodifiable`; hardening AO, ADR 1421).
+pub(super) const READ_ONLY: &str = "E21: Cannot make changes, the file is read-only";
 
 /// A request to the IDE from the command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,14 +180,17 @@ pub enum Effect {
         /// Block mode with `$`: every line to its end.
         to_eol: bool,
     },
-    /// Make the edits since `before` one undo step: undo until the text is `before`
-    /// again (at most `cap` steps), then redo the whole change as one edit. A change that
-    /// came back to `before` on the way (`ia<BS>b`) meets it `passes` times in all: the
-    /// undo goes on to the last of them, the change's start (hardening AL, ADR 1391).
+    /// The change in progress, or a macro run, begins here: the applier marks where the
+    /// editor's undo history stands (hardening AO, ADR 1420).
+    Begin(Scope),
+    /// Make the edits since `scope` began one undo step: undo the steps the editor recorded
+    /// since then, back to `before` (at most `cap`, the engine's own count from above), then
+    /// redo the whole change as one edit. A change that came back to `before` on the way
+    /// (`ia<BS>b`) is undone to its start, not to the first `before` met (ADRs 1391, 1420).
     Collapse {
         before: Rope,
         cap: usize,
-        passes: usize,
+        scope: Scope,
     },
     Undo(usize),
     Redo(usize),
@@ -446,24 +456,15 @@ pub(super) struct ChangeTrack {
     /// Of `steps`, edits that changed nothing (`r-` on a `-`): the editor keeps no undo step
     /// for them, so the collapse does not count them (hardening AH, ADR 1356).
     pub noops: usize,
-    pub back: Back,
 }
 
 impl ChangeTrack {
     pub(super) fn new(before: &Rope) -> Self {
-        let len = before.len();
         Self {
             before: before.clone(),
             steps: 0,
             observed: 0,
             noops: 0,
-            back: Back {
-                count: 0,
-                at_before: true,
-                lo: len,
-                tail: len,
-                len,
-            },
         }
     }
 
@@ -471,64 +472,6 @@ impl ChangeTrack {
     fn undo_steps(&self) -> usize {
         self.steps - self.noops.min(self.steps) + self.observed
     }
-
-    /// How many times the collapse's undo meets the text before the change: once at the
-    /// change's start, and once for each time the change came back to it before its end.
-    fn passes(&self) -> usize {
-        (self.back.count + 1)
-            .saturating_sub(usize::from(self.back.at_before))
-            .max(1)
-    }
-
-    /// An edit of the change, `start..old_end` into `start..new_end` of the current text.
-    pub(super) fn note(&mut self, start: usize, old_end: usize, new_end: usize) {
-        let b = &mut self.back;
-        b.lo = b.lo.min(start);
-        b.len = (b.len + new_end).saturating_sub(old_end);
-        b.tail = b.tail.min(b.len.saturating_sub(new_end));
-    }
-
-    /// Whether `text` is the text before the change, counting a return to it. Only the span
-    /// the change's edits covered is compared: the text before and after it is as it was.
-    pub(super) fn check(&mut self, text: &Rope) {
-        let b = &mut self.back;
-        b.len = text.len();
-        let same = text.len() == self.before.len() && {
-            let (lo, hi) = (b.lo.min(b.len), b.len.saturating_sub(b.tail));
-            if lo < hi
-                && text.is_char_boundary(lo)
-                && text.is_char_boundary(hi)
-                && self.before.is_char_boundary(lo)
-                && self.before.is_char_boundary(hi)
-            {
-                text.slice(lo..hi) == self.before.slice(lo..hi)
-            } else if lo >= hi {
-                true
-            } else {
-                *text == self.before
-            }
-        };
-        if same && !b.at_before {
-            b.count += 1;
-        }
-        b.at_before = same;
-    }
-}
-
-/// A change's returns to the text it began with (hardening AL, ADR 1391), and the span its
-/// edits covered, so [`ChangeTrack::check`] compares that span only.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Back {
-    /// Times the text came back to `before`.
-    pub count: usize,
-    /// The text was `before` at the last check.
-    pub at_before: bool,
-    /// No edit of the change began before this offset.
-    pub lo: usize,
-    /// Nor touched the last `tail` bytes.
-    pub tail: usize,
-    /// The text's length now.
-    pub len: usize,
 }
 
 /// Where a block insert's text goes on the other lines.
@@ -770,8 +713,15 @@ pub struct Vim {
     pub(super) history_pending: bool,
     /// The `<C-o>` command just run handed the IDE a command or an action, which can open
     /// another tab: there the insert goes on, as Vim's does after `<C-o>:e` (hardening AL,
-    /// ADR 1395). Until the user's next key.
+    /// ADR 1395). Until the update that ran it ends ([`Vim::run_over`]), or, when the command
+    /// waits for something ([`Vim::ctrl_o_awaits`]), until the user's next key or click
+    /// (hardening AO, ADR 1422).
     pub(super) ctrl_o_left: bool,
+    /// What the command that set [`Vim::ctrl_o_left`] waits for: a file `:e` or `:sp` is
+    /// still opening, or Go to Definition's answer.
+    pub(super) ctrl_o_awaits: Option<CtrlOAwait>,
+    /// The key being run was refused by a read-only tab (ADR 1421).
+    pub(super) refused: bool,
     /// The insert to start in the tab switched to: Replace mode or not.
     pub(super) resume_after_switch: Option<bool>,
     /// The buffer of the text the engine saw last.
@@ -812,6 +762,18 @@ pub struct Vim {
     /// Why the run was interrupted, shown by the next step (ADR 1195).
     pub(super) interrupted: Option<String>,
 }
+
+/// What a `<C-o>` command that handed the IDE a command waits for (hardening AO, ADR 1422).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CtrlOAwait {
+    /// A file `:e` or `:sp` opens, which can take a read from disk.
+    Open,
+    /// Go to Definition's answer from the language server.
+    Definition,
+}
+
+/// The IDE action Go to Definition (`gd`, `gD`), whose answer comes later.
+const DEFINITION: &str = "GoToDefinition";
 
 /// A macro run's changes so far (ADR 1130).
 pub(super) struct MacroGroup {
@@ -902,6 +864,8 @@ impl Vim {
             own_followed: VecDeque::new(),
             history_pending: false,
             ctrl_o_left: false,
+            ctrl_o_awaits: None,
+            refused: false,
             resume_after_switch: None,
             last_buffer: None,
             ctrl_o_end: CtrlOEnd::default(),
@@ -928,6 +892,28 @@ impl Vim {
     /// [`Vim::sync`] (hardening AL, ADR 1395).
     pub fn resume_pending(&self) -> bool {
         self.resume_after_switch.is_some()
+    }
+
+    /// The update that ran keys is over, with the IDE actions it dispatched: a `<C-o>`
+    /// command that opened no tab by now and waits for nothing is done, and a tab switch
+    /// after this one is the user's (hardening AO, ADR 1422).
+    pub fn run_over(&mut self) {
+        if self.ctrl_o_awaits.is_none() {
+            self.ctrl_o_left = false;
+        }
+    }
+
+    /// `<C-o>`'s command waits for Go to Definition's answer, which can still open another
+    /// tab.
+    pub fn ctrl_o_awaits_definition(&self) -> bool {
+        self.ctrl_o_left && self.ctrl_o_awaits == Some(CtrlOAwait::Definition)
+    }
+
+    /// The user typed or clicked, or what `<C-o>`'s command waited for came (a definition in
+    /// this file): a tab switch from here on is not the command's.
+    pub fn ctrl_o_wait_over(&mut self) {
+        self.ctrl_o_left = false;
+        self.ctrl_o_awaits = None;
     }
 
     /// The leader key.
@@ -960,7 +946,7 @@ impl Vim {
         // (ADR 1271), so its edits are all followed (ADR 1394).
         self.own_followed.clear();
         self.history_pending = false;
-        self.ctrl_o_left = false;
+        self.ctrl_o_wait_over();
         if (key.is_escape() || key == Key::ctrl('c')) && self.queue.iter().any(|i| i.replay) {
             self.interrupt("Macro interrupted");
             return;
@@ -1139,6 +1125,10 @@ impl Vim {
             // later edits wait for their events too, so marks follow edits in the order
             // the editor made them (hardening AL, ADR 1394).
             self.history_pending = true;
+            // The caret the undo leaves is the editor's, not the engine's, also where it is
+            // the offset the engine's caret had: normal mode then clamps it off the line
+            // break (`u` of text typed at a line's end; hardening AO, ADR 1424).
+            self.expected = None;
         }
         self.out.push(e);
     }
@@ -1159,6 +1149,13 @@ impl Vim {
     /// One edit (one editor undo step), counted in the change in progress. In an insert
     /// session it is the session's own (ADR 1221).
     pub(super) fn edit(&mut self, ctx: &Ctx, range: Range<usize>, text: String) {
+        // A read-only tab refuses it: nothing is made, so nothing follows it (marks, jumps,
+        // `gv`, the change), and the command fails as Vim's does with `nomodifiable`
+        // (hardening AO, ADR 1421).
+        if ctx.read_only {
+            self.refuse();
+            return;
+        }
         if let Some(s) = &mut self.insert
             && s.at_start.is_some()
         {
@@ -1183,9 +1180,12 @@ impl Vim {
             && ctx.text.is_char_boundary(range.start)
             && ctx.text.is_char_boundary(range.end)
             && ctx.text.slice(range.clone()) == text.as_str();
-        let ch = self
-            .change
-            .get_or_insert_with(|| ChangeTrack::new(ctx.text));
+        if self.change.is_none() {
+            self.start_change(ctx.text);
+        }
+        let Some(ch) = &mut self.change else {
+            return;
+        };
         ch.steps += 1;
         ch.noops += usize::from(noop);
         if let Some(g) = &mut self.macro_group
@@ -1213,17 +1213,70 @@ impl Vim {
         if !(range.is_empty() && text.is_empty()) {
             self.own_followed.push_back(now);
         }
-        if let Some(ch) = &mut self.change {
-            ch.note(range.start, range.end, range.start + text.len());
-        }
         self.emit(Effect::Edit { range, text });
+    }
+
+    /// A read-only tab refuses the command (hardening AO, ADR 1421): it says so once, the
+    /// rest of a macro, `.` or mapping is dropped, and when the key is over the caret and the
+    /// mode are put back ([`Vim::after_refusal`]).
+    pub(super) fn refuse(&mut self) {
+        if !self
+            .out
+            .iter()
+            .any(|e| matches!(e, Effect::Error(m) if m == READ_ONLY))
+        {
+            self.error(READ_ONLY);
+        }
+        self.fail();
+        self.refused = true;
+    }
+
+    /// After a key or a sync a read-only tab refused: as Vim's `E21` (`nomodifiable`) leaves
+    /// them, the caret is where the editor has it, not where the edit would have put it, and
+    /// an insert or Replace mode the command would have started is not entered (hardening
+    /// AO, ADR 1421). An operator on a visual selection (`vjd`) leaves it at the selection's
+    /// start, `visual_start`, as Vim's does.
+    fn after_refusal(&mut self, ctx: &Ctx, mode_before: Mode, visual_start: Option<usize>) {
+        if !std::mem::take(&mut self.refused) {
+            return;
+        }
+        self.out
+            .retain(|e| !matches!(e, Effect::Cursor(_) | Effect::Select { .. }));
+        let typing = |m: Mode| matches!(m, Mode::Insert | Mode::Replace);
+        if typing(self.mode) && !typing(mode_before) {
+            self.insert = None;
+            self.change = None;
+            self.return_to_insert = false;
+            self.mode = Mode::Normal;
+        }
+        if matches!(self.mode, Mode::Visual(_)) {
+            self.mode = Mode::Normal;
+        }
+        let t = Text::new(ctx.text);
+        let at = t.snap(visual_start.unwrap_or(ctx.cursor).min(ctx.text.len()));
+        let c = if self.mode == Mode::Normal {
+            Self::clamp_normal(&t, at)
+        } else {
+            at
+        };
+        self.cursor = c;
+        self.expected = Some(c);
+        self.curswant = None;
+        self.emit(Effect::Cursor(c));
+    }
+
+    /// A change begins at `text`: the applier marks where the editor's undo history stands,
+    /// so the collapse at its end undoes its own steps (hardening AO, ADR 1420).
+    fn start_change(&mut self, text: &Rope) {
+        self.change = Some(ChangeTrack::new(text));
+        self.emit(Effect::Begin(Scope::Change));
     }
 
     /// Starts tracking a change at the current text (before an insert session that may
     /// not edit until the user types).
     pub(super) fn begin_change(&mut self, ctx: &Ctx) {
         if self.change.is_none() {
-            self.change = Some(ChangeTrack::new(ctx.text));
+            self.start_change(ctx.text);
         }
     }
 
@@ -1233,11 +1286,10 @@ impl Vim {
             && ch.undo_steps() > 1
         {
             let cap = ch.undo_steps() + 1;
-            let passes = ch.passes();
             self.emit(Effect::Collapse {
                 before: ch.before,
                 cap,
-                passes,
+                scope: Scope::Change,
             });
             let c = self.cursor;
             self.expected = Some(c);
@@ -1253,11 +1305,10 @@ impl Vim {
             && (ch.steps - ch.noops.min(ch.steps) > 1 || ch.observed > 0)
         {
             let cap = ch.undo_steps() + 1;
-            let passes = ch.passes();
             self.emit(Effect::Collapse {
                 before: ch.before,
                 cap,
-                passes,
+                scope: Scope::Change,
             });
             let c = self.cursor;
             self.expected = Some(c);
@@ -1298,11 +1349,6 @@ impl Vim {
         if !followed {
             self.positions_follow(buffer, start, old_end, new_end);
         }
-        // The change notes its own edits when made; an IDE edit, here (ADR 1391).
-        if ide && let Some(ch) = &mut self.change {
-            ch.note(start, old_end, new_end);
-            ch.check(after);
-        }
         if ide && let Some(s) = &mut self.insert {
             s.observed(start, old_end, new_end, after);
             // Replace mode's stacks hold the clusters just before the caret: an edit before
@@ -1323,9 +1369,6 @@ impl Vim {
     pub fn observed_line_ending(&mut self, buffer: u64, at: usize, added: bool) {
         let (old_end, new_end) = if added { (at, at + 1) } else { (at + 1, at) };
         self.positions_follow(buffer, at, old_end, new_end);
-        if let Some(ch) = &mut self.change {
-            ch.note(at, old_end, new_end);
-        }
         // The editor's caret moves with the fix: the engine's own caret is still its own, so
         // Replace mode keeps what Backspace puts back (`R<CR><BS>` in a CRLF file; ADR 1320).
         if at < self.cursor && self.expected == Some(self.cursor) {
@@ -1466,10 +1509,13 @@ impl Vim {
             return;
         };
         if g.steps > 1 {
+            // The run's own steps, counted from where it began (hardening AO, ADR 1420): a
+            // run that came back to its starting text on the way (`xPx`) is undone to its
+            // start, not to the first time it met that text.
             self.emit(Effect::Collapse {
                 before: g.before.clone(),
                 cap: g.steps + 1,
-                passes: 1,
+                scope: Scope::Macro,
             });
             let c = self.cursor;
             self.expected = Some(c);
@@ -1493,7 +1539,9 @@ impl Vim {
     /// The editor's caret moved by itself (a click, a jump, an undo): adopt it. Returns
     /// effects for the editor (a normal-mode cursor clamped off the line break).
     pub fn sync(&mut self, ctx: &Ctx) -> Vec<Effect> {
+        let mode = self.mode;
         self.adopt(ctx, false);
+        self.after_refusal(ctx, mode, None);
         std::mem::take(&mut self.out)
     }
 
@@ -1667,6 +1715,7 @@ impl Vim {
     pub fn reset(&mut self) {
         let left = std::mem::take(&mut self.ctrl_o_left)
             && matches!(self.mode, Mode::Insert | Mode::Replace);
+        self.ctrl_o_awaits = None;
         self.resume_after_switch = match &self.insert {
             Some(s) if left => {
                 if let Some(b) = self.last_buffer {
@@ -1777,11 +1826,6 @@ impl Vim {
 
     /// Processes the next queued key. `None` when nothing is queued.
     pub fn step(&mut self, ctx: &Ctx) -> Option<Vec<Effect>> {
-        // A change that came back to the text it began with (`ia<BS>`): the collapse undoes
-        // past it to the change's start (hardening AL, ADR 1391).
-        if let Some(ch) = &mut self.change {
-            ch.check(ctx.text);
-        }
         // After `<C-o>`'s command the starting text is taken once the insert has started
         // again at the caret ([`Vim::adopt`]; ADR 1322).
         let restarting = self.insert.as_ref().is_some_and(|s| s.restart);
@@ -1860,7 +1904,11 @@ impl Vim {
             }
         }
         self.replaying = inp.replay;
+        let mode = self.mode;
+        let visual_start =
+            matches!(mode, Mode::Visual(_)).then(|| self.visual.anchor.min(self.visual.head));
         self.key(inp.key, ctx);
+        self.after_refusal(ctx, mode, visual_start);
         self.replaying = false;
         if self.failed {
             self.flush_replay();
@@ -1956,11 +2004,19 @@ impl Vim {
         {
             self.return_to_insert = false;
             // A command or action for the IDE may open another tab, where the insert goes
-            // on (ADR 1395).
+            // on (ADR 1395). One that opens it later (a file still loading, Go to
+            // Definition's answer) is waited for (ADR 1422).
             self.ctrl_o_left = self
                 .out
                 .iter()
                 .any(|e| matches!(e, Effect::Ex(_) | Effect::Action(_)));
+            self.ctrl_o_awaits = self.out.iter().find_map(|e| match e {
+                Effect::Action(a) if a == DEFINITION => Some(CtrlOAwait::Definition),
+                Effect::Ex(ExEffect::Open(_) | ExEffect::Split { path: Some(_), .. }) => {
+                    Some(CtrlOAwait::Open)
+                }
+                _ => None,
+            });
             self.resume_insert();
         }
     }
@@ -2234,6 +2290,7 @@ impl Vim {
                 before: ctx.text.clone(),
                 steps: 0,
             });
+            self.emit(Effect::Begin(Scope::Macro));
         }
         let text = match r {
             ':' => {
@@ -2242,19 +2299,21 @@ impl Vim {
                 keys.extend(cmd.chars().map(Key::ch));
                 keys.push(Key::ENTER);
                 self.last_macro = Some(r);
-                for _ in 0..count {
-                    for k in &keys {
-                        self.queue.push_back(Input {
-                            key: *k,
+                // At the front, as a register's keys: in a macro the command runs where `@:`
+                // stands, not after the keys behind it (hardening AO, ADR 1423).
+                self.queue_ctrl_o_end(0, true);
+                for (i, k) in std::iter::repeat_n(keys, count).flatten().enumerate() {
+                    self.queue.insert(
+                        i,
+                        Input {
+                            key: k,
                             remap: false,
                             replay: true,
                             mapped: true,
                             recorded: false,
-                        });
-                    }
+                        },
+                    );
                 }
-                let n = self.queue.len();
-                self.queue_ctrl_o_end(n, true);
                 return;
             }
             _ => self

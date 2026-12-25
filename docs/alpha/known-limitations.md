@@ -128,6 +128,9 @@ These work and are tested on Linux; their macOS and Windows checks are still to 
 - After a change that ends as it began (text typed and all taken back), `u` takes back the change before it, where Vim's first `u` takes back the empty change; `<C-r>` right after can bring back its first step.
 - After a counted insert of text with characters of more than one byte (`2iaé`), `'.` can be one character from Vim's.
 - When the language server answers `<C-o>gd` only after the next key, the tab it opens is in normal mode.
+- After `u` the caret is at the start of the text taken back; when the change began elsewhere on the line, Vim's goes back to where the cursor was before the change.
+- On a read-only tab a refused `d`, `c` or `x` still writes the register (Vim's `E21` comes first), and after a refused linewise visual operator the caret is at the selection's start column, where Vim's is at the line's first character.
+- Edit → Undo from the menu, or any undo the Vim adapter does not see, in the middle of an insert can leave that insert as more than one step for `u`.
 
 ### Bring your Neovim: import mappings, leader and options [V-02]
 

@@ -274,8 +274,8 @@ impl Vim {
     /// mapping, not a key insert mode takes). The adapter lets it through untouched, so
     /// typing costs what it costs with Vim off.
     pub fn passthrough(&mut self, key: Key, text: &Rope) -> bool {
-        // A key the user typed: a tab switch from here is not `<C-o>`'s (ADR 1395).
-        self.ctrl_o_left = false;
+        // A key the user typed: a tab switch from here is not `<C-o>`'s (ADRs 1395, 1422).
+        self.ctrl_o_wait_over();
         if self.mode != Mode::Insert || !self.queue.is_empty() || !self.held.is_empty() {
             return false;
         }
@@ -338,6 +338,11 @@ impl Vim {
 
     /// Enters insert mode at `at`, the text typed going in `count` times.
     pub(super) fn start_insert_with(&mut self, ctx: &Ctx, at: usize, count: usize) {
+        // A read-only tab: Vim's `i` there says E21 and stays in normal mode; the key's end
+        // puts the mode back (hardening AO, ADR 1421).
+        if ctx.read_only {
+            self.refuse();
+        }
         self.begin_change(ctx);
         self.mode = Mode::Insert;
         self.cursor = at;
