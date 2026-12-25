@@ -59,11 +59,16 @@ that started less than 2 s ago):
     is another `in`/`out` pair. Answering each `out` with such a question gave **8,298
     events in 20 ms**. So the watch turns the trace off before it asks anything.
   - A `process_info/2` with several items, the queue length among them, is answered by the
-    process itself. Its `status` then reads `running` for as long as it is busy answering
-    signals. In one lab run that was the whole 4 s, so a blocked test was never seen
-    blocked and timed out. Asked alone, `status` is read from the process's state and
-    leaves its reductions alone: a tight loop of such reads held them at 6. So `blocked/1`
-    asks for the status alone first, then the rest.
+    process itself. Its `status` then reads `running` while it is busy answering signals.
+    - With another process asking a blocked process for those four items in a loop
+      (156,723 times in 300 ms), 22 of 100 such reads said `running`. For `status` asked
+      alone, 99 of 100 said `waiting` and 1 `runnable`.
+    - In one lab run it read `running` for the whole 4 s, so a blocked test was never seen
+      blocked and timed out.
+    - Asked alone, `status` is read from the process's state and leaves its reductions
+      alone: a tight loop of such reads held them at 6.
+
+    So `blocked/1` asks for the status alone first, then the rest.
 - **Trace sessions do not interfere.** A process traced for `call` by one session and for
   `running` by another gets both kinds of event, each sent to its own tracer. Turning one
   session's flag off left the other's on. The agent's other tracing (call history, raises,

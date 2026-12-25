@@ -250,7 +250,7 @@
     loads = #{} :: #{module() => {pid(), reference()}}
 }).
 
-%% The test holds of a debug test run (ADRs 1313, 1340, 1411, 1412), kept in the agent's
+%% The test holds of a debug test run (ADRs 1313, 1340, 1410-1412), kept in the agent's
 %% process dictionary under ?HOLD_KEY, outside the state a raising message drops.
 -define(HOLD_KEY, iridis_dbg_hold).
 -record(hold, {
