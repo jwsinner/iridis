@@ -242,7 +242,8 @@ ADRs 0600–0609. Features in `info` (ADR 0550): `mailbox`, `callers`, `hold_cal
   `[iridis, debugger]`), and the next agent takes it over.
 - **Test-only fault hook (ADR 1312).** The persistent term `{iridis_dbg, fault}`, a list
   of points, makes them raise (`tick`: the agent's 1 s tick; `tick_after_hold`: the same
-  tick after its test-hold work, ADR 1341). A tick that raised is armed again.
+  tick after its test-hold work, ADR 1341; `after_let_go`: right after held tests in the
+  middle of a code load were let go, ADR 1412). A tick that raised is armed again.
 
 ### Holding tests while stepping, and the restorer's hand-over (hardening AG)
 
@@ -279,9 +280,31 @@ ADRs 0600–0609. Features in `info` (ADR 0550): `mailbox`, `callers`, `hold_cal
 - **A stepping test (ADR 1371)** next to another stop is held only while it waits (status
   `waiting`, not in `erts_internal:breakpoint/4`, `timer:sleep/1` or
   `'Elixir.Process':sleep/1`): a step over its own lines or a sleep runs, a step over a
-  call to a paused server or `Task.await` on a paused task waits as long as the pause. It
-  is looked at every 10 ms while it runs, every 100 ms while it is held; a held one whose
-  message queue or function changed runs again.
+  call to a paused server or `Task.await` on a paused task waits as long as the pause.
+  How, since hardening AN (below).
+
+### Holding a stepping test (hardening AN)
+
+- **The rule (ADR 1410).** While another process holds the tests, a stepping test is
+  suspended only while it is blocked in a `receive`, so its timer runs only while it runs;
+  it is let go as soon as a message reaches it; if it blocks again without having taken a
+  message, it is suspended again at once.
+- **How.** The agent looks at each stepping test every 5 ms (`?STEP_LOOK_MS`), that process
+  alone (ADR 1411). Blocked in the same place at two looks in a row without having run (at
+  most `?LOOK_REDS` reductions between them), it is suspended, and the answer to a
+  `process_info/2` sent after the suspend (which describes it suspended: one process's
+  signals to another arrive in order) must show the same function, queue length and
+  reductions, or it is let go at once. Held, it is let go when a look finds its queue
+  grew; a `running` trace in the session `iridis_dbg_hold` then watches it until its next
+  `out` (or the next look), and goes off before it is asked anything (a traced process
+  asked for its queue is scheduled to answer, another event): blocked with no fewer
+  messages, it is held again at once; blocked after it took one, it is a new wait. Its
+  status is asked alone (asked with its queue length, a process answers itself and reads
+  `running`). The session is made when first needed and
+  destroyed at detach; it does not touch the agent's other trace sessions.
+- **The hold's record (ADR 1412)** (held set, re-sync mark, stepping states, timer,
+  session) is in the agent's process dictionary under `iridis_dbg_hold`, outside the state
+  a raising message drops; every suspend and resume is recorded with it.
 
 ### Steps (DBG-04)
 
