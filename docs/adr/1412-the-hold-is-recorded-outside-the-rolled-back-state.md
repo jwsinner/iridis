@@ -1,7 +1,7 @@
 # 1412 — The debug agent records every test suspend and resume at once, outside the state a raising message drops
 
 **Status:** accepted
-**Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch AN, under spec §13.0 · **Tickets:** hardening AN (review of batch AJ, finding 2) · **Amends:** ADRs 1341, 1370 · **Related:** ADRs 0520, 1312, 1313
+**Date:** 2026-12-25 · **Decided by:** implementing agent for hardening batch AN, under spec §13.0 · **Tickets:** hardening AN (review of batch AJ, finding 2) · **Amends:** ADRs 1341, 1370 · **Related:** ADRs 0520, 1312, 1313
 
 ## Context
 The agent handles each message under `try`. When a message raises, the agent goes on with

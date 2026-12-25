@@ -4759,3 +4759,69 @@ Running log of ticket work, decisions and deviations, newest first.
 ## 2026-12-24 — Lead: batch AL merged
 
 - **Merge:** batch AL branched from e655727; main had moved to 1a7ee34 (batches AK and AJ), so the lead reran every check on the merged tree: workspace 1,407 passed (162 ignored; on the host — AL's one Docker-only `ide-proc` failure, `pty_program_crashing_ends_promptly_with_clean_signal_state`, does not occur there), ide-ui 453 passed (2 ignored), journeys 19/19, crash cases 24/24, xtask 135, `check-private` 2,638 files clean, budgets 51, `check-hot`, `known-limitations --check`, `cargo deny`, `helper --check`, Windows clippy for ide-ui and xtask, and `check-macos` all clean. Only docs conflicted; both sides kept.
+
+## 2026-12-25 — Hardening batch AN: the review of batch AJ (the debugger holding a stepping test) (ADRs 1410–1412)
+
+- **Hardening batch AN done on Linux** (ADRs 1410–1412), on branch `ticket/hardening-an` from main 808e794. No new features (ADR 0711).
+  - All four findings of the independent read-only review of batch AJ (OTP 29.2 `+D`, ExUnit's table faked) were checked first. Three reproduced; the fourth did not (below).
+  - This is the fourth round on how a *stepping* test is held, and each review found a regression of the round before. So ADR 1410 states the rule first and builds the mechanism from it. The rule: while another process holds the tests, a stepping test is suspended only while it is blocked in a `receive`; it is let go as soon as a message reaches it; it is held again at once if it blocks again without having taken one.
+  - "Failed on main" means main's `iridis_dbg.beam` in a test binary built from this branch (only the tests and the lab added). For AN-2 it is main's agent with only the new test-only fault point `after_let_go` added.
+  - Verdicts: `docs/testing/issue-mining/README.md` ("Batch AN verdicts").
+- **Fixed (the test failed on main):**
+  - **AN-1, a stray message let a held stepping test run until the next look, so its timer ran in every gap and it timed out while the server it waited on was still paused** (ADR 1410, amending 1340 and 1371; a regression from AJ).
+    - A stepping test next to another stop is now looked at alone every 5 ms. It is suspended once two looks in a row saw it blocked in the same place without having run, so calls answered sooner are never held.
+    - The suspend is checked: the `process_info/2` sent after it is answered once the suspend took effect, so a test that ran or got a message in between is let go at once.
+    - Held, it is let go when a look finds its queue grew. A `running` trace in a session of its own then watches it until it blocks again: if it took nothing it is held again at once, and a stray message costs its timer tens of µs.
+    - Two traps found and avoided (ADR 1410's research): asking a traced process for its queue schedules it, which is another event (8,298 events in 20 ms), so the trace goes off before any question; and `status` asked together with the queue length is answered by the process itself and reads `running` while it is busy (once for a whole 4 s run), so it is asked alone.
+    - Gated `ide-runtime/tests/debug_rules_elixir.rs::a_stepping_test_waiting_next_to_a_pause_lets_stray_messages_pass`: a call is paused, a fake test steps over `receive do {:reply, v} -> v after 500 -> :timeout end`, and a process sends it `:stray` every 20 ms; a tight loop times every stretch it is not suspended.
+      - **Main:** the receive timed out about 4 s in (6.04 s with the agent's 2 s measurement first).
+      - Now: not timed out in 9 s, free 9–35 ms in all over 4 s (about 190 stretches, most under 0.3 ms), and `{:reply, 7}` ends the step in 10–20 ms while the other process stays paused. 20 of 20, at load 13–54.
+      - The first build failed it 2 of 15 (never held: the `status` trap above). The second, without re-watching a test found busy at its event, was once over the then 100 ms bound in 20 runs (113 ms at load 11). The bound is now 200 ms (main: about 3,900 ms), and the final build never came near it.
+    - Gated `ide-debug/tests/test_run_elixir.rs::a_test_stepping_over_a_call_waits_while_other_messages_arrive` (Phoenix fixture, `tests/support/step_call_test.exs`): the test starts `:timer.send_interval(20, :tick)` and steps over `GenServer.call(Shop.Stepping.Counter, {:add, 3}, 200)`, and the server stops at its breakpoint for 5 s.
+      - **Main:** `** (exit) exited in: GenServer.call(Shop.Stepping.Counter, {:add, 3}, 200) ** (EXIT) time out` after 2.1 s.
+      - Now: passes, 20 of 20.
+  - **AN-2, held tests let go during a module's first load were forgotten if the message raised later, and ran free for the rest of the pause** (ADR 1412, amending 1341 and 1370; the case ADR 1341 meant to prevent, coming in by the resume side).
+    - The hold's whole record now lives in the agent's process dictionary: the held set, the re-sync mark, the stepping tests' states, the timer and the trace session. Every suspend and resume is recorded with it, and a let-go marks a re-sync there that survives the raise.
+    - Gated `debug_rules_elixir.rs::a_raise_after_a_held_test_was_let_go_holds_it_again` (a call paused, the fake test held mid-load, a breakpoint in the module, the fault point raising after the let-go).
+      - **Main:** `waiting` for the whole 3 s.
+      - Now: `suspended` again 20–33 ms later, 20 of 20.
+  - **AN-3, every look at a stepping test re-chose every hold (an ETS select and list checks quadratic in the tests)** (ADR 1411). A look now touches only the stepping test, and the held and wanted sets are maps.
+    - Gated `debug_rules_elixir.rs::a_stepping_test_costs_the_agent_little_next_to_many_held_tests`: the agent's reductions in 3 s with N held fake tests, for no step / a test stepping over `:timer.sleep(6000)` / a test held in its step.
+      - 64 tests: main 4.7 k / 402 k / 49 k; now 4.6 k / 33 k / 29 k.
+      - 500 tests: main 95 k / 8.69 M / 1.02 M (fails); now 33 k / 61 k / 47–58 k.
+      - 2,000 tests: main 1.23 M / 59.3 M / 12.4 M; now 142 k / 166 k / 171 k.
+      - N is set by `IRIDIS_FAKE_TESTS`; load 5–15.
+- **Not reproduced, closed by construction:**
+  - **AN-4** (a test that gets its reply just before the asynchronous suspend takes effect stays held). Main had 0 stuck in 2,000 answered calls. The check after the suspend lets such a test go at once (ADR 1410).
+  - Gated `debug_rules_elixir.rs::a_stepping_test_calling_a_running_process_is_let_go_at_each_answer`: a call is paused, and the test steps over 100 calls to a process that is not paused and answers in 3–12 ms each.
+    - **Main:** 4.96–5.75 s a step, each held call waiting for the 100 ms look. It fails the test's 3 s bound.
+    - Now: 0.85–1.11 s, 20 of 20 twice. The calls alone take about 0.85 s.
+- **Kept, each 20 times in a row** (`IRIDIS_REPEAT=20`, load 6–20): ADR 1340's three (`a_test_stepping_into_a_genserver_call_waits_while_the_server_is_paused`, `…_over_…`, `a_step_in_the_sender_keeps_the_test_held`), ADR 1371's `a_test_stepping_while_a_task_is_paused_runs_its_lines`, and this batch's Phoenix test: 100 of 100. ADR 1371's rules test `a_test_stepping_while_another_process_is_paused_reaches_its_lines` (20 rounds a run) passed 3 of 3 runs.
+- **DBG-08 open items after hardening AN** (ADRs 1313, 1340, 1370, 1410):
+  - **Open:**
+    - While a debug test run is paused, or a step from a pause runs (for up to 2 s), the test's own process (and `setup_all`'s) waits, written timeouts and `refute_receive` included.
+      - This also holds while the test itself steps over or into a call to the paused process, and while other messages reach it.
+      - A stepping test runs its own lines and sleeps. While it waits on a process that is not paused, it runs again within 5 ms of the answer.
+      - Processes the test started do not wait: a task's `Task.await`, or a `GenServer.call` made from another process, still times out.
+      - A step that runs longer than 2 s releases the test until the next stop.
+      - Where ExUnit's process table is missing (a future Elixir), the default `assert_receive` wait is 5 minutes instead.
+    - A breakpoint in a module whose first load cannot finish within 1 s (its `@on_load` is paused, or a process suspended by someone else holds the load) shows "not loaded yet" until the tick arms it.
+    - There is no Debug for the whole suite or an umbrella.
+- **Not done (batch AN):**
+  - A stepping test blocked in a wait spends up to two looks (5–10 ms) of its own timer before it is held, and a stray message that lands while the agent is busy (a compile) or descheduled can cost it more (the longest stretch in a run was up to 18 ms at load 13–54).
+  - A stepping test blocked in a `receive … after` loop that is not a sleep has its timer frozen while another process is paused (unchanged, ADR 1371).
+  - Residual risks of ADR 1370 (a compiler pass loaded on demand by the agent while a held test loads the same module) are unchanged.
+  - Holding processes the test spawned (unchanged from AD).
+- **Perf** (OTP 29.2, release, paired and alternating A B B A × 3: A is main's `iridis_dbg.beam`, B this branch's, in test binaries built from the same tree):
+  - `debug.instrument` (gated `debug_instrument_budget_on_phoenix`, 11 modules × 5), load 6.7–14.0:
+    - p50: main 9.95 / 9.48 / 10.18 / 10.39 / 10.81 / 10.17 ms; branch 10.02 / 9.81 / 10.25 / 9.57 / 9.85 / 10.81 ms.
+    - p95: main 49.85 / 50.05 / 50.62 / 50.98 / 50.69 / 49.51 ms; branch 49.92 / 50.83 / 50.51 / 47.54 / 49.41 / 50.78 ms.
+    - Unchanged: medians p50 10.18 / 9.94 ms, p95 50.34 / 50.22 ms. The budget is p95 ≤ 100 ms.
+  - Debug test run on phoenix with two stops (`breakpoints_in_the_test_body_and_the_controller_stop`, 3 runs a round), load 6.7–14.0:
+    - p50: main 642 / 763 / 642 / 723 / 622 / 603 ms; branch 652 / 618 / 630 / 622 / 630 / 643 ms.
+    - Start to first stop p50: main 548–685 ms; branch 563–596 ms.
+    - Unchanged: medians 642 / 630 ms.
+  - The agent's cost:
+    - AN-3's scenario, in reductions per 3 s: see AN-3 above.
+    - AN-1's scenario (one stepping test held, a stray every 20 ms): about 26 k reductions per 2 s on the branch; main 3.2 k, which only looked every 10 ms and never held the test again.
+    - With nothing paused, the hold costs a process-dictionary read per agent message.

@@ -1,7 +1,7 @@
 # 1410 — Debug test runs: a stepping test is held only while it is blocked; the suspend is checked, and a stray message costs it microseconds
 
 **Status:** accepted
-**Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch AN, under spec §13.0 · **Tickets:** hardening AN (review of batch AJ, findings 1 and 4) · **Amends:** ADRs 1340, 1371 · **Related:** ADRs 1313, 1370, 1411, 1412
+**Date:** 2026-12-25 · **Decided by:** implementing agent for hardening batch AN, under spec §13.0 · **Tickets:** hardening AN (review of batch AJ, findings 1 and 4) · **Amends:** ADRs 1340, 1371 · **Related:** ADRs 1313, 1370, 1411, 1412
 
 ## Context
 While another process is paused in a debug test run, the agent suspends the test's
@@ -93,7 +93,7 @@ that started less than 2 s ago):
 
 | Option | 1. Performance | 2. Developer experience | 3. UI polish | Other risks |
 |---|---|---|---|---|
-| **A. Looks every 5 ms at the stepping test alone: held after two looks found it blocked without having run, with a check after the suspend; let go when a look finds its queue grew; watched by a `running` trace session from then until it blocks; held again at once if it took nothing (chosen)** | One `process_info/2` per stepping test every 5 ms, only while another process holds the tests; a let-go costs about two trace events and two `trace:process` calls | Waits on a paused process last as long as the pause; a stray message costs the timer tens of µs (measured: 14–16 ms free in 4 s with a stray every 20 ms, the longest 235–396 µs); a reply from a running process is seen within 5 ms | — | A test blocked in a `receive … after` loop that is not a sleep is frozen while another process is paused, as before (ADR 1371) |
+| **A. Looks every 5 ms at the stepping test alone: held after two looks found it blocked without having run, with a check after the suspend; let go when a look finds its queue grew; watched by a `running` trace session from then until it blocks; held again at once if it took nothing (chosen)** | One `process_info/2` per stepping test every 5 ms, only while another process holds the tests; a let-go costs about two trace events and two `trace:process` calls | Waits on a paused process last as long as the pause; a stray message costs the timer tens of µs (measured: 9–35 ms free in 4 s with a stray every 20 ms, about one stretch per stray, most under 0.3 ms); a reply from a running process is seen within 5 ms | — | A test blocked in a `receive … after` loop that is not a sleep is frozen while another process is paused, as before (ADR 1371) |
 | B. Trace the stepping test (`running`, `'receive'`) for as long as it steps | 32,599 events/s for a busy step; every message copied to the agent | — | — | Still needs looks: there are no events while it is suspended |
 | C. Polling only, re-holding within ~1 ms of a let-go when it is back in the same function | A look per ms per stepping test | A stray costs up to 1 ms (5 % of the time with a stray every 20 ms) | — | Tuned, not exact |
 | D. Hold until it leaves the waiting function | No polling while held | A reply from a running process is never seen: the test waits until the other process continues | — | Hangs a step over a call to a running server |
@@ -133,9 +133,11 @@ Gated, OTP 29.2, release:
   (rules lab, `+D`). A call is paused. A fake test steps over
   `receive do {:reply, v} -> v after 500 -> :timeout end` while a process sends it
   `:stray` every 20 ms. A tight loop times every stretch in which it is not suspended.
-  - Now: it did not time out in 7 s. It was free 14–16 ms in all over 4 s, the longest
-    stretch 235–396 µs. `{:reply, 7}` ended the step in 10 ms, with the other process still
-    paused.
+  - Now, 20 of 20 at load 13–54: it did not time out in 9 s. It was free 9–35 ms in all
+    over 4 s, in about 190 stretches (one per stray), most under 0.3 ms; the longest in a
+    run, 0.1–18 ms, comes when a stray lands while the agent is busy or descheduled.
+    `{:reply, 7}` ended the step in 10–20 ms, with the other process still paused. The
+    agent spent about 26 k reductions in 2 s on it.
   - **Main:** the receive timed out about 4 s in (held in 93 of 4,000 samples once the
     tight loop ran; 1,806 of 2,000 with 1 ms samples alone, then the time-out at 4.7 s).
 - `ide-debug/tests/test_run_elixir.rs::a_test_stepping_over_a_call_waits_while_other_messages_arrive`
@@ -149,7 +151,7 @@ Gated, OTP 29.2, release:
   (finding 4's shape, and the cost of holding). A call is paused. The test steps over 100
   calls to a process that is *not* paused and answers each after 3–12 ms, so it is
   suspended around the time each answer lands.
-  - Now: the step took 0.85–1.09 s in 20 of 20 rounds. The calls themselves take about
+  - Now: the step took 0.85–1.11 s in 20 of 20 rounds (twice 20). The calls themselves take about
     0.85 s.
   - **Main:** 4.96–5.75 s, each held call waiting for the 100 ms look. None got stuck in
     2,000 calls, so the race of finding 4 did not reproduce. This test fails on main through

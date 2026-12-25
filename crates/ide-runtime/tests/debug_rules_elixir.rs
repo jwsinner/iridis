@@ -1416,7 +1416,7 @@ fn vm_set(vm: &Vm, start: &str, line: i64) {
 /// Hardening AN, finding 1 (ADR 1410): a process is paused (Rules.Plain), and a test
 /// process steps over `receive do {:reply, v} -> v after 500 -> :timeout end` while another
 /// process sends it a message its receive ignores every 20 ms. The test stays held: its
-/// 500 ms do not run out in 7 s, and it is suspended in nearly every 1 ms sample. Its reply
+/// 500 ms do not run out in 9 s, and it is free well under 200 ms of 4 s. Its reply
 /// still reaches it at once (the other process stays paused), and the step ends at the next
 /// line. Before, each stray message let it run until the next look (10 ms), so its timer
 /// ran in every gap and the receive timed out while the other process was still paused.
@@ -1438,6 +1438,7 @@ fn a_stepping_test_waiting_next_to_a_pause_lets_stray_messages_pass() {
     vm.cmd("strays 20");
     let t = Instant::now();
     vm.step(&stop, "over");
+    let agent = vm.int("agent_reds 2000", "agent_reds");
     let s = vm.cmd("held_share 4000");
     let (held, samples, runs, longest) = (
         int_at(&s, s.root(), "held_samples"),
@@ -1451,7 +1452,7 @@ fn a_stepping_test_waiting_next_to_a_pause_lets_stray_messages_pass() {
     let timed_out = early.is_some();
     let share = held as f64 / samples.max(1) as f64;
     println!(
-        "held in {held} of {samples} samples ({:.2} %; {runs} times free, the longest {longest} µs, {free_ms:.1} ms in all); stop after the receive within {waited:?}: {}; load {}",
+        "held in {held} of {samples} samples ({:.2} %; {runs} times free, the longest {longest} µs, {free_ms:.1} ms in all); stop after the receive within {waited:?}: {}; agent reductions in 2 s: {agent}; load {}",
         share * 100.0,
         timed_out,
         load()

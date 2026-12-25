@@ -1,7 +1,7 @@
 # 1411 — Debug test runs: the looks at a stepping test touch only that test; the held tests are a map
 
 **Status:** accepted
-**Date:** 2026-12-24 · **Decided by:** implementing agent for hardening batch AN, under spec §13.0 · **Tickets:** hardening AN (review of batch AJ, finding 3) · **Amends:** ADR 1371 · **Related:** ADRs 1313, 1410
+**Date:** 2026-12-25 · **Decided by:** implementing agent for hardening batch AN, under spec §13.0 · **Tickets:** hardening AN (review of batch AJ, finding 3) · **Amends:** ADR 1371 · **Related:** ADRs 1313, 1410
 
 ## Context
 ADR 1371 looked at a stepping test next to another stop every 10 ms while it ran and every
