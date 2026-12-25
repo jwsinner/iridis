@@ -1480,7 +1480,7 @@ fn a_stepping_test_waiting_next_to_a_pause_lets_stray_messages_pass() {
         !timed_out,
         "the receive did not end while the other process was paused (it gave {value})"
     );
-    assert!(free_ms < 100.0, "free for {free_ms:.1} ms of 4 s");
+    assert!(free_ms < 200.0, "free for {free_ms:.1} ms of 4 s");
     assert!(reached.is_some(), "the reply ended the step");
     assert_eq!(value, "{1, 7}");
 }

@@ -606,7 +606,9 @@ well as in the code it calls.
   in the test while the server is paused does not time out the call either, and stepping
   the process the test waits for costs it none of its wait (steps up to 2 s). Stepping
   over the test's own lines works while another process, such as a task it started, is
-  paused. Results still go to the Tests view and the Run dock.
+  paused, and a call stepped over keeps waiting while other messages (PubSub, telemetry,
+  `:timer.send_interval`) reach the test. Results still go to the Tests view and the Run
+  dock.
 - **Stop** (the Debug view, or the Tests view's Stop) resumes everything, then ends the
   run; the VM exits.
 - It needs OTP 29 and a trusted folder. On OTP 27/28 the Debug view explains this and

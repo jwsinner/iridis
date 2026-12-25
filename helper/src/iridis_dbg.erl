@@ -1297,7 +1297,7 @@ hold_timeout(Ref) ->
 %% A scheduling event of a stepping test that was let go: it may be blocked again.
 hold_event(T, out) ->
     case maps:find(T, (hold())#hold.steps) of
-        {ok, {watch, Q}} -> step_state(T, after_watch(T, Q, false));
+        {ok, {watch, Q}} -> step_state(T, after_watch(T, Q, event));
         _ -> ok
     end;
 hold_event(_T, _) ->
@@ -1325,16 +1325,23 @@ step_look(T, {held, Q, _} = S) ->
         _ -> S
     end;
 step_look(T, {watch, Q}) ->
-    after_watch(T, Q, true).
+    after_watch(T, Q, look).
 
 %% Blocked in a `receive` that is not a sleep, and not at the breakpoint it was resumed
-%% from: {Function, QueueLength, Reductions}.
+%% from: {Function, QueueLength, Reductions}. The status is asked alone, which the VM
+%% answers from the process's own state; asked with the queue length, the process answers
+%% itself, and then reads `running` while it does (measured on OTP 29.2).
 blocked(T) ->
-    case ?TRY(erlang:process_info(T, [status, current_function, message_queue_len, reductions])) of
-        [{status, waiting}, {current_function, F}, {message_queue_len, Q}, {reductions, R}]
-          when F =/= {erts_internal, breakpoint, 4}, F =/= {timer, sleep, 1},
-               F =/= {'Elixir.Process', sleep, 1} ->
-            {F, Q, R};
+    case ?TRY(erlang:process_info(T, status)) of
+        {status, waiting} ->
+            case ?TRY(erlang:process_info(T, [current_function, message_queue_len, reductions])) of
+                [{current_function, F}, {message_queue_len, Q}, {reductions, R}]
+                  when F =/= {erts_internal, breakpoint, 4}, F =/= {timer, sleep, 1},
+                       F =/= {'Elixir.Process', sleep, 1} ->
+                    {F, Q, R};
+                _ ->
+                    false
+            end;
         _ ->
             false
     end.
@@ -1365,23 +1372,19 @@ let_go(T, Q) ->
     ok = unhold_pid(T),
     {watch, Q}.
 
-%% Let go with Q messages, T was scheduled out or a look came first (`Last`): blocked again
-%% without having taken a message, it waits as before and is held again at once; blocked
-%% after it took one, it is a new wait (held after two looks); running, it is watched until
-%% the next look.
-after_watch(T, Q, Last) ->
+%% Let go with Q messages, T was scheduled out (`event`) or a look came first. The trace
+%% goes off first: asking a traced process for its queue schedules it, which is another
+%% event (measured: 8,298 events in 20 ms). Blocked again without having taken a message,
+%% it waits as before and is held again at once; blocked after it took one, it is a new
+%% wait (held after two looks). Not blocked at an event (preempted, or busy with signals),
+%% it is watched again until the next look; not blocked at a look, it runs its own code.
+after_watch(T, Q, Why) ->
+    ok = unwatch(T),
     case blocked(T) of
-        {F, Q2, R} when Q2 >= Q ->
-            ok = unwatch(T),
-            try_hold(T, F, Q2, R);
-        {_, _, _} = Now ->
-            ok = unwatch(T),
-            {look, Now};
-        false when Last ->
-            ok = unwatch(T),
-            {look, none};
-        false ->
-            {watch, Q}
+        {F, Q2, R} when Q2 >= Q -> try_hold(T, F, Q2, R);
+        {_, _, _} = Now -> {look, Now};
+        false when Why =:= event -> ok = watch(T), {watch, Q};
+        false -> {look, none}
     end.
 
 %% Without a session (none could be made), the next look takes the event's place.

@@ -116,9 +116,10 @@ when Expert brings its engine back by itself, the status goes back to ready.
   the test waits while any process is paused, so a test waiting for a message from a
   paused process doesn't fail (`assert_receive`, written timeouts and `refute_receive`
   alike), stepping into or over a `GenServer.call` from the test while the server is
-  paused doesn't time the call out, stepping over the test's own lines works while a task
-  it started is paused, and an `assert_receive` whose message never comes fails at its
-  usual wait.
+  paused doesn't time the call out (also while other messages, such as PubSub or
+  telemetry, keep reaching the test), stepping over the test's own lines works while a
+  task it started is paused, and an `assert_receive` whose message never comes fails at
+  its usual wait.
   Detaching tells you when a module stays instrumented because a process still runs its
   original code, and the next session can still break in it. Breakpoints in Elixir's own modules, and in modules
   that run code when they load (`@on_load`, NIFs), are refused with the reason, so
