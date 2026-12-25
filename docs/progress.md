@@ -4759,3 +4759,73 @@ Running log of ticket work, decisions and deviations, newest first.
 ## 2026-12-24 — Lead: batch AL merged
 
 - **Merge:** batch AL branched from e655727; main had moved to 1a7ee34 (batches AK and AJ), so the lead reran every check on the merged tree: workspace 1,407 passed (162 ignored; on the host — AL's one Docker-only `ide-proc` failure, `pty_program_crashing_ends_promptly_with_clean_signal_state`, does not occur there), ide-ui 453 passed (2 ignored), journeys 19/19, crash cases 24/24, xtask 135, `check-private` 2,638 files clean, budgets 51, `check-hot`, `known-limitations --check`, `cargo deny`, `helper --check`, Windows clippy for ide-ui and xtask, and `check-macos` all clean. Only docs conflicted; both sides kept.
+
+## 2026-12-25 — Hardening batch AO: marks on a read-only tab; a tab switch after `<C-o>:w`; `u` counts the editor's own undo steps; a macro run that came back to its start; `@:` in a macro (ADRs 1420–1424)
+
+- **Hardening batch AO done on Linux** (ADRs 1420–1424), on branch `ticket/hardening-ao`, from main 808e794. No new features (ADR 0711). It takes the four findings of the independent review of batch AL (marks on a read-only tab, a later tab switch after `<C-o>`, `u` after Backspaces the editor joined, a macro run's undo) and the `@:` ordering it asked about. "Failed on main" means the new tests run before any fix, on main's code and simulator with only the simulator's new read-only, tab-click and definition helpers, and the journey step against a driver build of main 808e794. Expected texts were checked against Vim 9.1 run as a program under tmux (`vim -u NONE -N`, one key at a time; no Vim, Neovim, IdeaVim, Zed or VSCodeVim code was read or used). Every case table runs with engine and native typing, on LF and CRLF text. Per-class verdicts: `docs/testing/issue-mining/README.md` ("Batch AO verdicts"). Tests are in `crates/ide-ui/src/vim/tests/hao.rs`.
+- **Fixed (the test failed on main):**
+  1. **A refused edit on a read-only tab moved marks, jumps and `gv`** (finding 1), and `i`, `R`, `cw` entered insert mode on text that cannot change. The engine knows the tab is read-only and refuses before anything moves, with `E21: Cannot make changes, the file is read-only` once per key, as Vim with `nomodifiable`; the mode and the caret are put back (ADR 1421, amends 1394). `marks_jumps_and_gv_stay_when_a_read_only_tab_refuses_the_edit` (15 cases; main: 36 of the first 36 runs, 32 on the state: `jjma` then `ggdd'a` on `a\nb\nc\nd` went to `b`; no `E21`).
+  2. **After `<C-o>:w` (or `:s`, or `<C-o>gd` into the same file) a tab switched to later started in insert mode** (finding 2): `ia<C-o>:w<CR>`, a click on another tab, `x` typed `x` there. ADR 1395's flag now ends with the update that ran the command, unless it waits for a tab to open (`:e`/`:split` of a file, `gd`): then until the next key or click, or `gd`'s answer landing in the same tab (ADR 1422, amends 1395). `a_later_tab_switch_after_a_ctrl_o_command_that_stayed_is_normal_mode` (main: failed, `x¦xyz <INSERT>` for `¦yz`).
+  3. **`u` after a change whose Backspaces went past its start took back the changes before it** (finding 3): gpui-base joins a run of Backspaces into one undo step, and the engine counted returns to the starting text the editor's history never has. The engine no longer infers from texts: the adapter counts the undo steps the editor records (`vim::events::Steps`: its own edits, undos, redos and collapses, the editor's other edits by gpui-base's joining rule, every edit it cannot be sure joined counted as maybe-joined), the engine marks a change's start (`Effect::Begin`), and the collapse undoes that many steps, then on through the maybe-joined ones only until the text is the text before; never past it (ADR 1420, amends 1130 and 1391; no fork of gpui-base). `u_after_a_change_with_joined_backspaces_keeps_the_changes_before_it` (main: 20 of 32; on `x`, `AQ<Esc>x` then `Aa<BS><BS>y<Esc>` then `uu` gave `x`, Vim `xQ`; it also checks the undos each collapse made: 3 with native typing, 4 with the engine's); journey `vim-mode`, new step "u after Backspaces the editor joined, and after a macro that came back to its start" (main: 4 of 4 runs failed, the second `u` changed nothing; branch: 4 of 4 passed).
+  4. **A macro run that came back to its starting text was not one undo step** (finding 4): its collapse stopped at the first time it met that text (`passes: 1`). It now uses the same count from the run's start (ADR 1420). `a_macro_run_that_comes_back_to_its_start_is_one_undo_step` (main: 16 of 24; `@a` = `xPx`, `$x0@a` on `abcz` then `uu` gave `bc`, Vim `abcz`); the same journey step.
+  5. **`@:` in a macro or after `<C-o>@a` ran after the keys that followed it** (the review's question): it runs where it stands (ADR 1423). `at_colon_in_a_macro_runs_where_it_stands` (main: 8 of 8; `c\n¦5e\n6f` for `c\n¦e\n6f`).
+  6. **Found while fixing 3: the caret after `u` of text typed at a line's end stayed on the line break** when the editor's caret matched the one the engine expected; after an undo or a redo the engine now takes the editor's caret and snaps it (ADR 1424). `u_that_takes_back_text_at_a_line_end_leaves_the_caret_on_a_character` (12 of 20 with the fix's one line removed; the exact count made the case common).
+- **Oracle:** `undo_after_changes_that_pass_their_start_matches_vim`, 21 Vim 9.1 results (`AQ<Esc>x` then a change that passes its start, then one to three `u`), run in the four ways (84). Three results differ in the caret only after the first `u` (`CARET_DIFFERS`, listed below); the texts all match.
+- **Fuzz extension:** the random-keys test types `Aa<BS><BS>y<Esc>u`, `ab<BS><BS><BS>c<Esc>`, `qaxPxq`, `qa@:xq`, `@:`, `ia<C-o>:w<CR>`, `Az<Esc>u`, and toggles the tab read-only; it checks after every key that the count is never above the simulated editor's undo stack and below it by at most the edits counted as maybe-joined, and that a read-only text never changes (but by a `!` command). It found the simulator recording an undo step for an IDE edit that changes nothing (gpui-base does not), now fixed, and the caret and mode a refused key left, now ADR 1421's cleanup.
+- **Simulator:** it refuses edits on a read-only tab as the editor does, counts steps with the adapter's model (`counted`) and checks it against its own undo stack, and has a tab click (`click_tab`), a mouse-down and a definition landing.
+- **Perf:** the `vim-mode` journey, debug driver builds of main 808e794 and this branch, llvmpipe under Xvfb in `iridis-linux-run:spike`, alternating main/branch, four pairs; 1-minute load at each run's start 7.4, 8.2, 10.8, 12.7 (main) and 6.3, 9.6, 9.1, 9.5 (branch), 11.4 after the last (other agents building). Main's runs stop at the new last step (after every timed step). Medians (range):
+
+  | | main 808e794 | branch |
+  |---|---|---|
+  | `<C-o>20000@a` of `jk` (40,000 keys): insert mode again | 1.08 s (0.90–1.69) | 1.09 s (0.88–1.90) |
+  | `20000@a` of `jk` then `x`, alone: the `x` landed | 1.09 s (0.98–1.89) | 0.99 s (0.80–1.08) |
+  | `500@a` of `jk`: a key typed during it answered | 96.0 ms (95.9–96.1) | 95.9 ms (95.9–96.0) |
+  | `500@a`: the `x` typed after it landed | 389 ms (289–489) | 290 ms (289–490) |
+  | `50000@a` of `jk`: a key typed during it answered | 90.8 ms (72.6–103.7) | 73.9 ms (73.5–91.5) |
+  | `50000@a`: the `x` landed | 1.36 s (1.02–1.96) | 1.06 s (1.03–1.24) |
+  | `20000@a` of `A!`, then Esc: Esc answered (a chunked run's collapse) | 215 ms (198–323) | 206 ms (182–368) |
+  | `20000@a` of `A!`, a click on line 16: the caret moved | 101 ms (1.1–402) | 1.4 ms (1.0–202) |
+  | `300@c` of `Q` (Move Down) `6G A!`: all appended | 448 ms (416–1040) | 504 ms (416–606) |
+
+  No row moves beyond its range: the driver polls at about 96 ms, and the click row is two-valued (about 1 ms or 200 ms) on both sides, as in batch AL. The new work: per edit the editor reports, a few compares to decide whether it joined (O(1)); per key, none in the engine (ADR 1391's span compare per key is gone); per change, the collapse makes exactly the change's own undos plus at most the edits counted as maybe-joined, then stops at the text before (before, it could undo to the cap and redo back).
+- **Checks:**
+  - fmt; `perf check-budgets` (51, valid); xtask tests (135; no new xtask unit tests); `check-hot`; `check-private` (2,644 files clean); `cargo deny check`; known-limitations regenerated (the three new V-01 items), then `--check`.
+  - Workspace tests without ide-ui, on the host: 1,407 passed, 0 failed, 162 ignored (main: the same). No gated Elixir suite covers ide-ui or xtask.
+  - ide-ui in Docker: clippy with and without `--features driver`; tests 463 passed, 2 ignored (main 453); journeys 19/19 and redaction, crash cases 24/24 and redaction.
+  - `check-macos`; Windows clippy (`cargo xwin clippy --all-targets -- -D warnings`) for ide-ui and xtask.
+- **ADRs:** 1420 (the adapter counts the editor's undo steps; amends 1130, 1391), 1421 (a read-only tab refuses the command before it moves anything; amends 1394), 1422 (a `<C-o>` command that stays in its tab is over when it has run; amends 1395), 1423 (`@:` runs where it stands), 1424 (the caret after `u` is the editor's). No protected files changed.
+- **Outside Vim:** the `vim-mode` journey (`xtask/src/journeys/alpha.rs`: one step). No other file outside `vim/`, `editor/vim_*.rs` and docs.
+- **V-01 open items after hardening AO** (batch AL's list, plus three found here):
+  - **Not done:**
+    - The `:s` preview shows matches and a count, not the replaced text. The `c` flag is ignored.
+    - No search offsets (`/foo/e`), `\zs`/`\ze`/`\%V`, or back-references in patterns.
+    - No `:normal`, `:g` or `:sort`. No `za`/`zc`/`zo` (only `zR`/`zM`).
+    - No cursor movement inside the command line.
+    - `d%` backward from an `end` leaves part of the token.
+    - The block cursor does not show on an empty line, and covers only the first character of a ligature such as `|>` (VIM-10).
+    - No relative line numbers (VIM-10): gpui-kit draws absolute numbers only.
+    - Vim mode covers the editor only: `j`/`k` in the file tree are not Vim keys.
+    - On macOS, Option types the layout's character, so `<M-j>`/`<A-j>` mappings don't fire there. There is no setting for Option as Meta (ticket: "Vim: an Option-as-Meta setting on macOS, default off").
+    - With a Windows or Linux input method on, normal-mode keys can still open its composition window; what it commits is taken as keys (VIM-09; GPUI has no way to turn the input method off per mode).
+    - On the command line an input method's composition is not drawn, and on macOS Enter during it runs the command.
+    - A `ctrl-alt-<key>` binding in keymap.txt is matched before Vim or the terminal sees an AltGr character on Windows.
+    - A macro replay puts in the recorded insert text as it was; in another indentation it is not re-indented.
+    - `:s` with `\<`/`\>` uses `regex`'s word edges, so `?` and `!` names don't match at a word end there (searches and `*` do).
+    - A macro or mapping that needs more than 200,000 steps for one batch of keys is stopped with a message, even one that would end later.
+    - An IDE edit that lands exactly at the cursor while typing (not before or after it) counts as typed, so `.` repeats it.
+    - An IDE edit between slices of a long run is not held; the run goes on against the edited text.
+    - The caret moved between slices of a long run by something that is not a click (a language server's answer to an earlier `gd`, the debugger stopping in this file) is where the next slice goes on.
+    - An IDE action in a macro or mapping (keymap.txt `nmap Q input::MoveDown`, `]d`) runs after the keys that follow it in the same frame, so `Q6GA!` appends where `6G` went and can now and then put a `!` on another line.
+    - After an arrow key or `<C-o>` in Replace mode, `.` replaces as `R` does; Vim's puts the text in.
+    - In insert mode a click does not start a new undo step or `.` record (Vim's `i_<LeftMouse>` does), and during `<C-o>`'s command from Replace mode the status bar shows `(INSERT)`.
+    - `<C-o>.` repeats the text typed before `<C-o>`; Vim's repeats the change before the insert.
+    - After a change that ends as it began (text typed and all taken back), `u` takes back the change before it, where Vim's first `u` takes back the empty change; `<C-r>` right after can bring back its first step.
+    - After a counted insert of text with characters of more than one byte (`2iaé`), `'.` can be one character from Vim's.
+    - When the language server answers `<C-o>gd` only after the next key, the tab it opens is in normal mode.
+    - After `u` the caret is at the start of the text taken back; when the change began elsewhere on the line, Vim's goes back to where the cursor was before the change.
+    - On a read-only tab a refused `d`, `c` or `x` still writes the register (Vim's `E21` comes first), and after a refused linewise visual operator the caret is at the selection's start column, where Vim's is at the line's first character.
+    - Edit → Undo from the menu, or any undo the Vim adapter does not see, in the middle of an insert can leave that insert as more than one step for `u`.
+- **Not done (batch AO):**
+  - The Mac and Windows checks are the founder's ("Vim Ctrl-o, read-only tabs and undo (hardening AO)" in `docs/demo/README-macos.md` and `README-windows.md`): no journey clicks another tab after `<C-o>` or opens a read-only file.
+  - The differences above are listed, not changed: none loses text.
+  - Upstream issues worth filing (not filed; GitHub is read-only here): gpui-base's `EditorState` could expose its undo depth, a public `begin_transaction`/`commit_transaction` bracket, or a "history changed" event (ADR 1420); any of them makes the step count exact without modelling its joining rule. Still open from batch AL: no call to drop a redo step or record an empty one (ADRs 1356, 1391).

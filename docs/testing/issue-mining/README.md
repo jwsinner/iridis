@@ -258,6 +258,25 @@ branch's hooks) and passes now.
 | A closing panel takes the focus from a file just opened (Go to File after the fetch panel) | Exposed, fixed (ADR 1231): the next-frame focus check ran before the new editor was drawn | journey `new-project` with `IRIDIS_JOURNEY_LATE_FOCUS_CHECK` (main: "lib/f03a_app.ex active and focused: not reached within 60 s … focus=\"workspace\""); `workspace.rs` `focus_lost_tests::a_closing_view_never_takes_the_focus_from_an_editor_just_focused` (main: `!focus_lost(Some(&1), Some((&2, false)))` failed) |
 | Two Experts build one engine cache at once; the loser says "ready" (ELS-style shared-cache race, like ELS-10) | Exposed, fixed for Iridis's own Experts (ADR 1232); another editor's Expert is not covered | gated `ide-lsp/tests/expert.rs::two_experts_build_one_engine_cache_in_turn` (main: 2 of 18 rounds lost the engine, "Engine build script exited with status: 1", definition never answered, nothing reported); `engine::tests`, `tests::a_second_session_on_the_cache_folder_waits_for_the_first_engine`, `tests::an_engine_failure_in_the_log_is_reported_and_frees_the_lock`, `services.rs::expert_state_tests::a_failed_engine_never_shows_as_ready` |
 
+### Batch AO verdicts (review of batch AL)
+A read-only review of batch AL found 4 items and an ordering question (`@:` inside a macro);
+fixing the third found that the caret after `u` could stay on a line break. Each defect was
+confirmed by a test that failed on main 808e794 (the new tests run before any fix, on main's
+code and simulator with only the simulator's new read-only, tab-click and definition
+helpers) and passes now. Every case
+runs with engine and native typing, on LF and CRLF text; expected texts are Vim 9.1's, run
+as a program under tmux. Tests are in `crates/ide-ui/src/vim/tests/hao.rs`.
+
+| Class | Verdict after batch AO | Test (how it failed on main) |
+|---|---|---|
+| VIM-07 (marks, jumps, `gv` on a read-only tab) | Exposed (a refused `dd` above `'a` moved it a line; no `E21`), fixed (ADR 1421) | `marks_jumps_and_gv_stay_when_a_read_only_tab_refuses_the_edit` (main: 36 of the first 36 runs; `jjma`, `ggdd'a` went to `b`); the random-keys test toggles read-only |
+| VIM-07 (a tab switch after `<C-o>:w`) | Exposed (the other tab started in insert mode: `x` typed `x`), fixed (ADR 1422) | `a_later_tab_switch_after_a_ctrl_o_command_that_stayed_is_normal_mode` (main: failed, `x¦xyz <INSERT>` for `¦yz`); founder step "hardening AO" |
+| VIM-07 (`u` after Backspaces the editor joined) | Exposed (the changes before it were folded into its step: `uu` gave `x`, Vim `xQ`), fixed by counting the editor's undo steps (ADR 1420) | `u_after_a_change_with_joined_backspaces_keeps_the_changes_before_it` (main: 20 of 32); oracle `undo_after_changes_that_pass_their_start_matches_vim` (21 Vim results); journey `vim-mode` step "u after Backspaces the editor joined, …" |
+| VIM-07 (a macro run that came back to its start) | Exposed (the run took three `u`), fixed (ADR 1420) | `a_macro_run_that_comes_back_to_its_start_is_one_undo_step` (main: 16 of 24); the same journey step |
+| VIM-07 (`@:` in a macro or after `<C-o>`) | Exposed (ran after the macro's later keys), fixed (ADR 1423) | `at_colon_in_a_macro_runs_where_it_stands` (main: 8 of 8) |
+| VIM-07 (the caret after `u` at a line's end) | Found while fixing ADR 1420 (`ab¦`, Vim `a¦b`), fixed (ADR 1424) | `u_that_takes_back_text_at_a_line_end_leaves_the_caret_on_a_character` (12 of 20 with the fix's line removed) |
+| Known differences | New: the caret after `u` when the change began elsewhere on the line; a refused `d` still writes the register; Edit → Undo mid-insert can leave the insert as more than one step | `docs/alpha/vim-mode.md` |
+
 ### Batch AL verdicts (review of batch AH)
 A read-only review of batch AH found 7 items; the random-keys test, with batch AL's keys,
 found two panics from before (a counted `R` ending in a line break at the text's end, a

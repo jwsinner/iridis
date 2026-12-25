@@ -2427,6 +2427,27 @@ that fails, with a screenshot.
    badge is back to INSERT within a few seconds (as long as `20000@a` alone), and a typed
    key goes in at the line's start.
 
+## Vim Ctrl-o, read-only tabs and undo (hardening AO)
+
+Batch AO fixed the findings of a review of batch AL (ADRs 1420–1424). Linux runs them in
+tests and the `vim-mode` journey; clicking another tab, a file the toolchain opens read-only
+and the editor's own undo steps from the Windows keyboard are worth trying there. Report any
+step that fails, with a screenshot.
+
+1. **A tab clicked after Ctrl-o `:w` is in normal mode.** In `lib/sample_bank/money.ex` of
+   the `library` sample, with `mix.exs` open in another tab: `i`, type `a`, Ctrl-o, `:w`
+   and Enter (the badge reads INSERT again). Click the `mix.exs` tab: the badge reads NORMAL,
+   and `x` deletes a character there. The same after Ctrl-o `gd` on a function of the same
+   file, once Expert reads "ready".
+2. **A read-only file refuses a change and nothing moves.** Once Expert reads "ready", `gd`
+   on `Enum.map` opens Elixir's own source, read-only. There `jjma`, `gg`, `dd`: the status
+   bar says `E21: Cannot make changes, the file is read-only` and the text stays; `'a` goes
+   to the line you marked. `i` stays in normal mode. (If no Elixir source opens, skip this
+   step.)
+3. **`u` takes back one change.** On a line ending in `]`: `A`, type `Q`, Esc, `x`. Then `A`,
+   type `a`, Backspace twice, type `y`, Esc. `u` brings the `]` back, a second `u` brings back
+   `]Q`, a third `u` the `]` alone. Then `0qaxPxq`, `@a`: one `u` takes back the `@a`.
+
 ## Third-party software
 
 Iridis is built on open-source components. Their licences and notices are in

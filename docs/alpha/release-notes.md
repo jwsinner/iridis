@@ -196,7 +196,10 @@ when Expert brings its engine back by itself, the status goes back to ready.
   after it, as in Vim. After Ctrl-o's command (`D`, `$`, `p`, a `:` command, a search)
   you type where Vim would, also when it opens another tab (`:e`, `gd`), and a count on
   `R` repeats the text; `.` of an `R` never runs into the next line, and Ctrl-o then a long
-  macro takes as long as the macro. Accents, emoji, flags and
+  macro takes as long as the macro; a tab you go to later starts in normal mode. A
+  read-only file refuses a change with `E21` and nothing moves (marks, the cursor, the
+  mode). `u` takes back one change and no more, also when its Backspaces went past where it
+  began or a macro came back to the text it started on. Accents, emoji, flags and
   CJK characters are one character each for every command, Replace mode included, and
   a CRLF line break is one line break. Replays put in
   what auto-pairs and completion put in while recording. Characters typed with Option or
