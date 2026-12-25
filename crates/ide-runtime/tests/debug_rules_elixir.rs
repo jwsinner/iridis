@@ -4,7 +4,8 @@
 //! IEX-13, IEX-14, IEX-12 and ELS-04 (docs/testing/issue-mining/). Hardening AD (ADRs 1310,
 //! 1312): a module left instrumented at detach, and a tick that raised. Hardening AJ (ADRs
 //! 1370, 1371): a test held while it loads a module, and a test stepping while another
-//! process is paused.
+//! process is paused. Hardening AN (ADRs 1410-1412): a stepping test that stray messages
+//! reach, a raise after a held test was let go, and what holding costs the agent.
 //!
 //! ```sh
 //! . ~/.local/iridis-toolchains/env.sh   # OTP 29 for the debugger
@@ -136,6 +137,42 @@ defmodule Rules.Steppy do
 
   def busy(n) do
     Enum.reduce(1..300_000, n, fn x, acc -> rem(acc + x, 1_000_003) end)
+  end
+end
+
+defmodule Rules.Waity do
+  def run do
+    r1 = 1
+    r2 = receive do {:reply, v} -> v after 500 -> :timeout end
+    r3 = {r1, r2}
+    :persistent_term.put(:waity, r3)
+  end
+end
+
+defmodule Rules.Pingy do
+  def run(server) do
+    p1 = 1
+    p2 = pings(server, 100, 0)
+    :persistent_term.put(:pingy, {p1, p2})
+  end
+
+  def pings(_server, 0, acc), do: acc
+
+  def pings(server, n, acc) do
+    send(server, {:ping, self()})
+
+    receive do
+      :pong -> pings(server, n - 1, acc + 1)
+    end
+  end
+end
+
+defmodule Rules.Sleepy do
+  def run do
+    q1 = 1
+    :timer.sleep(6000)
+    q2 = q1 + 1
+    :persistent_term.put(:sleepy, q2)
   end
 end
 "#;
@@ -1327,6 +1364,309 @@ fn a_test_stepping_while_another_process_is_paused_reaches_its_lines() {
     }
     vm.ok(DEBUG_DETACH, &empty());
     assert!(hangs.is_empty(), "every step reached its line: {hangs:?}");
+}
+
+impl Vm {
+    /// The binary (text) at `key` of `cmd`'s answer.
+    fn text(&mut self, cmd: &str, key: &str) -> String {
+        let s = self.cmd(cmd);
+        s.map_get(s.root(), key)
+            .and_then(|n| s.as_binary(n))
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// Waits up to `within` for `cmd`'s text `key` to be other than `nil`.
+    fn text_set(&mut self, cmd: &str, key: &str, within: Duration) -> String {
+        let deadline = Instant::now() + within;
+        loop {
+            let v = self.text(cmd, key);
+            if v != "nil" || Instant::now() >= deadline {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A fake test (`start`: `fake_wait_test` or `fake_sleep_test`) stopped at `first`, put
+    /// into ExUnit's table, and stepped over to `second`: the stop there.
+    fn stepping_test(&mut self, start: &str, first: i64, second: i64) -> TermTree {
+        vm_set(self, start, first);
+        self.cmd(start);
+        let stop = self
+            .stopped(first, REQ)
+            .expect("the test stops at its breakpoint");
+        self.cmd("fake_register");
+        self.step(&stop, "over");
+        self.stopped(second, Duration::from_secs(3))
+            .expect("the step over its first line reaches the next")
+    }
+}
+
+fn vm_set(vm: &Vm, start: &str, line: i64) {
+    let module = if start == "fake_wait_test" {
+        "Elixir.Rules.Waity"
+    } else {
+        "Elixir.Rules.Sleepy"
+    };
+    let set = vm.ok(BREAKPOINT_SET, &bp_params(module, line));
+    assert_eq!(verdict(&set).0, "verified");
+}
+
+/// Hardening AN, finding 1 (ADR 1410): a process is paused (Rules.Plain), and a test
+/// process steps over `receive do {:reply, v} -> v after 500 -> :timeout end` while another
+/// process sends it a message its receive ignores every 20 ms. The test stays held: its
+/// 500 ms do not run out in 7 s, and it is suspended in nearly every 1 ms sample. Its reply
+/// still reaches it at once (the other process stays paused), and the step ends at the next
+/// line. Before, each stray message let it run until the next look (10 ms), so its timer
+/// ran in every gap and the receive timed out while the other process was still paused.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_stepping_test_waiting_next_to_a_pause_lets_stray_messages_pass() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("step-stray", None);
+    vm.ok(DEBUG_INFO, &empty());
+    let (_plain, other) = vm.paused_call();
+    let lines = [
+        line_of(RULES, "r1 = 1"),
+        line_of(RULES, "r2 = receive do"),
+        line_of(RULES, "r3 = {r1, r2}"),
+    ];
+    let stop = vm.stepping_test("fake_wait_test", lines[0], lines[1]);
+    vm.cmd("strays 20");
+    let t = Instant::now();
+    vm.step(&stop, "over");
+    let s = vm.cmd("held_share 4000");
+    let (held, samples, runs, longest) = (
+        int_at(&s, s.root(), "held_samples"),
+        int_at(&s, s.root(), "samples"),
+        int_at(&s, s.root(), "free_runs"),
+        int_at(&s, s.root(), "longest_free_us"),
+    );
+    let free_ms = int_at(&s, s.root(), "free_us") as f64 / 1000.0;
+    let early = vm.stopped(lines[2], Duration::from_secs(3));
+    let waited = t.elapsed();
+    let timed_out = early.is_some();
+    let share = held as f64 / samples.max(1) as f64;
+    println!(
+        "held in {held} of {samples} samples ({:.2} %; {runs} times free, the longest {longest} µs, {free_ms:.1} ms in all); stop after the receive within {waited:?}: {}; load {}",
+        share * 100.0,
+        timed_out,
+        load()
+    );
+    let reached = if early.is_none() {
+        let t = Instant::now();
+        vm.cmd("reply 7");
+        let s = vm.stopped(lines[2], Duration::from_secs(2));
+        println!(
+            "the reply reached the held test: step ended in {:?}",
+            t.elapsed()
+        );
+        s
+    } else {
+        early
+    };
+    vm.cmd("strays_stop");
+    if let Some(s) = &reached {
+        vm.continue_stop(s);
+    }
+    vm.continue_stop(&other);
+    vm.result_becomes(20);
+    let value = vm.text_set("waity", "waity", REQ);
+    vm.ok(DEBUG_DETACH, &empty());
+    assert!(
+        !timed_out,
+        "the receive did not end while the other process was paused (it gave {value})"
+    );
+    assert!(free_ms < 100.0, "free for {free_ms:.1} ms of 4 s");
+    assert!(reached.is_some(), "the reply ended the step");
+    assert_eq!(value, "{1, 7}");
+}
+
+/// Hardening AN, finding 2 (ADR 1412): a process is paused, and a test process held in the
+/// middle of its first load of Rules.Lazy is let go while the agent loads that module for a
+/// breakpoint; the agent then raises later in the same message (the test-only point
+/// `after_let_go`), so the message's state is dropped. The test is held again once its load
+/// is done. Before, the dropped state still counted it as held, so it ran free for the rest
+/// of the pause.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_raise_after_a_held_test_was_let_go_holds_it_again() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("let-go-raise", None);
+    vm.ok(DEBUG_INFO, &empty());
+    let (_at, stop) = vm.paused_call();
+    vm.cmd("fault_let_go");
+    vm.cmd("fake_loader");
+    let held = vm.atom_becomes("loader_held", "loader_held", "true", REQ);
+    assert_eq!(
+        held, "true",
+        "the fake test was held in the middle of its load"
+    );
+    let at = line_of(RULES, "w = x + 5");
+    let set = vm.try_ok(
+        BREAKPOINT_SET,
+        &bp_params("Elixir.Rules.Lazy", at),
+        Duration::from_secs(5),
+    );
+    println!(
+        "breakpoint while the raise point is on: {:?}",
+        set.as_ref().map(verdict)
+    );
+    vm.cmd("fault_none");
+    let loaded = vm.bool("lazy_loaded", "lazy_loaded");
+    let t = Instant::now();
+    let again = vm.atom_becomes(
+        "fake_status",
+        "fake_status",
+        "suspended",
+        Duration::from_secs(3),
+    );
+    println!(
+        "the test after the raise: {again} ({:?}; Rules.Lazy loaded: {loaded})",
+        t.elapsed()
+    );
+    vm.continue_stop(&stop);
+    let after = vm.atom_becomes(
+        "fake_status",
+        "fake_status",
+        "waiting",
+        Duration::from_secs(3),
+    );
+    vm.result_becomes(20);
+    vm.ok(DEBUG_DETACH, &empty());
+    assert_eq!(again, "suspended", "held again while the call is paused");
+    assert_eq!(after, "waiting", "let go once nothing is paused");
+}
+
+/// Hardening AN, finding 3 (ADR 1411): a process is paused and ExUnit's table holds 500
+/// test processes (all held). A test process steps over `:timer.sleep(6000)` (it runs, so
+/// it is not held), then another over a `receive` (it is held): the agent's reductions in
+/// 3 s stay near what the 500 held tests cost with no step. Before, the stepping test was
+/// looked at by choosing every hold again, every 10 ms while it ran and every 100 ms while
+/// it was held: an ETS select and a list check per test each time.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_stepping_test_costs_the_agent_little_next_to_many_held_tests() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let n = std::env::var("IRIDIS_FAKE_TESTS").unwrap_or_else(|_| "500".into());
+    let mut vm = launch("hold-cost", None);
+    vm.ok(DEBUG_INFO, &empty());
+    let (_plain, other) = vm.paused_call();
+    vm.cmd(&format!("fake_tests {n}"));
+    std::thread::sleep(Duration::from_millis(1500));
+    let base = vm.int("agent_reds 3000", "agent_reds");
+    let sleepy = [
+        line_of(RULES, "q1 = 1"),
+        line_of(RULES, ":timer.sleep(6000)"),
+        line_of(RULES, "q2 = q1 + 1"),
+    ];
+    let stop = vm.stepping_test("fake_sleep_test", sleepy[0], sleepy[1]);
+    vm.step(&stop, "over");
+    std::thread::sleep(Duration::from_millis(200));
+    let running = vm.int("agent_reds 3000", "agent_reds");
+    let slept = vm.stopped(sleepy[2], Duration::from_secs(5));
+    println!("the sleeping test's step ended: {}", slept.is_some());
+    if let Some(s) = &slept {
+        vm.continue_stop(s);
+    }
+    let waity = [line_of(RULES, "r1 = 1"), line_of(RULES, "r2 = receive do")];
+    let stop = vm.stepping_test("fake_wait_test", waity[0], waity[1]);
+    vm.step(&stop, "over");
+    std::thread::sleep(Duration::from_millis(200));
+    let held = vm.int("agent_reds 3000", "agent_reds");
+    println!(
+        "agent reductions in 3 s with {n} held tests: no step {base}, a test stepping over a sleep {running}, a test held in its step {held}; load {}",
+        load()
+    );
+    vm.cmd("reply 7");
+    if let Some(s) = vm.stopped(line_of(RULES, "r3 = {r1, r2}"), REQ) {
+        vm.continue_stop(&s);
+    }
+    vm.continue_stop(&other);
+    vm.result_becomes(20);
+    vm.ok(DEBUG_DETACH, &empty());
+    assert!(slept.is_some(), "the step over the sleep ended");
+    assert!(
+        running < base * 2 + 200_000,
+        "stepping over a sleep: {running} reductions (no step {base})"
+    );
+    assert!(
+        held < base * 2 + 200_000,
+        "held in its step: {held} reductions (no step {base})"
+    );
+}
+
+/// Hardening AN, finding 4 (ADR 1410): a process is paused, and a test process steps over
+/// a line that makes 100 calls to a process that is not paused and answers each after
+/// 3–12 ms (random), so the test is often seen blocked, held, and answered around the time
+/// it is suspended. Every answer lets it go: the step ends in about the calls' own time.
+/// The suspend is checked after it took effect, so a test that got its answer just before
+/// is let go at once instead of staying held until the other process continues.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_stepping_test_calling_a_running_process_is_let_go_at_each_answer() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    let mut vm = launch("step-pings", None);
+    vm.ok(DEBUG_INFO, &empty());
+    let (_plain, other) = vm.paused_call();
+    let lines = [
+        line_of(RULES, "p1 = 1"),
+        line_of(RULES, "p2 = pings(server, 100, 0)"),
+        line_of(RULES, ":persistent_term.put(:pingy, {p1, p2})"),
+    ];
+    let set = vm.ok(BREAKPOINT_SET, &bp_params("Elixir.Rules.Pingy", lines[0]));
+    assert_eq!(verdict(&set).0, "verified");
+    let rounds = std::env::var("IRIDIS_REPEAT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+    let mut took = Vec::new();
+    let mut stuck = 0;
+    for _ in 0..rounds {
+        vm.cmd("fake_ping_test");
+        let stop = vm
+            .stopped(lines[0], REQ)
+            .expect("the test stops at its breakpoint");
+        vm.cmd("fake_register");
+        vm.step(&stop, "over");
+        let stop = vm
+            .stopped(lines[1], Duration::from_secs(3))
+            .expect("the step over its first line reaches the next");
+        let t = Instant::now();
+        vm.step(&stop, "over");
+        match vm.stopped(lines[2], Duration::from_secs(10)) {
+            Some(s) => {
+                took.push(t.elapsed());
+                vm.continue_stop(&s);
+            }
+            None => {
+                stuck += 1;
+                break;
+            }
+        }
+    }
+    took.sort();
+    println!(
+        "a step over 100 calls answered in 3-12 ms each, next to a pause: {took:?}; stuck: {stuck}; load {}",
+        load()
+    );
+    vm.continue_stop(&other);
+    vm.result_becomes(20);
+    vm.ok(DEBUG_DETACH, &empty());
+    assert_eq!(stuck, 0, "every step ended");
+    assert!(
+        took.iter().all(|d| *d < Duration::from_secs(3)),
+        "each step took about the calls' own time: {took:?}"
+    );
 }
 
 fn load() -> String {

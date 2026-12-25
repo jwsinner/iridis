@@ -586,6 +586,15 @@ fn counter_line() -> u32 {
 /// paused 2.5 s (the call's timeout is 1 s), resumes it, and returns the run's outcome and
 /// whether the test stopped at its next line after the call.
 fn step_call(marker: &str, into: bool) -> (Outcome, Vec<Event>, bool, String) {
+    step_call_paused(marker, into, Duration::from_millis(2500))
+}
+
+/// [`step_call`] with the server paused for `pause`.
+fn step_call_paused(
+    marker: &str,
+    into: bool,
+    pause: Duration,
+) -> (Outcome, Vec<Event>, bool, String) {
     std::fs::write(source(STEP_CALL_FILE), STEP_CALL_SRC).unwrap();
     let call = line_in(STEP_CALL_SRC, marker);
     let test_at = call - 1;
@@ -602,7 +611,7 @@ fn step_call(marker: &str, into: bool) -> (Outcome, Vec<Event>, bool, String) {
         d.session.step_over(p.handle).unwrap();
     }
     let s = paused_at(&mut d, server, W);
-    std::thread::sleep(Duration::from_millis(2500));
+    std::thread::sleep(pause);
     d.session.resume(s.handle).unwrap();
     // The test's step goes on once the reply came: it stops at the line after the call.
     let end = Instant::now() + W;
@@ -666,6 +675,32 @@ fn a_test_stepping_over_a_genserver_call_waits_while_the_server_is_paused() {
             if r.id.name.contains("stepped over waits") && r.state == TestState::Passed)));
         eprintln!(
             "hag: step over a GenServer.call (1 s timeout), server paused 2.5 s: passed; load {}",
+            load()
+        );
+    }
+}
+
+/// Hardening AN, finding 1 (ADR 1410): the test starts `:timer.send_interval(20, :tick)`
+/// and steps over `GenServer.call(…, 200)`; the server stops at its breakpoint and stays
+/// paused 5 s. The ticks reach the test every 20 ms, and its call ignores them: it stays
+/// held, so the call does not time out, and once the server is resumed the test stops at
+/// its next line and passes. Before, each tick let it run until the next look (10 ms), so
+/// its 200 ms ran out while the server was still paused.
+#[test]
+#[ignore = "needs a BEAM toolchain; IRIDIS_ELIXIR_TESTS=1"]
+fn a_test_stepping_over_a_call_waits_while_other_messages_arrive() {
+    if !enabled() || env().otp_major < 29 {
+        return;
+    }
+    for _ in 0..repeats() {
+        let (o, tests, next, output) =
+            step_call_paused("# ticks-call", false, Duration::from_secs(5));
+        assert!(next, "the test stopped after the call: {output}");
+        assert_eq!(o, Outcome::Passed, "debug run: {output}");
+        assert!(tests.iter().any(|e| matches!(e, Event::TestFinished(r)
+            if r.id.name.contains("ticks arriving") && r.state == TestState::Passed)));
+        eprintln!(
+            "han: step over a GenServer.call (200 ms timeout) with a tick every 20 ms, server paused 5 s: passed; load {}",
             load()
         );
     }

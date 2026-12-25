@@ -52,6 +52,24 @@
 #               suspended by the lab between the code server's answer and its `load_ok`
 #   release_loader  resumes it, so the load finishes
 #   lazy / lazy_result  a new process calls Rules.Lazy.lazy(1); its recorded result
+#
+# Hardening AN (ADRs 1410-1412):
+#   fake_wait_test  a new process runs Rules.Waity.run() (not yet a test process)
+#   fake_sleep_test a new process runs Rules.Sleepy.run() (not yet a test process)
+#   fake_ping_test  a new process runs Rules.Pingy.run(server) (not yet a test process):
+#               100 calls to a new process that answers each after 3-12 ms
+#   strays MS   a process sends the fake test `:stray` every MS ms (one its receive ignores)
+#   strays_stop ends it
+#   reply V     sends the fake test `{:reply, V}`
+#   held_share MS  samples the fake test's status every 1 ms for MS ms: how many samples
+#               were `suspended`, of how many; and, looking without pause in between, how
+#               many stretches it was not suspended, the longest and their sum (µs)
+#   waity / sleepy  what Rules.Waity.run() / Rules.Sleepy.run() stored, as text (`nil`
+#               until it finished)
+#   fake_tests N  N more processes that wait forever, put into ExUnit's table
+#   agent_reds MS  the debug agent's reductions in the next MS ms
+#   fault_let_go  makes the agent raise right after it let a held test in the middle of a
+#               code load go (the test-only point `after_let_go`)
 
 Code.put_compiler_option(:ignore_module_conflict, true)
 Code.compile_string("defmodule Rules.Mocked do\n  def who, do: :mock\nend\n")
@@ -427,6 +445,143 @@ run = fn line ->
 
     ["steppy"] ->
       %{steppy: :persistent_term.get(:steppy, nil)}
+
+    ["fake_wait_test"] ->
+      :persistent_term.erase(:waity)
+      t = spawn(fn -> Rules.Waity.run() end)
+      :persistent_term.put(:fake_test, t)
+      %{fake_wait_test: true}
+
+    ["fake_ping_test"] ->
+      # The server answers each ping after 3-12 ms (random); it is not a test process.
+      server =
+        spawn(fn ->
+          Stream.repeatedly(fn ->
+            receive do
+              {:ping, from} ->
+                Process.sleep(2 + :rand.uniform(10))
+                send(from, :pong)
+            end
+          end)
+          |> Stream.run()
+        end)
+
+      :persistent_term.erase(:pingy)
+      t = spawn(fn -> Rules.Pingy.run(server) end)
+      :persistent_term.put(:fake_test, t)
+      %{fake_ping_test: true}
+
+    ["fake_sleep_test"] ->
+      :persistent_term.erase(:sleepy)
+      t = spawn(fn -> Rules.Sleepy.run() end)
+      :persistent_term.put(:fake_test, t)
+      %{fake_sleep_test: true}
+
+    ["strays", ms] ->
+      t = :persistent_term.get(:fake_test)
+      every = String.to_integer(ms)
+
+      s =
+        spawn(fn ->
+          Stream.repeatedly(fn ->
+            send(t, :stray)
+
+            receive do
+              :stop -> exit(:normal)
+            after
+              every -> :ok
+            end
+          end)
+          |> Stream.run()
+        end)
+
+      :persistent_term.put(:strays, s)
+      %{strays: true}
+
+    ["strays_stop"] ->
+      send(:persistent_term.get(:strays), :stop)
+      %{strays: false}
+
+    ["reply", v] ->
+      send(:persistent_term.get(:fake_test), {:reply, String.to_integer(v)})
+      %{replied: true}
+
+    ["held_share", ms] ->
+      # Samples the fake test's status every 1 ms; between samples, a tight loop times each
+      # stretch it was not suspended (µs): how many, and the longest.
+      t = :persistent_term.get(:fake_test)
+      now = fn -> System.monotonic_time(:microsecond) end
+      until = now.() + String.to_integer(ms) * 1000
+
+      loop = fn loop, next, held, all, free_since, runs, longest, total ->
+        at = now.()
+        suspended = Process.info(t, :status) == {:status, :suspended}
+
+        {free_since, runs, longest, total} =
+          cond do
+            suspended and free_since != nil ->
+              {nil, runs + 1, max(longest, at - free_since), total + at - free_since}
+
+            not suspended and free_since == nil ->
+              {at, runs, longest, total}
+
+            true ->
+              {free_since, runs, longest, total}
+          end
+
+        {held, all, next} =
+          if at >= next,
+            do: {if(suspended, do: held + 1, else: held), all + 1, next + 1000},
+            else: {held, all, next}
+
+        if at >= until do
+          last = if free_since, do: at - free_since, else: 0
+          {held, all, runs, max(longest, last), total + last}
+        else
+          loop.(loop, next, held, all, free_since, runs, longest, total)
+        end
+      end
+
+      {held, all, runs, longest, total} = loop.(loop, now.(), 0, 0, nil, 0, 0, 0)
+
+      %{
+        held_samples: held,
+        samples: all,
+        free_runs: runs,
+        longest_free_us: longest,
+        free_us: total
+      }
+
+    ["waity"] ->
+      %{waity: inspect(:persistent_term.get(:waity, nil))}
+
+    ["sleepy"] ->
+      %{sleepy: inspect(:persistent_term.get(:sleepy, nil))}
+
+    ["fake_tests", n] ->
+      tab = :"Elixir.ExUnit.Server"
+
+      if :ets.whereis(tab) == :undefined do
+        :ets.new(tab, [:public, :named_table, read_concurrency: true])
+      end
+
+      for _ <- 1..String.to_integer(n) do
+        t = spawn(fn -> receive do: (:never -> :ok) end)
+        :ets.insert(tab, {t, self(), []})
+      end
+
+      %{fake_tests: true}
+
+    ["agent_reds", ms] ->
+      agent = :erlang.whereis(:iridis_dbg)
+      {:reductions, r0} = Process.info(agent, :reductions)
+      Process.sleep(String.to_integer(ms))
+      {:reductions, r1} = Process.info(agent, :reductions)
+      %{agent_reds: r1 - r0}
+
+    ["fault_let_go"] ->
+      :persistent_term.put({:iridis_dbg, :fault}, [:after_let_go])
+      %{fault: true}
 
     ["sources"] ->
       # The line of the first expression of a function's first clause, from the module's
