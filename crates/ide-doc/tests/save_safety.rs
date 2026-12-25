@@ -541,9 +541,11 @@ fn a_same_length_change_with_a_coarse_time_is_seen() {
 /// Hardening batch AK (ADR 1380): the file is moved while its save is inside the write,
 /// after the conflict check and before the rename (held there by a hook). The rename then
 /// makes `a.ex` again next to the moved `b.ex`, which keeps the text from before the save.
-/// The document must end at `b.ex` with the saved text, and no stray `a.ex` is left.
+/// The document must end at `b.ex` with the saved text. The stray `a.ex` goes to the app's
+/// trash (`strays.rs`); this test binary sets none, so it is left and reported, never
+/// removed outright (hardening batch AM, ADR 1400).
 #[test]
-fn a_save_written_after_its_file_moved_leaves_no_stray_file() {
+fn a_save_written_after_its_file_moved_reports_the_stray_it_cannot_put_away() {
     use ide_write::fault::{self, Fault};
     let dir = common::TempDir::new();
     let from = dir.path().join("a.ex");
@@ -577,11 +579,11 @@ fn a_save_written_after_its_file_moved_leaves_no_stray_file() {
         "the move took the old text"
     );
     let done = again.run().unwrap();
-    assert_eq!(done.stray_left(), None);
+    assert_eq!(done.stray_left(), Some(from.as_path()), "no trash: left");
     assert!(matches!(d.finish_save(done), Finished::Saved));
     assert_eq!(d.path(), Some(to.as_path()), "doc path after finish_save");
     assert_eq!(fs::read_to_string(&to).unwrap(), "saved\n", "b.ex");
-    assert!(!from.exists(), "a stray a.ex is left");
+    assert_eq!(fs::read_to_string(&from).unwrap(), "saved\n", "a.ex kept");
     assert!(!d.is_dirty());
     assert_eq!(d.check_disk().unwrap(), Some(DiskState::Unchanged));
 }

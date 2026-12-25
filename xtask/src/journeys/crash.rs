@@ -46,6 +46,7 @@ pub const NAMES: &[&str] = &[
     "rename-mid-edit",
     "sigterm-mid-save",
     "rename-mid-save",
+    "move-mid-save",
     "sigint-again-mid-end",
     "sigterm-hung-keep",
     "display-gone-hung-save",
@@ -86,6 +87,7 @@ pub fn run(opts: &Opts) -> Res<()> {
             "rename-mid-edit" => super::ending::rename_mid_edit(&mut env, steps, notes),
             "sigterm-mid-save" => super::ending::sigterm_mid_save(&mut env, steps, notes),
             "rename-mid-save" => super::ending::rename_mid_save(&mut env, steps, notes),
+            "move-mid-save" => super::ending::move_mid_save(&mut env, steps, notes),
             "sigint-again-mid-end" => super::ending::sigint_again_mid_end(&mut env, steps, notes),
             "sigterm-hung-keep" => super::ending::sigterm_hung_keep(&mut env, steps, notes),
             "display-gone-hung-save" => {

@@ -348,6 +348,33 @@ pub fn free_beside(original: &Path) -> PathBuf {
     }
 }
 
+/// Puts the file a save left at its document's old name in the system trash (ADR 1400):
+/// the bin the app gives `ide_doc::set_stray_bin`. ide-doc has checked it is that save's own
+/// file (identity, one name, its bytes and time) and that the same bytes are where the file
+/// is now; it goes to the trash rather than away, so a mistake can be undone. Only a regular
+/// file; nothing is changed when the trash cannot take it (the stray is then left and
+/// reported).
+pub fn stray_to_trash(path: &Path) -> io::Result<()> {
+    Trash::system().put_stray(path)
+}
+
+impl Trash {
+    /// [`stray_to_trash`] into this trash: a regular file only (a link, a folder or
+    /// anything else is refused and left), `NotFound` when it is gone already.
+    pub fn put_stray(&self, path: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_file() => {}
+            Ok(_) => return Err(io::Error::other("not a regular file")),
+            Err(e) => return Err(e),
+        }
+        match self.put(path) {
+            Ok(_) => Ok(()),
+            Err(TrashError::Gone) => Err(io::ErrorKind::NotFound.into()),
+            Err(e) => Err(io::Error::other(e.to_string())),
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl Trash {
     /// A trash whose home trash is `home_trash` (created on first use), for tests: never

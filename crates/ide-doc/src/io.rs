@@ -362,18 +362,46 @@ pub struct SaveJob {
     /// A save as: the document takes this path when it ends. Otherwise the save is of the
     /// document's own file, which may move before it ends (ADR 1380).
     pub(crate) save_as: bool,
-    /// A save that wrote the document's old path after its file moved: removed once this
-    /// job has put the same bytes where the file is now (ADR 1380).
+    /// A save that wrote the document's old path after its file moved: put away once this
+    /// job has put the same bytes where the file is now, if it is still that save's own
+    /// file there (ADRs 1380, 1400).
     pub(crate) stray: Option<Box<SaveDone>>,
+    /// When it was captured, in the order of this document's saves (ADR 1401).
+    pub(crate) seq: u64,
     pub(crate) gate: Arc<SaveGate>,
 }
 
 /// One document's save lock and the last save it wrote (shared by its [`SaveJob`]s).
 #[derive(Debug, Default)]
-pub(crate) struct SaveGate(
+pub(crate) struct SaveGate {
     #[allow(clippy::disallowed_types)] // HOT-OK: taken once per save, never while typing
-    std::sync::Mutex<Option<SaveDone>>,
-);
+    last: std::sync::Mutex<Option<SaveDone>>,
+    /// Numbers the document's saves as they are captured (ADR 1401).
+    seq: std::sync::atomic::AtomicU64,
+}
+
+impl SaveGate {
+    /// The next capture's number.
+    pub(crate) fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+}
+
+/// How many times a save follows its file when it keeps moving while it is saved, before it
+/// gives up and says so (ADR 1403).
+pub const MOVES_CHASED: usize = 8;
+
+/// Where a stray file goes (ADR 1400): set once by the app (`ide_fs::delete::stray_to_trash`,
+/// the system trash). Without one, strays are left where they are and reported.
+static STRAY_BIN: std::sync::OnceLock<fn(&Path) -> io::Result<()>> = std::sync::OnceLock::new();
+
+/// Sets where the file a save left at its document's old name goes once the same bytes are
+/// where the file is now (ADR 1400): the app passes its trash, so a mistake can be undone.
+/// The first call wins. Without it, such files are left and reported
+/// ([`SaveDone::stray_left`]).
+pub fn set_stray_bin(bin: fn(&Path) -> io::Result<()>) {
+    let _ = STRAY_BIN.set(bin);
+}
 
 /// How editor saves name their temporary files.
 const SAVE: ide_write::Options = ide_write::Options::new("iridis-save");
@@ -387,7 +415,14 @@ pub struct SaveDone {
     pub(crate) stamp: DiskStamp,
     pub(crate) save_as: bool,
     pub(crate) force: bool,
-    /// A stray file of an earlier save that could not be removed (ADR 1380).
+    /// The capture number of the save this is the result of (ADR 1401).
+    pub(crate) seq: u64,
+    /// The written file's identity (ADR 1400); `None` when not known (a save that wrote
+    /// nothing and was restamped where its file moved).
+    pub(crate) id: Option<ide_write::FileId>,
+    /// The file this save was to replace had moved here during the write (ADR 1402).
+    pub(crate) moved_to: Option<PathBuf>,
+    /// A stray file of an earlier save that was left where it is (ADR 1380, 1400).
     pub(crate) stray_left: Option<PathBuf>,
 }
 
@@ -408,18 +443,36 @@ impl SaveDone {
     }
 
     /// A file an earlier save of this document wrote at its old path after the file moved,
-    /// which this save could not remove (ADR 1380): worth a line in the log.
+    /// which is its own but could not go to the trash (ADR 1380, 1400): it is left there,
+    /// a duplicate of the saved file, worth a line in the log and a notice.
     pub fn stray_left(&self) -> Option<&Path> {
         self.stray_left.as_deref()
     }
 
-    /// This result moved to `path` with the file it wrote, stamped `stamp` there.
-    fn moved_to(&self, path: &Path, stamp: DiskStamp) -> SaveDone {
+    /// Where the file this save was to replace had been moved during the write (another
+    /// program's rename landing inside it, ADR 1402): the save made a new file at
+    /// [`path`](Self::path) instead. The document's file is now there: move the document
+    /// (and its tab) to it before [`Document::finish_save`](crate::Document::finish_save),
+    /// which then makes the save there and puts this one away. Linux and macOS.
+    pub fn moved_to(&self) -> Option<&Path> {
+        self.moved_to.as_deref()
+    }
+
+    /// This result, recognised as `job`'s at `job`'s path where the file moved with the
+    /// bytes it wrote (ADR 1382), stamped `stamp` there. What kind of save it is comes from
+    /// the job, not from the earlier write (ADR 1404): a save as restamped is no save as.
+    fn restamped(&self, job: &SaveJob, stamp: DiskStamp) -> SaveDone {
         SaveDone {
-            path: path.to_path_buf(),
+            path: job.path.clone(),
+            rope: self.rope.clone(),
+            version: self.version,
             stamp,
+            save_as: job.save_as,
+            force: job.force,
+            seq: job.seq,
+            id: None,
+            moved_to: None,
             stray_left: None,
-            ..self.clone()
         }
     }
 }
@@ -434,32 +487,58 @@ fn holds(path: &Path, stamp: &DiskStamp) -> Option<DiskStamp> {
     }
 }
 
-/// Removes `stray` (a save's file at its document's old path, ADR 1380) once `done` put the
-/// same bytes at the document's path, if it is still exactly what that save wrote (same
-/// bytes and time: a file someone made there since is left alone). `Some` with its path if
-/// it is ours and could not be removed.
-fn remove_stray(stray: &SaveDone, done: &SaveDone) -> Option<PathBuf> {
+/// Puts away `stray` (a save's file at its document's old path, ADR 1380) once `done` put
+/// the same bytes at the document's path, only if it is still that save's own file there
+/// (ADR 1400): the same identity as the file that save wrote, a regular file with no other
+/// name, not the file now at the document's path (another name of it: a case-only rename,
+/// a linked folder), and exactly what that save wrote (bytes and time). Anything else at
+/// the old name is the user's and is left alone. It goes to the app's bin (the trash), never
+/// removed outright. `Some` with its path if it is ours and was left (no bin, or the bin
+/// refused it).
+fn put_away_stray(stray: &SaveDone, done: &SaveDone) -> Option<PathBuf> {
     if stray.path == done.path
         || stray.stamp.len != done.stamp.len
         || stray.stamp.hash != done.stamp.hash
     {
         return None;
     }
-    let ours = holds(&stray.path, &stray.stamp)
-        .is_some_and(|now| now.modified.is_some() && now.modified == stray.stamp.modified);
+    // Without the written file's identity nothing proves the file there is ours.
+    let id = stray.id?;
+    let ours = match ide_write::entry(&stray.path) {
+        Ok(Some(e)) => e.is_file && e.links == 1 && e.id == Some(id),
+        Ok(None) | Err(_) => false,
+    };
     if !ours {
         return None;
     }
-    match fs::remove_file(&stray.path) {
-        Ok(()) => {
-            if let Some(dir) = stray.path.parent() {
-                ide_write::sync_dir(dir);
-            }
-            None
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(_) => Some(stray.path.clone()),
+    // The document's file itself under another name.
+    if ide_write::entry(&done.path).is_ok_and(|e| e.is_some_and(|e| e.id == Some(id))) {
+        return None;
     }
+    let same = holds(&stray.path, &stray.stamp)
+        .is_some_and(|now| now.modified.is_some() && now.modified == stray.stamp.modified);
+    if !same {
+        return None;
+    }
+    match STRAY_BIN.get().map(|bin| bin(&stray.path)) {
+        Some(Ok(())) => None,
+        Some(Err(e)) if e.kind() == io::ErrorKind::NotFound => None,
+        Some(Err(_)) | None => Some(stray.path.clone()),
+    }
+}
+
+/// `moved` (where the system says a file is, links in its folders resolved) in the terms of
+/// `path` (the name it had): under the nearest folder of `path` that resolves to a folder of
+/// `moved`. A project opened through a linked folder keeps its own names.
+fn in_terms_of(path: &Path, moved: PathBuf) -> PathBuf {
+    for dir in path.ancestors().skip(1) {
+        if let Ok(real) = fs::canonicalize(dir)
+            && let Ok(rest) = moved.strip_prefix(&real)
+        {
+            return dir.join(rest);
+        }
+    }
+    moved
 }
 
 impl SaveJob {
@@ -490,16 +569,17 @@ impl SaveJob {
     pub fn run(self) -> Result<SaveDone, SaveError> {
         let mut last = self
             .gate
-            .0
+            .last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The document's own last write: to this path, or (a save of the document's own
         // file) to the path it had, the file having moved here with those bytes since
-        // (ADR 1380). Its stamp is the file's here.
+        // (ADR 1380). Its stamp is the file's here. A save as captured after this job took
+        // the document away from its file: its write is not this file's (ADR 1401).
         let ours = last.as_ref().and_then(|w| {
             if w.path == self.path {
                 Some((w, w.stamp, false))
-            } else if !self.save_as {
+            } else if !self.save_as && !(w.save_as && w.seq > self.seq) {
                 holds(&self.path, &w.stamp).map(|now| (w, now, true))
             } else {
                 None
@@ -519,14 +599,14 @@ impl SaveJob {
                 || (w.version == self.version && !self.force && same_on_disk())
             {
                 let mut done = if moved {
-                    w.moved_to(&self.path, now)
+                    w.restamped(&self, now)
                 } else {
                     w.clone()
                 };
                 if moved {
                     *last = Some(done.clone());
                 }
-                done.stray_left = self.stray.as_deref().and_then(|s| remove_stray(s, &done));
+                done.stray_left = self.stray.as_deref().and_then(|s| put_away_stray(s, &done));
                 return Ok(done);
             }
         }
@@ -537,6 +617,11 @@ impl SaveJob {
             write_rope(&mut out, self.encoding.bom(), &self.rope)
         })?;
         let (len, hash) = w.value;
+        // Only for the path itself: through a link the system names the link's target.
+        let moved_to = w
+            .moved_to
+            .filter(|_| w.path == self.path)
+            .map(|m| in_terms_of(&self.path, m));
         let mut done = SaveDone {
             path: self.path,
             rope: self.rope,
@@ -548,10 +633,13 @@ impl SaveJob {
             },
             save_as: self.save_as,
             force: self.force,
+            seq: self.seq,
+            id: w.id,
+            moved_to,
             stray_left: None,
         };
         *last = Some(done.clone());
-        done.stray_left = self.stray.as_deref().and_then(|s| remove_stray(s, &done));
+        done.stray_left = self.stray.as_deref().and_then(|s| put_away_stray(s, &done));
         Ok(done)
     }
 }

@@ -210,6 +210,9 @@ pub struct Document {
     /// The newest version a finished save recorded: an older save finishing later is
     /// ignored.
     finished: Option<Version>,
+    /// The capture number of the newest save as recorded: a save captured before it ends
+    /// at a file that is no longer the document's (ADR 1401).
+    save_as_seq: Option<u64>,
 }
 
 impl std::fmt::Debug for Document {
@@ -248,6 +251,7 @@ impl Document {
             recovery: RecoveryState::default(),
             save_gate: Arc::default(),
             finished: None,
+            save_as_seq: None,
         }
     }
 
@@ -916,17 +920,19 @@ impl Document {
             force: false,
             save_as: false,
             stray: None,
+            seq: self.save_gate.next_seq(),
             gate: self.save_gate.clone(),
         })
     }
 
-    /// The same save (text, version, `force`) to where the file is now, for a save of the
-    /// document's own file that moved after it was captured (ADR 1380).
+    /// The same save (text, version, `force`, capture number) to where the file is now, for
+    /// a save of the document's own file that moved after it was captured (ADR 1380).
     fn moved_job(
         &self,
         rope: &Rope,
         version: Version,
         force: bool,
+        seq: u64,
         stray: Option<SaveDone>,
     ) -> Option<SaveJob> {
         let path = self.path.as_deref()?.to_path_buf();
@@ -939,6 +945,7 @@ impl Document {
             force,
             save_as: false,
             stray: stray.map(Box::new),
+            seq,
             gate: self.save_gate.clone(),
         })
     }
@@ -950,7 +957,11 @@ impl Document {
         if job.save_as || self.lossy || self.path.as_deref() == Some(job.path.as_path()) {
             return None;
         }
-        self.moved_job(&job.rope, job.version, job.force, None)
+        if self.save_as_seq.is_some_and(|s| s > job.seq) {
+            // A save as since took the document elsewhere (ADR 1401).
+            return None;
+        }
+        self.moved_job(&job.rope, job.version, job.force, job.seq, None)
     }
 
     /// Records a completed save: disk stamp and the saved text for dirty tracking, and for
@@ -962,12 +973,21 @@ impl Document {
     /// move, `git mv` seen by the watcher) records nothing: the document stays where its file
     /// is, and [`Finished::Moved`] holds the same save to that path, to run and finish in its
     /// place (ADR 1380). It writes nothing if the move took the saved bytes along, and
-    /// otherwise writes them there and removes the file the save left at the old path.
+    /// otherwise writes them there and puts the file the save left at the old path away
+    /// (ADR 1400).
+    ///
+    /// A save captured before a save as that was recorded since is not of the document's
+    /// file any more (the save as took the document elsewhere and left the old file alone):
+    /// it records nothing and moves nothing (ADR 1401).
     pub fn finish_save(&mut self, done: SaveDone) -> Finished {
         let same_path = self.path.as_deref() == Some(done.path.as_path());
+        if !done.save_as && self.save_as_seq.is_some_and(|s| s > done.seq) {
+            return Finished::Saved;
+        }
         if !same_path && !done.save_as && !self.lossy {
-            let (rope, version, force) = (done.rope.clone(), done.version, done.force);
-            if let Some(job) = self.moved_job(&rope, version, force, Some(done)) {
+            let (rope, version, force, seq) =
+                (done.rope.clone(), done.version, done.force, done.seq);
+            if let Some(job) = self.moved_job(&rope, version, force, seq, Some(done)) {
                 return Finished::Moved(job);
             }
             return Finished::Saved;
@@ -976,6 +996,9 @@ impl Document {
             return Finished::Saved;
         }
         self.finished = Some(done.version);
+        if done.save_as {
+            self.save_as_seq = Some(self.save_as_seq.unwrap_or(0).max(done.seq));
+        }
         if !same_path {
             self.path = Some(Arc::from(done.path));
         }
@@ -988,15 +1011,29 @@ impl Document {
         Finished::Saved
     }
 
-    /// Saves on the calling thread (conflict-checked, atomic, fsynced).
+    /// Saves on the calling thread (conflict-checked, atomic, fsynced). A file that moves
+    /// while it is saved is followed (ADRs 1380, 1402): the document's path becomes where the
+    /// file is, at most [`MOVES_CHASED`](crate::MOVES_CHASED) times (ADR 1403); a file
+    /// still moving after that is an error: the last save is not recorded (the document
+    /// stays dirty) and every file is left where it is.
     pub fn save(&mut self) -> Result<Version, SaveError> {
-        let done = self.save_job()?.run()?;
-        let v = done.version;
-        if let Finished::Moved(job) = self.finish_save(done) {
+        let mut job = self.save_job()?;
+        let v = job.version;
+        for _ in 0..crate::io::MOVES_CHASED {
             let done = job.run()?;
-            let _ = self.finish_save(done);
+            if let Some(to) = done.moved_to()
+                && self.path.as_deref() == Some(done.path())
+            {
+                self.set_path(Some(to.to_path_buf()));
+            }
+            match self.finish_save(done) {
+                Finished::Saved => return Ok(v),
+                Finished::Moved(again) => job = again,
+            }
         }
-        Ok(v)
+        Err(SaveError::Io(std::io::Error::other(
+            "the file kept moving while it was saved",
+        )))
     }
 }
 

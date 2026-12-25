@@ -72,8 +72,8 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::*;
 use ide_doc::{
-    DiskStamp, DiskState, DocId, DocStore, Finished, LoadedFile, Recovered, SaveError, SaveJob,
-    ViewEdit,
+    DiskStamp, DiskState, DocId, DocStore, Finished, LoadedFile, Recovered, SaveDone, SaveError,
+    SaveJob, ViewEdit,
 };
 use ide_fs::watch::{FsBatch, FsChange};
 use ide_index::ParsedFile;
@@ -1963,9 +1963,7 @@ impl Editors {
                             this.save_ended(doc_id, version, true, window, cx);
                             return;
                         };
-                        if let Some(stray) = done.stray_left() {
-                            log::warn!("save: could not remove {stray:?} after its file moved");
-                        }
+                        let left = this.heed_save_result(ix, &done);
                         this.follow_rename_reported_during_save(ix, cx);
                         let v = done.version();
                         let finished = this
@@ -1975,6 +1973,9 @@ impl Editors {
                         match finished {
                             Some((Finished::Moved(again), _)) => {
                                 // The file moved while the save ran (ADR 1380).
+                                if let Some(left) = left {
+                                    cx.emit(EditorsEvent::Notice(left.into()));
+                                }
                                 this.run_save(ix, again, then_close, window, cx);
                                 this.save_ended(doc_id, version, true, window, cx);
                                 return;
@@ -1993,7 +1994,11 @@ impl Editors {
                         let tab = &this.tabs[ix];
                         cx.emit(EditorsEvent::DirtyChanged);
                         cx.emit(EditorsEvent::Saved(saved, written));
-                        cx.emit(EditorsEvent::Notice(format!("Saved {}", tab.title).into()));
+                        let saved_note = match left {
+                            Some(left) => format!("Saved {}; {left}", tab.title),
+                            None => format!("Saved {}", tab.title),
+                        };
+                        cx.emit(EditorsEvent::Notice(saved_note.into()));
                         cx.notify();
                         let close = then_close.is_some() && !this.tabs[ix].dirty;
                         // After the stamp is the new file's: the recheck and the coalesced
@@ -2104,6 +2109,52 @@ impl Editors {
             }
         })
         .detach();
+    }
+
+    /// What a save's result of tab `ix` says beyond the save. A move of its file that the
+    /// save saw inside its write (ADR 1402; another program's rename that the watcher
+    /// cannot pair once the save made the old name again) becomes the tab's pending rename,
+    /// followed next by [`follow_rename_reported_during_save`](Self::follow_rename_reported_during_save),
+    /// when the file stayed in the project (a file moved out of it, to a trash or another
+    /// folder, is not followed: the save stays at the old name, as before). A copy an
+    /// earlier save left at the file's old name that could not go to the trash (ADR 1400) is
+    /// logged, and returned as a note for the user.
+    fn heed_save_result(&mut self, ix: usize, done: &SaveDone) -> Option<String> {
+        let left = done.stray_left().map(|stray| {
+            log::warn!("save: {stray:?} was left at its old name: it could not go to the trash");
+            let name = stray
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            format!(
+                "a copy was left at {name} (it could not go to the {})",
+                ide_fs::delete::Trash::display_name()
+            )
+        });
+        let (Some(to), Some(tab)) = (done.moved_to(), self.tabs.get(ix)) else {
+            return left;
+        };
+        if tab.path != done.path() || tab.disk_read.moved.is_some() {
+            return left;
+        }
+        let inside = match self.root.as_deref() {
+            Some(root) => to.starts_with(root),
+            None => to.parent() == done.path().parent(),
+        };
+        if inside {
+            log::info!(
+                "{} was moved to {} inside its save's write: followed",
+                tab.path.display(),
+                to.display()
+            );
+            self.tabs[ix].disk_read.moved = Some(to.to_path_buf());
+        } else {
+            log::info!(
+                "{} was moved out of the project inside its save's write: not followed",
+                tab.path.display()
+            );
+        }
+        left
     }
 
     /// A save of tab `ix` ended: a rename of its file the watcher reported meanwhile (put
@@ -2402,12 +2453,23 @@ impl Editors {
         for f in pending {
             let mut job = f.job;
             // A save whose file moved before it ended is made again where the file is now
-            // (ADR 1380); a second move during that is not followed again.
-            for _ in 0..2 {
+            // (ADR 1380), as often as it keeps moving, up to a bound (ADR 1403).
+            let mut chased = 0;
+            loop {
+                if chased == ide_doc::MOVES_CHASED {
+                    log::warn!(
+                        "save: the file kept moving while it was saved; left unsaved after {chased} moves"
+                    );
+                    break;
+                }
+                chased += 1;
                 let r = job.clone().run();
                 let Some(ix) = self.tabs.iter().position(|t| t.doc == f.doc) else {
                     break;
                 };
+                if let Ok(done) = &r {
+                    let _ = self.heed_save_result(ix, done);
+                }
                 self.follow_rename_reported_during_save(ix, cx);
                 let tab = &mut self.tabs[ix];
                 let Some(doc) = self.store.get_mut(f.doc) else {
@@ -2415,9 +2477,6 @@ impl Editors {
                 };
                 match r {
                     Ok(done) => {
-                        if let Some(stray) = done.stray_left() {
-                            log::warn!("save: could not remove {stray:?} after its file moved");
-                        }
                         let v = done.version();
                         match doc.finish_save(done) {
                             Finished::Saved => {
@@ -2887,16 +2946,27 @@ impl Editors {
     pub fn save_all_blocking(&mut self, cx: &mut Context<Self>) -> Vec<String> {
         self.settle_saves_blocking(cx);
         let mut failed = Vec::new();
-        for tab in self.tabs.iter_mut().filter(|t| t.dirty) {
+        for ix in 0..self.tabs.len() {
+            let tab = &mut self.tabs[ix];
+            if !tab.dirty {
+                continue;
+            }
             let Some(doc) = self.store.get_mut(tab.doc) else {
                 continue;
             };
-            match doc.save() {
+            let r = doc.save();
+            // The document follows its file when it moved during the save (ADR 1402): so
+            // does the tab.
+            let moved = doc.path().filter(|p| *p != tab.path).map(Path::to_path_buf);
+            match r {
                 Ok(_) => tab.dirty = doc.is_dirty(),
                 Err(e) => {
                     log::warn!("save {:?}: {e}", tab.path);
                     failed.push(format!("{} ({})", tab.title, save_reason(&e)));
                 }
+            }
+            if let Some(to) = moved {
+                self.move_tab(ix, to, cx);
             }
         }
         cx.notify();
@@ -2952,6 +3022,11 @@ impl Editors {
                     let ok = result.is_ok();
                     let ix = this.tabs.iter().position(|t| t.state == state);
                     if let Some(ix) = ix {
+                        if let Ok(done) = &result
+                            && let Some(left) = this.heed_save_result(ix, done)
+                        {
+                            cx.emit(EditorsEvent::Notice(left.into()));
+                        }
                         this.follow_rename_reported_during_save(ix, cx);
                     }
                     // A save whose file moved before it ended is made again where the file
@@ -2971,11 +3046,6 @@ impl Editors {
                     match result {
                         Ok(done) => {
                             if let Some(ix) = ix {
-                                if let Some(stray) = done.stray_left() {
-                                    log::warn!(
-                                        "save: could not remove {stray:?} after its file moved"
-                                    );
-                                }
                                 let v = done.version();
                                 let finished = this
                                     .store
