@@ -2376,6 +2376,27 @@ any step that fails, with a screenshot and Iridis's log.
    Iridis ends itself within about 4 seconds. Its log (`iridis.log`) ends with "system end:
    still running 4.0 s after a quit Iridis did not start …: exiting now", or a clean end.
 
+## Saves and moves (hardening AM)
+
+Batch AM (ADRs 1400–1404) fixes the review findings of batch AK. Linux runs them in
+`ide-doc`'s `tests/strays.rs` and the crash case `move-mid-save`; NTFS's case-insensitive
+names, its file ids and the Recycle Bin run unseen here (xwin clippy). On Windows a save
+does not see a move inside its own write (ADR 1402): it relies on the watcher's rename.
+Report any step that fails, with a screenshot and Iridis's log.
+
+1. **A case-only rename never loses the file.** Open `Money.ex`, type a line, press Ctrl+S
+   and at once, in PowerShell, `Rename-Item Money.ex money.ex`. When the save ends: the
+   folder holds the file under one of the names, **with the line**; nothing is in the
+   Recycle Bin; the tab has no unsaved dot.
+2. **Another program's move during a save.** On a network share or a slow USB stick, open a
+   file of a few MB, type a line, press Ctrl+S and at once `Move-Item a.ex b.ex` in
+   PowerShell. Either the tab ends at `b.ex`, clean, with the line (no `a.ex` left, or the
+   copy under the old name in the Recycle Bin, where Restore works), or, if the move was not
+   seen, the tab stays at `a.ex` with the line and `b.ex` keeps the old text: say which, and
+   attach Iridis's log. A file must never be lost either way.
+3. **A file you keep under the old name stays.** As in step 2, but put a new file at the old
+   name right after the move (`Copy-Item b.ex a.ex`): `a.ex` is still there afterwards.
+
 ## Review of the system end (hardening AK)
 
 Batch AK (ADRs 1380–1384) fixes the review findings of batch AI. Linux runs them in `cargo
