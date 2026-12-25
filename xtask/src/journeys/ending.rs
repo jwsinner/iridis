@@ -52,6 +52,14 @@
 //!   write, so the write lands at the old name: the tab ends clean at the new name with the
 //!   saved text, no file is left at the old name, nothing is asked, and the next start
 //!   offers nothing (ADR 1380).
+//!
+//! Hardening batch AM (ADRs 1400–1404):
+//!
+//! - `move-mid-save`: Ctrl+S, and another program moves the file inside the save's write,
+//!   20 ms before its rename (`IRIDIS_JOURNEY_MOVE_IN_SAVE`), so the rename makes the old
+//!   name again and the watcher reports no rename: the save sees the move itself, the tab
+//!   ends clean at the new name with the saved text, the copy at the old name is in the
+//!   trash (not removed), nothing is asked, and the next start offers nothing (ADR 1402).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -1070,6 +1078,134 @@ pub(super) fn rename_mid_save(
         Err(found.join("; "))
     }
 }
+
+/// Ctrl+S, and another program moves the file 20 ms before the save's rename: the save
+/// sees the move (the watcher cannot pair it once the old name is made again), the tab
+/// follows, the saved text is at the new name, the old name's copy goes to the trash
+/// (ADRs 1400, 1402).
+pub(super) fn move_mid_save(
+    env: &mut Env,
+    steps: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Res<()> {
+    const HELD: Duration = Duration::from_millis(20);
+    let project = copy_fixture(env, "move-mid-save", "library")?;
+    let from = project.join("lib/sample_bank/money.ex");
+    let to = project.join("lib/sample_bank/money_moved.ex");
+    let mut spec = env.spec("move-mid-save", vec![s(&project), s(&from)], &project);
+    let trash = spec.dir.join("trash");
+    spec.env.push(("IRIDIS_TRUST_FOR_PERF".into(), "1".into()));
+    spec.env.push((
+        "IRIDIS_JOURNEY_SLOW_SAVE_MS".into(),
+        HELD.as_millis().to_string(),
+    ));
+    spec.env
+        .push(("IRIDIS_JOURNEY_MOVE_IN_SAVE".into(), s(&to)));
+    let saved = "# hai line saved by Ctrl+S while another program moved the file";
+    let mut found: Vec<String> = Vec::new();
+    let mut a = App::start(&spec, 0)?;
+    let r = (|| -> Res<()> {
+        super::flows::wait_open(&mut a, &project)?;
+        type_unsaved(&mut a, "defmodule SampleBank.Money do", saved)?;
+        a.step("Ctrl+S: the file is moved inside the save's write, 20 ms before its rename");
+        let moved = a.log_count(MOVED_LOG);
+        a.key("secondary-s")?;
+        let t0 = Instant::now();
+        let clean = a.wait_state("the tab is saved at the new name", MIN, |st| {
+            st["dialog"] == Value::Bool(true)
+                || (st["active"]["dirty"] == Value::Bool(false)
+                    && st["active"]["path"]
+                        .as_str()
+                        .is_some_and(|p| p.ends_with("money_moved.ex")))
+        });
+        if a.log_count(MOVED_LOG) <= moved {
+            return Err("the file was never moved inside the save".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let st = a.state().ok_or("no probe state")?;
+        let path = st["active"]["path"].as_str().unwrap_or("").to_owned();
+        if clean.is_err() || st["dialog"] == Value::Bool(true) {
+            found.push(format!(
+                "the tab did not end clean at the new name (at {}, dirty {}, dialog {}, notice {:?})",
+                path.rsplit('/').next().unwrap_or(""),
+                st["active"]["dirty"],
+                st["dialog"],
+                st["status"]["notice"]
+            ));
+        } else {
+            notes.push(format!(
+                "the tab followed and was saved at the new name {:.2} s after Ctrl+S",
+                t0.elapsed().as_secs_f64()
+            ));
+        }
+        if from.exists() {
+            let left = std::fs::read_to_string(&from).unwrap_or_default();
+            found.push(format!(
+                "a file is left at the old name ({})",
+                if left.contains(saved) {
+                    "holding the saved text"
+                } else {
+                    "without the saved text"
+                }
+            ));
+        }
+        if !std::fs::read_to_string(&to)
+            .unwrap_or_default()
+            .contains(saved)
+        {
+            found.push("the moved file lacks the saved text".into());
+        }
+        // The copy the save made at the old name is in the trash, restorable.
+        let in_trash = trash.join("files/money.ex");
+        if !from.exists() {
+            if std::fs::read_to_string(&in_trash)
+                .unwrap_or_default()
+                .contains(saved)
+            {
+                notes.push("the copy at the old name is in the trash".into());
+            } else {
+                found.push("the copy at the old name was removed, not put in the trash".into());
+            }
+        }
+        let temps = stray_temps(&project);
+        if !temps.is_empty() {
+            found.push(format!("temporary files left: {temps:?}"));
+        }
+        a.kill()?;
+        super::check_reaped(&a.seen, Duration::from_secs(15))
+    })();
+    keep(env, &mut a, steps, "first start");
+    r?;
+    let mut next = spec.clone();
+    next.args = vec![s(&project), s(&to)];
+    next.env
+        .retain(|(k, _)| k != "IRIDIS_JOURNEY_MOVE_IN_SAVE" && k != "IRIDIS_JOURNEY_SLOW_SAVE_MS");
+    let mut b = App::start(&next, 1)?;
+    let r = (|| -> Res<()> {
+        super::flows::wait_open(&mut b, &project)?;
+        if b.wait_find("id:recovery-restore", Duration::from_secs(5))
+            .is_ok()
+        {
+            found.push("the next start offered unsaved text for a saved file".into());
+            b.click_id("recovery-later")?;
+        } else {
+            notes.push("the next start offered nothing".into());
+        }
+        if from.exists() {
+            found.push("the next start made the old file again".into());
+        }
+        quit_clean(&mut b, notes)
+    })();
+    keep(env, &mut b, steps, "restart");
+    r?;
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(found.join("; "))
+    }
+}
+
+const MOVED_LOG: &str = "journey: another program moved the file inside its save";
 
 /// How the end is stuck, and how it comes, in the budget cases.
 #[derive(Clone, Copy)]

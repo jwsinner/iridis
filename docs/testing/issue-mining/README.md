@@ -55,6 +55,7 @@ Classes found by more than one pass are listed once, in the row of the batch tha
 | AK: review of batch AI (a save finished after its file moved, the Windows budget exit, the slow-save hook, raw strings in the quit guard) | No catalogued class: four review findings, and a put-off rename dropped after a save | Merged (ADRs 1380–1384); verdicts below; Mac and Windows checks in the demo READMEs |
 | AJ: review of batch AG (a test held while it loads a module, a stepping test held while it runs its own lines) | No catalogued class: two review findings | Merged (ADRs 1370–1371); verdicts below |
 | AL: review of batch AH (`.` of `R` on a shorter line, `u` after a change that came back to its start, a multi-line put after `<C-o>`, `<C-o>` then a long macro, marks after a counted insert, nested `<C-o>`, `<C-o>` opening another tab) | VIM-02, VIM-11 reopened by the review (7 findings), and three older bugs its tests found | Merged (ADRs 1390–1396); verdicts below; Mac and Windows checks in the demo READMEs |
+| AM: review of batch AK (the stray at the old name: same file, a user's link or copy, Save As then an older save, a restamped Save As, a move inside the write, a second move) | No catalogued class: six review findings (data loss) | Merged (ADRs 1400–1404); verdicts below; Mac and Windows checks in the demo READMEs |
 | Founder's Mac and Windows | VSC-09, VSC-27, JB-09, JB-20, VIM-03, VIM-04, ZED-03–05, ZED-08 and the list below | Waiting on the founder |
 
 Each batch records, per class, the test that failed on main and passes after the fix. Its progress entry lists the classes it closed.
@@ -376,6 +377,22 @@ the test needs this branch's hooks: the `open-folder` driver command) and passes
 | Open Recent | Immune: Iridis has no recent-folders command | the command list (`actions.rs`) and the macOS menu (`macos.rs`) have no recent-folders command; the only "recent" is Git Log's alias |
 | A background job, `exec cmd` or a shell without job control reads as idle (review finding 1) | Exposed, fixed (ADR 1251) | `ide-proc/tests/unix.rs::pty_counts_background_exec_and_no_job_control_commands` (main: "not counted as running a command: [\"background job\", \"exec\", \"no job control\"]") |
 | A rename reported while a tab's read is in flight is dropped; the tab says deleted and a save recreates the old name (review finding 2) | Exposed, fixed (ADR 1252) | journey `rename-during-read` (main: "the tab follows the rename: not reached within 60 s", the tab on `account.ex`, deleted on disk) |
+
+### Batch AM verdicts (review of batch AK)
+Each finding was verified first. "Main" is main's code (3e7996d): its `ide-doc` with only
+this branch's new tests (`tests/strays.rs`, the trash setter left out), or its driver build
+with only this branch's test hook (`IRIDIS_JOURNEY_MOVE_IN_SAVE`) run by the new crash case.
+No case-insensitive file system is available without root here (no FUSE `ciopfs`), so the
+case-only rename is simulated by a linked folder, as the reviewer did.
+
+| Finding | Verdict after batch AM | Test (how it failed on main) |
+|---|---|---|
+| 1. The stray check removes the only copy when the old and new names are the same file (case-only rename on APFS/NTFS, an alias path) | Confirmed in `ide-doc` (latent in the app), fixed (ADR 1400): a save records the identity of the file it wrote; a stray is put away only if the old name is a regular file with that identity and one name, the new path is not that file, and it holds exactly the save's bytes and time | `tests/strays.rs::the_moved_file_under_its_old_name_is_never_put_away` (main: "the only copy was removed") |
+| 2. A file the user leaves at the old name is removed (a hard link, a symlink, a fresh file with the same bytes and a coarse time) | Confirmed, fixed with 1 (ADR 1400); a stray of ours now goes to the trash, never `remove_file`, and is left and reported when the trash cannot take it | `a_hard_link_left_at_the_old_name_is_kept` (main: "the user's hard link a.ex was removed"), `a_symlink_left_at_the_old_name_is_kept` ("the user's link a.ex was removed"), `a_fresh_file_with_the_strays_bytes_and_time_is_kept` ("a file someone wrote at a.ex was removed") |
+| 3. Save As, then an older Ctrl+S finishing, removes the original | Confirmed (API only), fixed (ADR 1401): saves are numbered at capture; one captured before a recorded Save As records and moves nothing | `an_older_save_ending_after_a_save_as_leaves_the_original` (main: "the original a.ex was removed") |
+| 4. A restamped save inherits `save_as` and puts the document back at a moved Save As's name | Confirmed (API only), fixed (ADR 1404): the restamped result takes its kind from its own job | `a_restamped_save_is_not_a_save_as` (main: "the document went back to c.ex") |
+| 5. A move inside the save's write (under ~50 ms before its rename) is never followed: the watcher drops the pair once the old name exists again; FSEvents never pairs | Confirmed, fixed (ADR 1402) on Linux and macOS: the safe writer holds the original while it writes and, after its rename, sees that it still has a name and where; the tab follows a move within the project. Windows: unchanged (founder check) | `ide-doc` `a_move_inside_the_write_is_seen_by_the_save` (main: "the document stayed at a.ex"); crash case `move-mid-save`, 20 ms hold (main with only the hook: "the tab did not end clean at the new name (at money.ex, dirty false); a file is left at the old name (holding the saved text); the moved file lacks the saved text") |
+| 6. A second move during the follow-up: the settle drops a third `Moved`; `Document::save` drops a second with `let _` | Plausible on main (neither could see a second move there), reachable with 5; fixed (ADR 1403): both chase up to `MOVES_CHASED` (8), then say so, nothing recorded or removed | `a_file_that_moves_twice_during_a_save_is_chased` (main: the document stayed at `a.ex`), `a_file_that_keeps_moving_is_chased_a_bounded_number_of_times` |
 
 ### Batch AK verdicts (review of batch AI)
 Each finding was verified first. "Main" is main's code (e655727): its driver build run by

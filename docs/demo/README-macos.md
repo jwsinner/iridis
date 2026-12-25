@@ -1912,6 +1912,27 @@ xtask crash` (`rename-mid-edit`, `sigterm-mid-save`, `sigint-again-mid-end`,
    with "system end: SIGINT again: exiting now" (or a clean end, if it had already
    finished).
 
+## Saves and moves (hardening AM)
+
+Batch AM (ADRs 1400–1404) fixes the review findings of batch AK. Linux runs them in
+`ide-doc`'s `tests/strays.rs` and the crash case `move-mid-save`; APFS's case-insensitive
+names, `F_GETPATH` and the Finder Trash run unseen here (`check-macos`). Report any step
+that fails, with a screenshot and Iridis's log.
+
+1. **A case-only rename never loses the file.** On the Mac's own disk (APFS,
+   case-insensitive), open `Money.ex`, type a line, press ⌘S and at once, in Terminal,
+   `mv Money.ex money.ex`. When the save ends: the folder (`ls`) holds the file under one
+   of the names, **with the line**; nothing is in the Trash; the tab has no unsaved dot.
+2. **Another program's move during a save is followed.** Open a file, type a line, and from
+   Terminal run `sleep 0.3; mv lib/a.ex lib/b.ex` just before pressing ⌘S (try a few times
+   so the move lands while the save runs, a file of a few MB helps). The tab ends at
+   `b.ex`, clean, `b.ex` has the line, and no `a.ex` is in the folder. If a copy was made
+   under the old name, it is in the Trash (Finder → Trash → `a.ex`, Put Back works), and
+   Iridis's log says "was moved to … inside its save's write: followed".
+3. **A link you keep under the old name stays.** `mv a.ex b.ex; ln -s b.ex a.ex` in
+   Terminal while a save of `a.ex` runs (as in step 2): the link `a.ex` is still there
+   afterwards (`ls -l`).
+
 ## Review of the system end (hardening AK)
 
 Batch AK (ADRs 1380–1384) fixes the review findings of batch AI. Linux runs them in `cargo

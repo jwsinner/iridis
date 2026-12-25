@@ -17,14 +17,16 @@ fault-inject = ["dep:libc"]
 
 [target.'cfg(unix)'.dependencies]
 # access(W_OK) for read-only files; extended attributes copied to the new file
-# (Linux, macOS). Already in the graph through ide-fs and gpui, same version.
+# (Linux, macOS); the file being replaced held open during the write (O_PATH, F_GETPATH;
+# ADR 1402). Already in the graph through ide-fs and gpui, same version.
 rustix = { version = "1.1.6", features = ["fs"] }
 # fault-inject only: RLIMIT_FSIZE in a child test process (an unprivileged full disk).
 libc = { version = "0.2.191", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # GetFileInformationByHandle: a file's hard link count, so a save writes linked files in place
-# (ADR 1186). Already in the graph through ide-proc, same version.
+# (ADR 1186), and its identity (GetFileInformationByHandleEx, ADR 1400). Already in the graph
+# through ide-proc, same version.
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]

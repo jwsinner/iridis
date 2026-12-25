@@ -31,8 +31,8 @@ pub use document::{
 pub use history::HistoryLimits;
 pub use id::{DocId, Version};
 pub use io::{
-    DiskStamp, DiskState, LoadedFile, NotText, SaveDone, SaveError, SaveJob, content_hash,
-    disk_state, time_is_fine,
+    DiskStamp, DiskState, LoadedFile, MOVES_CHASED, NotText, SaveDone, SaveError, SaveJob,
+    content_hash, disk_state, set_stray_bin, time_is_fine,
 };
 pub use log::{Changes, Cursor, Edit, EditIter, LogLimits};
 pub use recovery::{Recovered, RecoveryError};

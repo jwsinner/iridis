@@ -174,6 +174,56 @@ fn the_target_is_old_until_the_rename() {
     assert_eq!(fs::read_to_string(&p).unwrap(), "new\n");
 }
 
+/// Proves (ADR 1400): a write names the identity of the file it made, the one at the path
+/// afterwards, and a replaced file is not reported as moved.
+#[test]
+fn a_write_names_the_file_it_made() {
+    let d = Dir::new("identity");
+    let p = d.join("a.ex");
+    fs::write(&p, "old\n").unwrap();
+    let before = ide_write::entry(&p).unwrap().unwrap();
+    let w = ide_write::write(&p, b"new\n", &OPTS).unwrap();
+    let after = ide_write::entry(&p).unwrap().unwrap();
+    assert!(after.is_file);
+    assert_eq!(after.links, 1);
+    assert!(w.id.is_some());
+    assert_eq!(w.id, after.id);
+    if cfg!(any(unix, windows)) {
+        assert_ne!(before.id, after.id, "a rename makes a new file");
+    }
+    assert_eq!(w.moved_to, None, "replaced, not moved");
+    assert_eq!(ide_write::entry(&d.join("none.ex")).unwrap(), None);
+}
+
+/// Proves (ADR 1402): another program moves the file inside the write (after it began,
+/// before its rename), so the rename makes a new file at the old name; the write says where
+/// the original went. Linux and macOS (a handle on the original); elsewhere `None`.
+#[test]
+fn a_move_inside_the_write_is_reported() {
+    let d = Dir::new("moved");
+    let a = d.join("a.ex");
+    let b = d.join("b.ex");
+    fs::write(&a, "old\n").unwrap();
+    let (aa, bb) = (a.clone(), b.clone());
+    fault::inject(
+        &a,
+        Fault::BeforeRename(Arc::new(move || fs::rename(&aa, &bb).unwrap())),
+    );
+    let w = ide_write::write(&a, b"new\n", &OPTS).unwrap();
+    fault::clear(&a);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "new\n");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "old\n");
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        let got = w.moved_to.expect("the move was not seen");
+        assert_eq!(
+            fs::canonicalize(got).unwrap(),
+            fs::canonicalize(&b).unwrap()
+        );
+    } else {
+        assert_eq!(w.moved_to, None);
+    }
+}
+
 /// Proves: concurrent writers of one path never share a temporary file; the file ends with
 /// one complete version and nothing is left behind.
 #[test]

@@ -92,11 +92,17 @@ pub fn stall_end(_at: &str) {}
 /// temporary file complete, just before the rename, while it holds the document's save lock
 /// (an `ide-write` fault hook): a system end or a move comes while the save is mid-write, and
 /// the system end's settle must wait for it (ADRs 1361, 1383). Called on the save's thread.
+///
+/// With `IRIDIS_JOURNEY_MOVE_IN_SAVE=<path>` too, the first held save's file is moved there
+/// at the start of its hold, as another program (`git mv`, a file manager) would: the move
+/// lands inside the write, a short hold apart from the save's rename (ADR 1402).
 #[cfg(feature = "driver")]
 pub fn slow_save(path: &Path) {
     use ide_write::fault::{self, Fault};
     static MS: OnceLock<u64> = OnceLock::new();
     static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static MOVE_TO: OnceLock<Option<PathBuf>> = OnceLock::new();
+    static MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let ms = *MS.get_or_init(|| {
         std::env::var("IRIDIS_JOURNEY_SLOW_SAVE_MS")
             .ok()
@@ -114,9 +120,21 @@ pub fn slow_save(path: &Path) {
         return;
     }
     held.push(target.clone());
+    let move_to = MOVE_TO
+        .get_or_init(|| std::env::var_os("IRIDIS_JOURNEY_MOVE_IN_SAVE").map(PathBuf::from))
+        .clone();
+    let from = target.clone();
     fault::inject(
         &target,
         Fault::BeforeRename(std::sync::Arc::new(move || {
+            if let Some(to) = &move_to
+                && !MOVED.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                match std::fs::rename(&from, to) {
+                    Ok(()) => log::info!("journey: another program moved the file inside its save"),
+                    Err(e) => log::warn!("journey: the move inside the save failed: {e}"),
+                }
+            }
             log::info!("journey: a save is held {ms} ms inside its write");
             std::thread::sleep(std::time::Duration::from_millis(ms));
             log::info!("journey: the held save goes on");

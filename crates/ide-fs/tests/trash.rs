@@ -412,3 +412,28 @@ fn a_real_tmpfs_mount_gets_its_own_trash() {
         "never copied to the home trash"
     );
 }
+
+/// ADR 1400: the file a save left at its document's old name goes to the trash (restorable),
+/// and only a regular file does: a link or a folder there is refused and left.
+#[test]
+fn a_saves_stray_goes_to_the_trash_and_only_a_file_does() {
+    let (_d, project, trash) = setup();
+    let stray = project.join("a.ex");
+    fs::write(&stray, "saved\n").unwrap();
+    trash.put_stray(&stray).unwrap();
+    assert!(!stray.exists());
+    let files = _d.path().join("data/Trash/files/a.ex");
+    assert_eq!(fs::read_to_string(files).unwrap(), "saved\n");
+    assert_eq!(
+        trash.put_stray(&stray).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    fs::write(project.join("b.ex"), "b\n").unwrap();
+    symlink("b.ex", &stray).unwrap();
+    assert!(trash.put_stray(&stray).is_err());
+    assert!(fs::symlink_metadata(&stray).is_ok(), "the link was taken");
+    let dir = project.join("lib");
+    fs::create_dir(&dir).unwrap();
+    assert!(trash.put_stray(&dir).is_err());
+    assert!(dir.is_dir());
+}

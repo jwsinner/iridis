@@ -112,6 +112,10 @@ fn main() {
         );
     }
 
+    // The file a save leaves at its old name after the file moved goes to the trash, not
+    // away (ADR 1400).
+    ide_doc::set_stray_bin(ide_fs::delete::stray_to_trash);
+
     // A logout, `kill`, a container stop or the terminal closing: keep the work, then quit
     // (ADR 1300).
     let signals = system_end::install();

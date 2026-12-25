@@ -109,6 +109,238 @@ pub struct Written<T> {
     pub modified: Option<SystemTime>,
     /// How it was written.
     pub how: How,
+    /// The written file's identity (ADR 1400), from its own handle.
+    pub id: Option<FileId>,
+    /// The file this write was to replace had been moved here (another program's rename
+    /// landing between the start of the write and its rename), so the rename made a new
+    /// file at the target instead of replacing it (ADR 1402). Linux and macOS, from a handle
+    /// held on the original since the write began; `None` elsewhere and for writes in place.
+    pub moved_to: Option<PathBuf>,
+}
+
+/// A file's identity on its file system (ADR 1400): device, inode and status-change time on
+/// Unix (a file system may give a removed file's inode number to the next new file, ext4 and
+/// tmpfs at once; the change time tells them apart, and changes too when anything is done to
+/// the file's name or metadata), volume serial number and file id on Windows (NTFS's id
+/// carries a sequence number, so it is never reused). Two paths with the same identity name
+/// the same file (a hard link, another case of the name on a case-insensitive volume, a path
+/// through a linked folder), unchanged since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FileId {
+    dev: u64,
+    ino: u128,
+    changed: i128,
+}
+
+#[cfg(unix)]
+fn unix_id(m: &fs::Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt as _;
+    FileId {
+        dev: m.dev(),
+        ino: u128::from(m.ino()),
+        changed: i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec()),
+    }
+}
+
+/// What is at a path, the last component not followed (ADR 1400).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// A regular file (not a symbolic link, folder or device).
+    pub is_file: bool,
+    /// Its identity, when the platform gives one.
+    pub id: Option<FileId>,
+    /// How many names it has (hard links).
+    pub links: u64,
+}
+
+/// What is at `path`, not following a symbolic link there; `None` when nothing is.
+pub fn entry(path: &Path) -> io::Result<Option<Entry>> {
+    let m = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let is_file = m.file_type().is_file();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Some(Entry {
+            is_file,
+            id: Some(unix_id(&m)),
+            links: m.nlink(),
+        }))
+    }
+    #[cfg(windows)]
+    {
+        if !is_file {
+            return Ok(Some(Entry {
+                is_file,
+                id: None,
+                links: 1,
+            }));
+        }
+        // A regular file (not a reparse point): opened only to read its information.
+        let f = {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            OpenOptions::new().access_mode(0).share_mode(7).open(path)
+        };
+        let (id, links) = match f {
+            Ok(f) => win_identity(&f),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(Some(Entry { is_file, id, links }))
+    }
+    #[cfg(not(any(unix, windows)))]
+    Ok(Some(Entry {
+        is_file,
+        id: None,
+        links: 1,
+    }))
+}
+
+/// The identity of an open file; `meta` is its metadata when already read (Unix: no call).
+fn id_of(f: &File, meta: Option<&fs::Metadata>) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        let own;
+        let m = match meta {
+            Some(m) => m,
+            None => {
+                own = f.metadata().ok()?;
+                &own
+            }
+        };
+        Some(unix_id(m))
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        win_identity(f).0
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (f, meta);
+        None
+    }
+}
+
+/// Identity and hard link count of an open file (NTFS, ReFS: the 128-bit id when the volume
+/// gives one, else the 64-bit index).
+#[cfg(windows)]
+fn win_identity(f: &File) -> (Option<FileId>, u64) {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+    // SAFETY: zeroed plain-data structs, filled by the calls below.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `f` is open for the whole call, and `info` is the struct it expects.
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
+        return (None, 1);
+    }
+    let links = u64::from(info.nNumberOfLinks);
+    // SAFETY: as above.
+    let mut ex: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: `f` is open, `ex` is a FILE_ID_INFO and its size is passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            f.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut ex).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    let id = if ok != 0 {
+        FileId {
+            dev: ex.VolumeSerialNumber,
+            ino: u128::from_le_bytes(ex.FileId.Identifier),
+            changed: 0,
+        }
+    } else {
+        FileId {
+            dev: u64::from(info.dwVolumeSerialNumber),
+            ino: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
+            changed: 0,
+        }
+    };
+    (Some(id), links)
+}
+
+/// The original file, as a write begins: its metadata, and (Linux, macOS) a handle on it,
+/// so a move of it before the rename is seen afterwards (ADR 1402). Linux opens it with
+/// `O_PATH` (no read permission needed, no device opened); macOS read-only and
+/// non-blocking. When it cannot be opened, its metadata alone, as before.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn original(target: &Path) -> io::Result<(Option<fs::Metadata>, Option<File>)> {
+    use rustix::fs::{Mode, OFlags};
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let flags = OFlags::PATH | OFlags::CLOEXEC;
+    #[cfg(target_os = "macos")]
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    match rustix::fs::open(target, flags, Mode::empty()) {
+        Ok(fd) => {
+            let f = File::from(fd);
+            let m = f.metadata()?;
+            Ok((Some(m), Some(f)))
+        }
+        Err(rustix::io::Errno::NOENT) => Ok((None, None)),
+        Err(_) => match fs::metadata(target) {
+            Ok(m) => Ok((Some(m), None)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((None, None)),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn original(target: &Path) -> io::Result<(Option<fs::Metadata>, Option<File>)> {
+    match fs::metadata(target) {
+        Ok(m) => Ok((Some(m), None)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((None, None)),
+        Err(e) => Err(e),
+    }
+}
+
+/// After the rename made `target`: where the original (`held`) is now, if it still has a
+/// name, other than `target` (it was moved away before the rename, ADR 1402). A replaced
+/// file has no name left, so this is one `fstat` on the ordinary save.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn moved_away(held: &File, target: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    let m = held.metadata().ok()?;
+    if m.nlink() == 0 {
+        return None;
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let now = {
+        use std::os::fd::AsRawFd as _;
+        fs::read_link(format!("/proc/self/fd/{}", held.as_raw_fd())).ok()?
+    };
+    #[cfg(target_os = "macos")]
+    let now = {
+        use std::os::unix::ffi::OsStringExt as _;
+        let c = rustix::fs::getpath(held).ok()?;
+        PathBuf::from(std::ffi::OsString::from_vec(c.into_bytes()))
+    };
+    // A client's silly rename of a file it still holds (NFS `.nfsXXXX`, FUSE
+    // `.fuse_hiddenXXXX`) is not a move.
+    let name = now.file_name()?.to_string_lossy();
+    if name.starts_with(".nfs") || name.starts_with(".fuse_hidden") {
+        return None;
+    }
+    // The name the system gave is the file's now (not a stale one).
+    let there = entry(&now).ok()??;
+    if now == target || there.id != id_of(held, Some(&m)) {
+        return None;
+    }
+    Some(now)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn moved_away(_: &File, _: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// The error payload of a refused write-protected file.
@@ -203,11 +435,7 @@ pub fn write_with<T>(
     fill: impl FnOnce(&mut dyn Write) -> io::Result<T>,
 ) -> io::Result<Written<T>> {
     let target = resolve(path)?;
-    let orig = match fs::metadata(&target) {
-        Ok(m) => Some(m),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
+    let (orig, held) = original(&target)?;
     if let Some(m) = &orig {
         if !m.is_file() {
             return Err(io::Error::new(
@@ -241,11 +469,15 @@ pub fn write_with<T>(
             Ok(()) => {
                 guard.0 = None;
                 sync_dir(dir);
+                let meta = tmp.metadata().ok();
+                let moved_to = held.as_ref().and_then(|h| moved_away(h, &target));
                 return Ok(Written {
                     value,
+                    modified: meta.as_ref().and_then(|m| m.modified().ok()),
+                    id: id_of(&tmp, meta.as_ref()),
+                    moved_to,
                     path: target,
                     len,
-                    modified: tmp.metadata().ok().and_then(|m| m.modified().ok()),
                     how: How::Renamed,
                 });
             }
@@ -259,6 +491,7 @@ pub fn write_with<T>(
 
     // In place. Opening fails before anything is written (a file held without write
     // sharing, a permission): the target is untouched and the temporary file goes.
+    drop(held);
     let mut out = OpenOptions::new().write(true).open(&target)?;
     match copy_in_place(&mut tmp, &mut out, len, &target) {
         Ok(modified) => {
@@ -270,6 +503,8 @@ pub fn write_with<T>(
                 len,
                 modified,
                 how: How::InPlace(reason),
+                id: id_of(&out, None),
+                moved_to: None,
             })
         }
         Err(e) => {
@@ -279,12 +514,15 @@ pub fn write_with<T>(
             if reason != InPlace::RenameRefused && fs::rename(&tmp_path, &target).is_ok() {
                 guard.0 = None;
                 sync_dir(dir);
+                let meta = tmp.metadata().ok();
                 return Ok(Written {
                     value,
                     path: target,
                     len,
-                    modified: tmp.metadata().ok().and_then(|m| m.modified().ok()),
+                    modified: meta.as_ref().and_then(|m| m.modified().ok()),
                     how: How::Renamed,
+                    id: id_of(&tmp, meta.as_ref()),
+                    moved_to: None,
                 });
             }
             guard.0 = None;
