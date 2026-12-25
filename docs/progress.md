@@ -4674,6 +4674,6 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Checks** (Linux):
   - fmt; `perf check-budgets` (51, valid); xtask tests (135); `check-hot`; `check-private` (2,633 tracked files clean); `known-limitations` (regenerated) and `--check`; `cargo deny check`: all pass.
   - Workspace tests without ide-ui: 1,420 passed, 0 failed, 158 ignored (main about 1,407; the 13 new: 10 in `ide-doc` `tests/strays.rs`, 2 in `ide-write` `tests/faults.rs`, 1 in `ide-fs` `tests/trash.rs`). No gated Elixir suite covers `ide-doc`, `ide-write`, `ide-fs`, `ide-ui` or `xtask`.
-  - ide-ui in Docker: clippy with and without `--features driver`: clean; tests 443 passed, 2 ignored. Journeys 19/19 (load 4–12) and crash cases 25/25 (24 + `move-mid-save`; load 8–31), each with redaction.
-  - Windows xwin clippy `--all-targets` for ide-write, ide-doc, ide-fs, ide-ui and xtask: XWIN. `check-macos`: MAC.
+  - ide-ui in Docker: clippy with and without `--features driver`: clean; tests 443 passed, 2 ignored. Journeys 19/19 and crash cases 25/25 (24 + `move-mid-save`), each with redaction, run twice (the second after the change-time fix; 1-minute load 4–31).
+  - Windows xwin clippy `--all-targets` for ide-write, ide-doc, ide-fs, ide-ui and xtask: clean. `check-macos`: clean (type-checked, not linked: `O_PATH`'s macOS side, `F_GETPATH` and the Finder Trash are the founder's).
 - **Upstream, worth filing (not filed; GitHub is read-only here):** none.
