@@ -11,7 +11,9 @@
 //!   editor's own `replace` (one undo step each), the caret and visual selections (block
 //!   mode as one selection per line), undo and redo through the editor's actions, and
 //!   [`Effect::Collapse`] by undoing back to the text before the change and redoing it as
-//!   one edit, so one Vim change is one step in the editor's undo (ADR 0672).
+//!   one edit, so one Vim change is one step in the editor's undo (ADR 0672). The adapter
+//!   counts the undo steps the editor records ([`vim::events::Steps`]), so a collapse
+//!   undoes the change's own steps and no more (hardening AO, ADR 1420).
 //! - **Looks.** Normal mode draws a block cursor (a filled range over the character),
 //!   search matches are filled, the status bar shows the mode, pending keys and `recording
 //!   @q`, and the command line (`:`, `/`, `?`) is a strip under the editor.
@@ -97,6 +99,13 @@ pub(super) struct VimKeys {
     /// own, its undos and redos, and a collapse's or the line-ending check's to pass over
     /// (ADRs 1271, 1291).
     expect: vim::events::Expect,
+    /// The undo steps the editor has recorded, as the adapter counts them, with where the
+    /// change in progress and a macro run began (hardening AO, ADR 1420).
+    steps: vim::events::Steps,
+    /// After `<C-o>gd`: the editor, caret and text Go to Definition's answer would land on.
+    /// Once the caret or the text there changes, the answer has landed (or never will), and a
+    /// later tab switch is not the command's (hardening AO, ADR 1422).
+    definition_at: Option<(EntityId, usize, Rope)>,
     /// Engine steps since the queue was last empty: a run sliced over frames keeps its cap
     /// (ADR 1228).
     run_steps: usize,
@@ -320,6 +329,9 @@ impl Editors {
     }
 
     fn vim_keystroke(&mut self, ev: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Any key the user types, Vim's or the IDE's (a tab switch shortcut): a tab switch
+        // from here on is not `<C-o>`'s command's (hardening AO, ADR 1422).
+        self.vim_ctrl_o_wait_over();
         let Some(ix) = self.active else {
             return;
         };
@@ -388,19 +400,77 @@ impl Editors {
         let mark = self.vim.expect.mark();
         let this = cx.entity().downgrade();
         cx.defer(move |cx| {
-            this.update(cx, |this, _| {
+            this.update(cx, |this, cx| {
                 let n = this.vim.expect.forget_before(mark);
                 if n > 0 {
                     log::debug!("vim: {n} expected editor event(s) never came");
                 }
+                this.vim_update_over(cx);
             })
             .ok();
         });
     }
 
+    /// The update that ran keys is over, its deferred actions too (`window.dispatch_action`
+    /// defers, and this runs after them): a `<C-o>` command that opened no tab by now and
+    /// waits for nothing is done, so a later tab switch starts in normal mode. One that
+    /// waits (`:e` of a file still loading, Go to Definition's answer) keeps the insert for
+    /// the switch it makes (hardening AO, ADR 1422).
+    fn vim_update_over(&mut self, cx: &App) {
+        let Some(v) = self.vim.vim.as_mut() else {
+            return;
+        };
+        v.run_over();
+        if v.ctrl_o_awaits_definition() {
+            if let Some(ix) = self.active {
+                let state = &self.tabs[ix].state;
+                let s = state.read(cx);
+                self.vim.definition_at = Some((state.entity_id(), s.cursor(), s.text().clone()));
+            }
+        } else {
+            self.vim.definition_at = None;
+        }
+    }
+
+    /// The user typed or clicked: what `<C-o>`'s command waited for is no longer its.
+    fn vim_ctrl_o_wait_over(&mut self) {
+        self.vim.definition_at = None;
+        if let Some(v) = self.vim.vim.as_mut() {
+            v.ctrl_o_wait_over();
+        }
+    }
+
+    /// Effects of a sync (a caret the editor moved, a tab switched to): the caret, and where
+    /// a change it began starts in the editor's undo history (ADR 1420).
+    fn vim_sync_effects(
+        &mut self,
+        state: &Entity<EditorState>,
+        effects: Vec<Effect>,
+        cx: &mut Context<Self>,
+    ) {
+        for e in effects {
+            match e {
+                Effect::Cursor(c) => state.update(cx, |s, cx| s.set_selected_range(c..c, cx)),
+                Effect::Begin(scope) => self.vim.steps.begin(scope),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the tab of `state` is read-only (the engine then makes no edit; ADR 1421).
+    fn vim_read_only(&self, state: &Entity<EditorState>) -> bool {
+        let id = state.entity_id();
+        self.tabs
+            .iter()
+            .any(|t| t.read_only && t.state.entity_id() == id)
+    }
+
     /// The active editor changed: the engine starts over in normal mode there.
     fn vim_switch(&mut self, id: EntityId) {
         self.vim.buffer = Some(id);
+        // Another editor's undo history.
+        self.vim.steps.reset();
+        self.vim.definition_at = None;
         self.vim.run_steps = 0;
         self.vim.slice = Duration::ZERO;
         if let Some(v) = self.vim.vim.as_mut() {
@@ -476,6 +546,7 @@ impl Editors {
                     elixir: tab.lang.is_elixir(),
                     heex: tab.lang.is_heex(),
                     paths: &paths,
+                    read_only: tab.read_only,
                 };
                 let Some(vim) = self.vim.vim.as_mut() else {
                     return;
@@ -514,6 +585,9 @@ impl Editors {
     /// the clicked place edits text the macro never pointed at (hardening Z, ADR 1273; AB, ADR
     /// 1290). Scrolling is not a click and leaves the run alone.
     pub(super) fn vim_pointer_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A click is the user's: a tab switch it makes is not `<C-o>`'s command's
+        // (hardening AO, ADR 1422).
+        self.vim_ctrl_o_wait_over();
         if !self.vim.resume {
             return;
         }
@@ -595,6 +669,7 @@ impl Editors {
         if vim::text::Text::new(&text).is_boundary(cursor.min(text.len())) {
             return;
         }
+        let read_only = self.vim_read_only(state);
         let Some(vim) = self.vim.vim.as_mut() else {
             return;
         };
@@ -612,12 +687,10 @@ impl Editors {
             elixir: false,
             heex: false,
             paths: &paths,
+            read_only,
         };
-        for e in vim.sync(&ctx) {
-            if let Effect::Cursor(c) = e {
-                state.update(cx, |s, cx| s.set_selected_range(c..c, cx));
-            }
-        }
+        let effects = vim.sync(&ctx);
+        self.vim_sync_effects(state, effects, cx);
     }
 
     fn vim_apply(
@@ -630,6 +703,7 @@ impl Editors {
     ) {
         match e {
             Effect::Edit { range, text } => {
+                // The engine makes none on a read-only tab (ADR 1421); this stays as a guard.
                 if self.tabs[ix].read_only {
                     cx.emit(EditorsEvent::Notice("This file is read-only".into()));
                     return;
@@ -638,6 +712,8 @@ impl Editors {
                     return;
                 }
                 self.vim.expect.own();
+                let changed = vim::events::changes(state.read(cx).text(), range.clone(), &text);
+                self.vim.steps.own(changed);
                 state.update(cx, |s, cx| {
                     s.set_selected_range(range, cx);
                     s.replace(text, window, cx);
@@ -659,11 +735,10 @@ impl Editors {
                 );
                 state.update(cx, |s, cx| s.set_selections(sels, cx));
             }
-            Effect::Collapse {
-                before,
-                cap,
-                passes,
-            } => self.vim_collapse(ix, state, before, (cap, passes), window, cx),
+            Effect::Begin(scope) => self.vim.steps.begin(scope),
+            Effect::Collapse { before, cap, scope } => {
+                self.vim_collapse(ix, state, before, (cap, scope), window, cx)
+            }
             Effect::Undo(n) | Effect::Redo(n) => {
                 let undo = matches!(e, Effect::Undo(_));
                 let fh = state.read(cx).focus_handle(cx);
@@ -681,6 +756,11 @@ impl Editors {
                         break;
                     }
                     self.vim.expect.history();
+                    if undo {
+                        self.vim.steps.undo();
+                    } else {
+                        self.vim.steps.redo();
+                    }
                 }
                 // The editor's undo selects the text it brings back; in normal mode the
                 // caret goes to the change's start instead, or the caret observer would take
@@ -745,81 +825,59 @@ impl Editors {
         }
     }
 
-    /// One undo step for a change that took several: undo back to `before`, then redo the
-    /// whole change as one edit. If `before` is not reached in `cap` undos (something else
-    /// edited meanwhile), the undos are redone and the steps stay as they are. A change that
+    /// One undo step for a change that took several: undo the steps the editor recorded since
+    /// the change (or the macro run, `scope`) began, back to `before`, then redo the whole
+    /// change as one edit. If `before` is not reached (something else edited meanwhile, or
+    /// the count is off), the undos are redone and the steps stay as they are. A change that
     /// ended where it began (text typed and all taken back, Replace mode's `<C-u>`) is no
     /// step: its steps are undone, so `u` next takes back the change before it, not half of
-    /// what was typed and deleted (hardening AH, ADR 1356). A change that came back to
-    /// `before` on the way meets it `passes` times: the undo goes on to the last, the
-    /// change's start, so no step of it is left behind (hardening AL, ADR 1391).
+    /// what was typed and deleted (hardening AH, ADR 1356). The undos are the change's own,
+    /// counted ([`vim::events::Steps`]): a change that came back to `before` on the way is
+    /// undone to its start, and never past it into the changes before it (hardening AO,
+    /// ADR 1420).
     fn vim_collapse(
         &mut self,
         ix: usize,
         state: &Entity<EditorState>,
         before: Rope,
-        (cap, passes): (usize, usize),
+        (cap, scope): (usize, vim::events::Scope),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.tabs[ix].read_only {
+            return;
+        }
+        let Some((steps, joined)) = self.vim.steps.span(scope) else {
+            log::debug!("vim: collapse with no start in the undo history; steps left");
+            return;
+        };
         let (fin, cursor) = {
             let s = state.read(cx);
             (s.text().clone(), s.cursor())
         };
-        if self.tabs[ix].read_only {
-            return;
-        }
         let empty = fin == before;
         let fh = state.read(cx).focus_handle(cx);
-        // `n` counts the undos that changed the text: each made an event. One that changed
-        // nothing found no step left (the editor's history keeps 1,000), and made none
-        // (hardening AB, ADR 1292).
-        let mut n = 0;
-        // The undos that reached `before`, and how many it took to reach it the last time.
-        let mut met = 0;
-        let mut deepest = 0;
-        while n < cap {
-            let prev = state.read(cx).text().clone();
-            fh.dispatch_action(&Undo, window, cx);
-            let s = state.read(cx);
-            if *s.text() == prev {
-                break;
-            }
-            n += 1;
-            if *s.text() == before {
-                met += 1;
-                deepest = n;
-                if met >= passes {
-                    break;
-                }
-                continue;
-            }
-            if s.text().len() == prev.len() && n > 1 && *s.text() == fin {
-                break;
-            }
-        }
-        // Past the last `before` met (the count was high, or the editor joined steps): back
-        // to it. Each undo and redo made an event.
-        let mut events = n;
-        if met > 0 {
-            while n > deepest {
+        // Each undo that changed the text made an event; one that changed nothing found no
+        // step left (the editor keeps 1,000) and made none (hardening AB, ADR 1292).
+        let (n, reached) = vim::events::collapse_walk(steps, joined, cap, |w| match w {
+            vim::events::Walk::Undo => {
                 let prev = state.read(cx).text().clone();
-                fh.dispatch_action(&Redo, window, cx);
-                if *state.read(cx).text() == prev {
-                    break;
-                }
-                n -= 1;
-                events += 1;
+                fh.dispatch_action(&Undo, window, cx);
+                *state.read(cx).text() != prev
             }
+            vim::events::Walk::AtBefore => *state.read(cx).text() == before,
+        });
+        for _ in 0..n {
+            self.vim.steps.undo();
         }
-        let n = events;
-        if *state.read(cx).text() == before && empty {
+        if reached && empty {
             self.vim.expect.skip(n);
             state.update(cx, |st, cx| st.set_selected_range(cursor..cursor, cx));
-        } else if *state.read(cx).text() == before {
+        } else if reached {
             let (s, ea, eb) = vim::diff(&before, &fin);
             let new = fin.slice(s..eb).to_string();
             self.vim.expect.skip(n + 1);
+            self.vim.steps.own(true);
             state.update(cx, |st, cx| {
                 st.set_selected_range(s..ea, cx);
                 st.replace(new, window, cx);
@@ -835,6 +893,7 @@ impl Editors {
                     break;
                 }
                 redone += 1;
+                self.vim.steps.redo();
             }
             self.vim.expect.skip(n + redone);
         }
@@ -927,6 +986,21 @@ impl Editors {
             by => by,
         };
         let buffer = state.entity_id().as_u64();
+        // An edit the adapter did not make: the editor's typing joins its undo step as
+        // gpui-base joins it; the adapter's own were counted when made (ADR 1420).
+        if by.is_none() {
+            match ev.edits() {
+                [(e, after)] => {
+                    self.vim
+                        .steps
+                        .ide(e.start_byte, e.old_end_byte, e.new_end_byte, before, after)
+                }
+                edits => {
+                    let changed = edits.last().is_some_and(|(_, after)| after != before);
+                    self.vim.steps.ide_batch(edits.len(), changed);
+                }
+            }
+        }
         // Where the editor's caret is after the edit: an input method typed there (ADR 1272).
         let caret = state.read(cx).cursor();
         if let Some(v) = self.vim.vim.as_mut() {
@@ -965,6 +1039,9 @@ impl Editors {
             return;
         }
         self.vim.expect.skip(events);
+        // Its undo took the newest step back and its redo or edit made one: as many steps,
+        // the typing before closed (ADR 1420).
+        self.vim.steps.boundary();
         self.vim_forget_unsent_events(cx);
         let buffer = state.entity_id().as_u64();
         if let Some(v) = self.vim.vim.as_mut() {
@@ -980,12 +1057,26 @@ impl Editors {
     /// edit placing the caret: the next slice goes on from there. A click stopped the run
     /// already (hardening AB, ADR 1290).
     pub(super) fn vim_caret_moved(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
-        let Some(vim) = self.vim.vim.as_mut() else {
-            return;
-        };
         if self.vim.buffer != Some(state.entity_id()) {
             return;
         }
+        // Go to Definition's answer landed in this editor (it moves the caret), or can no
+        // longer land (gpui-base drops it once the caret or the text moved): a tab switch
+        // from here on is not the command's (hardening AO, ADR 1422).
+        let landed = match &self.vim.definition_at {
+            Some((id, at, text)) if *id == state.entity_id() => {
+                let s = state.read(cx);
+                s.cursor() != *at || s.text() != text
+            }
+            _ => false,
+        };
+        if landed {
+            self.vim_ctrl_o_wait_over();
+        }
+        let read_only = self.vim_read_only(state);
+        let Some(vim) = self.vim.vim.as_mut() else {
+            return;
+        };
         if matches!(vim.mode(), Mode::Insert | Mode::Replace | Mode::Cmdline(_)) {
             return;
         }
@@ -1012,6 +1103,7 @@ impl Editors {
             elixir: false,
             heex: false,
             paths: &paths,
+            read_only,
         };
         if !sel.is_empty() && vim.mode() == Mode::Normal && !vim.expects(cursor) {
             vim.mouse_select(&ctx, sel, reversed);
@@ -1019,11 +1111,7 @@ impl Editors {
             return;
         }
         let effects = vim.sync(&ctx);
-        for e in effects {
-            if let Effect::Cursor(c) = e {
-                state.update(cx, |s, cx| s.set_selected_range(c..c, cx));
-            }
-        }
+        self.vim_sync_effects(state, effects, cx);
         self.vim_publish(cx);
         // A click or a scroll: the block cursor follows. Drawing it notifies the editor,
         // which calls this again; the key stops that.
@@ -1116,6 +1204,7 @@ impl Editors {
     /// `<C-o>`'s command opened this tab (`:e`, `gd`): the insert goes on here now, so the
     /// badge, the caret and the keys typed next are insert mode's (hardening AL, ADR 1395).
     fn vim_resume_after_switch(&mut self, state: &Entity<EditorState>, cx: &mut Context<Self>) {
+        let read_only = self.vim_read_only(state);
         let Some(vim) = self.vim.vim.as_mut() else {
             return;
         };
@@ -1140,12 +1229,10 @@ impl Editors {
             elixir: false,
             heex: false,
             paths: &paths,
+            read_only,
         };
-        for e in vim.sync(&ctx) {
-            if let Effect::Cursor(c) = e {
-                state.update(cx, |s, cx| s.set_selected_range(c..c, cx));
-            }
-        }
+        let effects = vim.sync(&ctx);
+        self.vim_sync_effects(state, effects, cx);
     }
 
     /// The block cursor in normal mode, and the search matches near the visible lines.

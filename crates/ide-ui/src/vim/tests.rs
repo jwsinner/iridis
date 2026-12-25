@@ -123,6 +123,16 @@ struct Sim {
     /// Sync the engine at every run's end, in every mode (the simulator before hardening AH),
     /// instead of only where the app does ([`Sim::settle_and_deliver`]).
     sync_always: bool,
+    /// The tab is read-only: the adapter refuses the engine's edits with a notice
+    /// (`vim_keys::vim_apply`), and the editor types nothing (hardening AO).
+    read_only: bool,
+    /// The adapter's count of the editor's undo steps (`vim_keys::VimKeys::steps`; ADR
+    /// 1420), fed as the adapter feeds it. The simulated editor's own undo stack is the
+    /// truth it is checked against.
+    counted: super::events::Steps,
+    /// The adapter's `definition_at` (ADR 1422): the caret and text Go to Definition's
+    /// answer would land on.
+    definition_at: Option<(usize, Rope)>,
 }
 
 /// Whether `c` is a grapheme cluster boundary of `s` (UAX #29, extended clusters: `\r\n`
@@ -169,6 +179,9 @@ impl Sim {
             slice: None,
             jump_action: None,
             sync_always: false,
+            read_only: false,
+            counted: Default::default(),
+            definition_at: None,
         }
     }
 
@@ -234,6 +247,8 @@ impl Sim {
         self.redo.clear();
         self.typing = false;
         self.expect.clear();
+        self.counted.reset();
+        self.definition_at = None;
         // The adapter's `vim_resume_after_switch`: after `<C-o>`'s command the insert goes on
         // in the new tab at once (ADR 1395).
         if self.vim.resume_pending() {
@@ -280,6 +295,11 @@ impl Sim {
                 Queued::Jump => self.deferred_jump(),
                 Queued::Edit(ev) => {
                     let next = self.expect.next();
+                    if next.is_none() {
+                        // As the adapter counts an edit it did not make (ADR 1420).
+                        self.counted
+                            .ide(ev.start, ev.old_end, ev.new_end, &ev.before, &ev.after);
+                    }
                     if next != Some(super::events::Expected::Skip) {
                         // As the adapter narrows an input method's whole-text edit.
                         let (s, oe, ne) = crate::vim::narrow_edit(
@@ -322,6 +342,7 @@ impl Sim {
                 self.redo_one();
                 if self.text == ev.after {
                     self.expect.skip(2);
+                    self.counted.boundary();
                     self.queued.push_back(Queued::Sweep(self.expect.mark()));
                 }
             }
@@ -335,6 +356,7 @@ impl Sim {
         self.edit_text(range, &text);
         self.cursor = crate::editor::map_offset(caret, c.s, c.eb, &fin, nl);
         self.expect.skip(2);
+        self.counted.boundary();
         self.queued.push_back(Queued::Sweep(self.expect.mark()));
         for at in crate::editor::conversion_fixes(&fin[c.s..c.eb], c.s, nl) {
             self.vim.observed_line_ending(self.buffer, at, true);
@@ -347,7 +369,10 @@ impl Sim {
     fn outside_edit(&mut self, range: std::ops::Range<usize>, text: &str) {
         let c = self.cursor;
         let (s, oe) = (range.start, range.end);
-        self.push_undo();
+        // gpui-base keeps no undo step for an edit that changes nothing.
+        if super::events::changes(&self.text, range.clone(), text) {
+            self.push_undo();
+        }
         self.typing = false;
         self.edit_text(range, text);
         self.cursor = if c >= oe {
@@ -363,6 +388,10 @@ impl Sim {
     /// (gpui-base's `emit_change`), or to the engine as keys.
     fn commit_text(&mut self, text: &str) {
         if crate::editor::vim_text_to_editor(self.vim.mode()) {
+            // A read-only editor takes no text.
+            if self.read_only {
+                return;
+            }
             let before = self.text.clone();
             let at = self.cursor;
             self.push_undo();
@@ -431,6 +460,10 @@ impl Sim {
     }
 
     fn press(&mut self, k: Key) {
+        // As the adapter: any key the user types ends what `<C-o>`'s command waited for (ADR
+        // 1422).
+        self.definition_at = None;
+        self.vim.ctrl_o_wait_over();
         // As the adapter forgets events that never came when a key arrives (ADR 1271).
         self.expect.clear();
         if self.native && self.vim.passthrough(k, &self.text) {
@@ -471,6 +504,7 @@ impl Sim {
                 elixir: self.elixir,
                 heex: self.heex,
                 paths: &paths,
+                read_only: self.read_only,
             };
             self.vim.step(&ctx)
         };
@@ -532,6 +566,12 @@ impl Sim {
         // The keystroke's update is over: the editor's events arrive.
         self.queued.push_back(Queued::Sweep(self.expect.mark()));
         self.deliver();
+        // Then the adapter's deferred `vim_update_over` (ADR 1422).
+        self.vim.run_over();
+        self.definition_at = self
+            .vim
+            .ctrl_o_awaits_definition()
+            .then(|| (self.cursor, self.text.clone()));
     }
 
     /// `Vim::sync` with the editor's text and caret.
@@ -551,6 +591,7 @@ impl Sim {
             elixir: self.elixir,
             heex: self.heex,
             paths: &paths,
+            read_only: self.read_only,
         };
         let effects = self.vim.sync(&ctx);
         for e in effects {
@@ -585,8 +626,38 @@ impl Sim {
         self.caret_moved();
     }
 
+    /// A mouse button goes down outside the editor's text (a tab, a panel), as
+    /// `vim_keys::vim_pointer_down` hears it before the click lands.
+    fn pointer_down(&mut self) {
+        self.definition_at = None;
+        self.vim.ctrl_o_wait_over();
+    }
+
+    /// The user clicks another tab: the mouse goes down, then the editor shows the tab.
+    fn click_tab(&mut self, before: &str, buffer: u64) {
+        self.pointer_down();
+        self.switch_to(before, buffer);
+    }
+
+    /// Go to Definition's answer lands in this tab, after the keys that asked for it: the
+    /// editor moves its caret there (gpui-base's `go_to_definition`), and the adapter's caret
+    /// observer hears of it.
+    fn definition_lands(&mut self, at: usize) {
+        self.cursor = at;
+        self.caret_moved();
+    }
+
     /// `vim_keys::vim_caret_moved`: the editor's caret moved by itself.
     fn caret_moved(&mut self) {
+        // Go to Definition's answer landed here, or never will (ADR 1422).
+        if self
+            .definition_at
+            .as_ref()
+            .is_some_and(|(at, t)| *at != self.cursor || *t != self.text)
+        {
+            self.definition_at = None;
+            self.vim.ctrl_o_wait_over();
+        }
         if matches!(
             self.vim.mode(),
             Mode::Insert | Mode::Replace | Mode::Cmdline(_)
@@ -607,11 +678,14 @@ impl Sim {
             elixir: self.elixir,
             heex: self.heex,
             paths: &paths,
+            read_only: self.read_only,
         };
         let effects = self.vim.sync(&ctx);
         for e in effects {
-            if let Effect::Cursor(c) = e {
-                self.cursor = c;
+            match e {
+                Effect::Cursor(c) => self.cursor = c,
+                Effect::Begin(scope) => self.counted.begin(scope),
+                _ => {}
             }
         }
     }
@@ -632,15 +706,27 @@ impl Sim {
     fn apply(&mut self, e: Effect) {
         match e {
             Effect::Edit { range, text } => {
+                // As `vim_keys::vim_apply`: a read-only tab refuses it.
+                if self.read_only {
+                    self.messages.push("This file is read-only".into());
+                    return;
+                }
                 // As `vim_keys::vim_apply`: its event is counted as the engine's own.
                 if range.is_empty() && text.is_empty() {
                     return;
                 }
                 // gpui-base keeps no undo step for a change that changes nothing (`r` of the
                 // same character).
-                if self.text.slice(range.clone()) != text.as_str() {
+                let changed = self.text.slice(range.clone()) != text.as_str();
+                if changed {
                     self.push_undo();
                 }
+                // As the adapter counts it (ADR 1420).
+                assert_eq!(
+                    changed,
+                    super::events::changes(&self.text, range.clone(), &text)
+                );
+                self.counted.own(changed);
                 self.typing = false;
                 self.expect.own();
                 self.edit_text(range, &text);
@@ -665,62 +751,44 @@ impl Sim {
                     self.cursor
                 );
             }
-            Effect::Collapse {
-                before,
-                cap,
-                passes,
-            } => {
+            Effect::Begin(scope) => self.counted.begin(scope),
+            Effect::Collapse { before, cap, scope } => {
+                // As the adapter: none on a read-only tab.
+                if self.read_only {
+                    return;
+                }
                 // As `vim_keys::vim_collapse`: its undos and edit are events to pass over. A
-                // change that ended where it began is undone, and no edit made (ADR 1356).
+                // change that ended where it began is undone, and no edit made (ADR 1356). The
+                // undos are the change's own, as the adapter counts them (ADR 1420).
+                let Some((steps, joined)) = self.counted.span(scope) else {
+                    self.failed_collapses += 1;
+                    return;
+                };
                 let fin = self.text.clone();
                 let empty = fin == before;
                 let fin_cursor = self.cursor;
-                // As the adapter's loop: up to `cap` undos, counting those that changed the
-                // text; one that changed nothing found no step left (ADR 1292).
-                // On to the last of the `passes` times it meets `before` (ADR 1391).
-                let mut n = 0;
-                let (mut met, mut deepest) = (0, 0);
-                while n < cap {
-                    let prev = self.text.clone();
-                    self.undo_one();
-                    if self.text == prev {
-                        break;
-                    }
-                    n += 1;
-                    if self.text == before {
-                        met += 1;
-                        deepest = n;
-                        if met >= passes {
-                            break;
-                        }
-                        continue;
-                    }
-                    if self.text.len() == prev.len() && n > 1 && self.text == fin {
-                        break;
-                    }
-                }
-                self.collapse_undos.push(n);
-                let mut events = n;
-                if met > 0 {
-                    while n > deepest {
+                let (n, reached) = super::events::collapse_walk(steps, joined, cap, |w| match w {
+                    super::events::Walk::Undo => {
                         let prev = self.text.clone();
-                        self.redo_one();
-                        if self.text == prev {
-                            break;
-                        }
-                        n -= 1;
-                        events += 1;
+                        self.undo_one();
+                        self.text != prev
                     }
+                    super::events::Walk::AtBefore => self.text == before,
+                });
+                self.collapse_undos.push(n);
+                for _ in 0..n {
+                    self.counted.undo();
                 }
-                let n = events;
-                if self.text == before && empty {
+                if reached && empty {
                     self.expect.skip(n);
                     self.cursor = fin_cursor;
-                } else if self.text == before {
+                } else if reached {
                     let (s, ea, eb) = diff(&before, &fin);
                     let new = fin.to_string()[s..eb].to_owned();
                     self.push_undo();
+                    self.typing = false;
                     self.expect.skip(n + 1);
+                    self.counted.own(true);
                     self.edit_text(s..ea, &new);
                     self.cursor = fin_cursor;
                 } else {
@@ -733,6 +801,7 @@ impl Sim {
                             break;
                         }
                         redone += 1;
+                        self.counted.redo();
                     }
                     self.expect.skip(n + redone);
                 }
@@ -752,6 +821,11 @@ impl Sim {
                         break;
                     }
                     self.expect.history();
+                    if undo {
+                        self.counted.undo();
+                    } else {
+                        self.counted.redo();
+                    }
                 }
             }
             Effect::Clipboard(s) => *self.clip.borrow_mut() = Some(s),
@@ -778,6 +852,10 @@ impl Sim {
     }
 
     fn undo_one(&mut self) {
+        // A read-only editor neither undoes nor redoes (gpui-base's `replay_history`).
+        if self.read_only {
+            return;
+        }
         self.typing = false;
         if let Some((t, _, span)) = self.undo.pop() {
             self.redo.push((self.text.clone(), self.cursor, span));
@@ -786,6 +864,9 @@ impl Sim {
     }
 
     fn redo_one(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.typing = false;
         if let Some((t, _, span)) = self.redo.pop() {
             self.undo.push((self.text.clone(), self.cursor, span));
@@ -810,6 +891,10 @@ impl Sim {
 
     /// The editor typing a key (coalescing into one undo step, as the editor does).
     fn type_native(&mut self, k: Key) {
+        // A read-only editor types nothing.
+        if self.read_only {
+            return;
+        }
         let next = self.text.to_string()[self.cursor..].chars().next();
         let (range, text) = match k.code {
             keys::Code::Char(')') if self.autopair && next == Some(')') => {
@@ -2131,3 +2216,6 @@ mod hah;
 
 /// Hardening batch AL (ADRs 1390-1399).
 mod hal;
+
+/// Hardening batch AO (ADRs 1420-1429).
+mod hao;

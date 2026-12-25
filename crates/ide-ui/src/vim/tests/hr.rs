@@ -695,6 +695,18 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
         "3iab<Esc>`.",
         "3Rab<Esc>`^",
         "i<C-o>gd",
+        // Hardening AO (ADRs 1420-1424): Backspaces the editor joins past a change's start,
+        // a macro that comes back to its start, `@:` in a macro, `<C-o>` commands that stay
+        // in the tab, `u` at a line's end.
+        "Aa<BS><BS>y<Esc>u",
+        "ab<BS><BS><BS>c<Esc>",
+        "qaxPxq",
+        "qa@:xq",
+        "@:",
+        "ia<C-o>:w<CR>",
+        "Az<Esc>u",
+        // The tab turns read-only, or back (`ro`): while it is, no key changes the text.
+        "ro",
     ];
     // An IDE edit (a format, a reload, a code action), in the file's own line ending as
     // those edits arrive.
@@ -734,6 +746,11 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
                 s.slice = Some(5);
             }
             for (i, k) in seq.iter().enumerate() {
+                let (ro, was) = (s.read_only, s.text.clone());
+                if *k == "ro" {
+                    s.read_only = !s.read_only;
+                    continue;
+                }
                 if k.starts_with('!') {
                     let nl = if crlf { "\r\n" } else { "\n" };
                     let (r, t) = outside(k, &s.text.to_string(), s.cursor, nl);
@@ -780,6 +797,14 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
                 if !s.bad_cursors.is_empty() {
                     return Err(format!("after key {i} {k:?}: {}", s.bad_cursors[0]));
                 }
+                // A read-only tab: no key changes it (hardening AO, ADR 1421).
+                if ro && !k.starts_with('!') && s.text != was {
+                    return Err(format!(
+                        "after key {i} {k:?}: the read-only text changed from {:?} to {:?}",
+                        was.to_string(),
+                        s.text.to_string()
+                    ));
+                }
                 // The badge says `(INSERT)` only while a `<C-o>` command runs, with the insert
                 // it goes back to (hardening AH, ADR 1353).
                 if s.vim.status().mode == "(INSERT)" && s.vim.insert.is_none() {
@@ -797,6 +822,16 @@ fn random_keys_over_hard_texts_never_panic_or_split_a_cluster() {
                     return Err(format!(
                         "after key {i} {k:?}: {} counted end markers, {markers} queued",
                         s.vim.ctrl_o_frames.len()
+                    ));
+                }
+                // The adapter's count of the editor's undo steps is never high: a collapse
+                // then undoes no step from before the change (hardening AO, ADR 1420). It is
+                // low by at most the edits it counted as joined.
+                let (counted, joined) = s.counted.counts();
+                let truth = s.undo.len() as i64;
+                if counted > truth || truth - counted > joined as i64 {
+                    return Err(format!(
+                        "after key {i} {k:?}: {counted} undo steps counted ({joined} joined), {truth} in the editor"
                     ));
                 }
             }

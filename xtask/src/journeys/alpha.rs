@@ -530,8 +530,88 @@ fn vim_mode(env: &mut Env, steps: &mut Vec<String>, notes: &mut Vec<String>) -> 
         replace_after_a_move(a, notes, &original)?;
         ctrl_o_line_end(a, notes, &original)?;
         ctrl_o_macro_and_dot_of_r(a, notes, &original)?;
+        undo_steps(a, notes, &original)?;
         Ok(())
     })
+}
+
+/// Hardening AO (ADR 1420): `u` takes back one change and no more, with the editor's own
+/// typing. gpui-base joins a run of Backspaces into one undo step; on main a change whose
+/// Backspaces went past its start (`Aa<BS><BS>y<Esc>` after `AQ<Esc>x`) folded the changes
+/// before it into its step, so the second `u` did not bring `Q` back; and a macro run that
+/// came back to its starting text (`xPx`) was undone only to there, so the second `u` took
+/// back part of the run, not the recording's last change.
+fn undo_steps(a: &mut App, notes: &mut Vec<String>, original: &str) -> Res<()> {
+    a.step("u after Backspaces the editor joined, and after a macro that came back to its start");
+    let lines: Vec<&str> = original.lines().collect();
+    let with6 = |l6: &str| {
+        let mut l: Vec<&str> = lines.clone();
+        l[5] = l6;
+        l.join("\n") + if original.ends_with('\n') { "\n" } else { "" }
+    };
+    let l6 = lines[5];
+    let last = l6.char_indices().last().map_or(0, |(i, _)| i);
+    let skip = |n: usize| l6.char_indices().nth(n).map_or("", |(i, _)| &l6[i..]);
+    // `u`, then the text it left: waits for the text to change, then compares.
+    let undo = |a: &mut App, what: &str, want: String| -> Res<()> {
+        let before = text_now(a);
+        vim_keys(a, "u")?;
+        let st = a.wait_state(&format!("u changed the text ({what})"), MIN, move |st| {
+            active_text(st) != before
+        })?;
+        let now = active_text(&st).lines().nth(5).unwrap_or("").to_owned();
+        if active_text(&st) != want {
+            let want6 = want.lines().nth(5).unwrap_or("").to_owned();
+            return Err(format!("{what}: line 6 {now:?}, not {want6:?}"));
+        }
+        Ok(())
+    };
+    vim_cmd(a, ":6")?;
+    a.wait_state("the cursor on line 6 for the undo steps", MIN, |st| {
+        st["active"]["cursor_line"].as_u64() == Some(6)
+    })?;
+    vim_keys(a, "A")?;
+    wait_vim(a, "INSERT")?;
+    vim_keys(a, "Q")?;
+    a.key("escape")?;
+    wait_vim(a, "NORMAL")?;
+    wait_text(a, "AQ appended Q", &with6(&format!("{l6}Q")))?;
+    vim_keys(a, "x")?;
+    wait_text(a, "x deleted the Q", original)?;
+    vim_keys(a, "A")?;
+    wait_vim(a, "INSERT")?;
+    vim_keys(a, "a")?;
+    a.key("backspace")?;
+    a.key("backspace")?;
+    vim_keys(a, "y")?;
+    a.key("escape")?;
+    wait_vim(a, "NORMAL")?;
+    wait_text(
+        a,
+        "Aa<BS><BS>y replaced the last character",
+        &with6(&format!("{}y", &l6[..last])),
+    )?;
+    undo(a, "the first u", original.to_owned())?;
+    undo(
+        a,
+        "the second u brings the Q back",
+        with6(&format!("{l6}Q")),
+    )?;
+    undo(a, "the third u", original.to_owned())?;
+    notes.push("u after Aa<BS><BS>y<Esc>: one step each, the changes before it kept".into());
+    // A macro whose keys come back to the text they began on: one undo step.
+    vim_keys(a, "0qaxPxq")?;
+    wait_text(a, "the recorded xPx", &with6(skip(1)))?;
+    vim_keys(a, "@a")?;
+    wait_text(a, "@a ran xPx", &with6(skip(2)))?;
+    undo(a, "u after @a", with6(skip(1)))?;
+    undo(
+        a,
+        "the second u takes back the recording's x",
+        original.to_owned(),
+    )?;
+    notes.push("u after @a of xPx: the run was one step".into());
+    Ok(())
 }
 
 /// Hardening AH (ADRs 1350, 1351, 1353): insert mode's `<C-o>` with a command that ends at
