@@ -2012,6 +2012,23 @@ Then decide in an ADR between three options: map breakpoints and frames back to 
 
 **Done (2026-12-18).** Cause: git and gix compare index timestamps in whole seconds (no nanosecond option set), and both tests' "racy" repositories depended on every file and index write landing in one clock second. Under load a second boundary fell between them (one failure showed the index written 2.6 ms into a new second): the rewritten files' stat data then matched the index, so `git status` did not rewrite it and ide-git hashed nothing. The `stat_cache` tests failed the same way ("racily clean files are hashed once"). Now every timestamp the outcome depends on is set explicitly (`set_mtime`, `repo_with_mtime`, `secs_ago` in `crates/ide-git/tests/common`), in whole seconds 10–1,000 s apart; the 1.1 s and 20 ms sleeps are gone, and a mutation (no pass timestamp) still fails both `stat_cache` tests. Result, alongside a looping `cargo test --workspace --exclude ide-ui`: the new tests passed 50 runs in a row at load 8–15, then three parallel loops of 50 at load 16–23 (0 failures in 200); the old tests, built from main and run in the same rounds, failed 0 of 50 and 3 of 150. The grep found one more: `ide-doc` `saves_refuse_to_overwrite_external_changes` slept 20 ms and accepted either outcome; it now sets the mtime and asserts `Touched`. The other sleeps are reviewed and kept: `ide-fs` `warm_open` waits out a directory's 2 s racy window, which only a real wait can do because directory ctimes cannot be set, and it holds at any load; the rest wait for processes or watchers to settle and do not assert on file timestamps. Found on the way, not a load problem: `ide-proc` `pty_interrupt_ends_sleep` and `pty_echo_resize_and_interrupt` fail whenever the test process inherits an ignored SIGINT (any `cmd &` from a non-interactive shell): PTY children keep the ignored disposition, so Ctrl+C in a PTY does nothing. Handed to C-06 (reset signal dispositions in the child).
 
+### Q-02 — The untrusted-folder test counts other tests' processes
+**Status:** open (2026-12-26) · **Depends on:** — · **Crates:** `ide-ui` (tests) · **Spec:** §11.2 (G9) · **Budgets:** none
+
+**Why:** `g9::opening_an_untrusted_folder_spawns_nothing` failed once in four full ide-ui runs on batch AN's branch (2026-12-25) with "new descendant processes", and passed in the other three, 10 of 10 alone, and on main and the merged tree. AN did not touch ide-ui. The test's second proof lists every descendant of the test process before and after it opens the folder, and fails on any new one. It holds `g9::PROCESS_TABLE` so that tests that spawn don't run beside it, but its module comment says the only other spawning test is `git_ui`'s, and that is no longer true: `system_end::unix::tests::the_budget_exits_while_a_log_write_is_stuck` (added 2026-12-24, 251719d) starts a copy of the test binary and waits up to 10 s for it, without the lock. When the two overlap, that child is a new descendant. This is the likely cause, not yet shown; nothing in the failure output named the process.
+
+**Goal:** the process-table proof sees only what opening the folder started, whatever other tests run at the same time, and keeps catching a real spawn.
+
+**Approach (pick in an ADR):**
+1. Run the check in a child process of its own: the test re-executes the test binary for itself alone (as the `system_end` test does), and the child's descendants are only its own. This holds for spawning tests added later.
+2. Or take `PROCESS_TABLE` in every test that spawns, and add a guard so a new one can't forget. This is cheaper, but needs a list of spawning tests that someone has to keep up to date.
+
+**Acceptance:**
+- A failure prints each new process's pid, parent and command line, so the next failure names its cause.
+- The test passes 50 full `cargo test -p ide-ui` runs in a row with the `system_end` test included, while the workspace tests run alongside.
+- A mutation that spawns a process (a `Command::new("true")` during the open) still fails it.
+- The module comment lists the crate's spawning tests correctly, or no longer needs to.
+
 ---
 
 ## 8. Spec 0.5 edits (applied after A-14)
