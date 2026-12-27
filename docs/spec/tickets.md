@@ -2060,8 +2060,8 @@ None blocks A-01, A-02, A-03, A-07, A-10 or A-11a.
 3. **Cold launch target:** is ≤ 500 ms to an interactive window (native) a hard target, or a goal to be set from A-04's measured floor?
 4. **Stale tests on save (T6):** promote into the alpha?
 5. **Frontend (A-06):** after the spikes.
-6. **Licensing direction (§2, F-02):** permissive open source, copyleft, or source-available; and when the repository becomes public. The guardrails keep all options open until then.
-7. **Contributor policy:** CLA or DCO, decided before the first outside contribution.
+6. **Licensing direction (§2, F-02):** **decided 2026-12-27: Apache-2.0** (ADR 1430). The repository has been public since 2026-12-24.
+7. **Contributor policy:** **decided 2026-12-27: DCO sign-off, no CLA** (ADR 1430, `CONTRIBUTING.md`).
 
 ---
 

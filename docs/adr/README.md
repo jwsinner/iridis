@@ -824,3 +824,4 @@ decision and the Gate A record. Other decisions start at 0005.
 | [1422](1422-a-ctrl-o-command-that-stays-in-the-tab-is-over-when-it-has-run.md) | A `<C-o>` command that stays in its tab is over when its update ends; only `:e`/`:split` of a file or `gd` keeps the insert across a switch, until the next key or click or `gd`'s answer in the same tab (amends 1395) | accepted |
 | [1423](1423-at-colon-in-a-macro-runs-where-it-stands.md) | `@:` in a macro or after `<C-o>` runs where it stands in the keys, not after the keys that follow it | accepted |
 | [1424](1424-the-caret-after-u-is-where-the-editor-put-it.md) | After `u` or `<C-r>` the caret is where the editor's undo put it, snapped to a character | accepted |
+| [1430](1430-iridis-is-licensed-under-apache-2-0.md) | Iridis is licensed under Apache-2.0 (founder's decision); contributions use DCO sign-off, no CLA (F-02) | accepted |

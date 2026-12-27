@@ -4951,3 +4951,10 @@ Running log of ticket work, decisions and deviations, newest first.
 
 - **Merge:** batch AN branched from 808e794; main had moved to 468c84f (batches AM and AO), so the lead reran every check on the merged tree: workspace 1,420 passed (167 ignored; the 5 new tests are gated, and the agent ran them with the gated suites on OTP 27, 28 and 29), ide-ui 463 passed (2 ignored), journeys 19/19, crash cases 25/25, xtask 135, `check-private` clean, budgets 51, `check-hot`, `known-limitations --check`, `cargo deny`, `helper --check`, Windows clippy for ide-ui, ide-debug, ide-exunit and ide-runtime, and `check-macos` all clean. Only docs conflicted; both sides kept.
 - **Seen once on the branch, not on main or here:** `g9::opening_an_untrusted_folder_spawns_nothing` reported "new descendant processes" in one of four ide-ui runs; most likely a child of a test running beside it. Worth a ticket (the check could count only the descendants of the folder's own window).
+
+## 2026-12-27 — Lead: Apache-2.0 licence, README for visitors, contributing guide (ADR 1430)
+
+- **Licence (founder's decision):** Iridis is Apache-2.0. Added `LICENSE` (apache.org's text, unmodified) and `NOTICE`. The workspace `license` field is now `Apache-2.0`, and Iridis' own fixtures in `fixtures/manifest.toml` are marked the same. `cargo deny` and the third-party notices are unaffected.
+- **Contributions:** DCO sign-off, no CLA. `CONTRIBUTING.md` covers bug reports, issues before large changes, `just check`, ADRs and the perf budgets, the code-provenance rules (no GPL-family code, Zed's GPL source, or Vim and Neovim source), and sign-off.
+- **README:** rewritten for visitors: what Iridis is, the main features, downloads for Linux and Windows (macOS: build from a clone), the known limitations, reporting a bug, building, the project documents, contributing and the licence. The Specification link now points to `spec.md`; the old one was broken.
+- **Not done:** the demo packages don't ship `LICENSE` yet (next rebuild). The name's trademark check (F-02) is open.

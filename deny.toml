@@ -26,7 +26,7 @@ allow = [
 # OFL-1.1 is allowed for fonts only; grant it per crate in [[licenses.exceptions]].
 
 [licenses.private]
-# Iridis' own crates are unpublished and carry no open-source license yet (D2).
+# Iridis' own crates are unpublished (Apache-2.0 since ADR 1430); cargo-deny checks dependencies only.
 ignore = true
 
 [bans]
