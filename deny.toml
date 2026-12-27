@@ -37,6 +37,11 @@ allow-wildcard-paths = true
 [advisories]
 version = 2
 yanked = "warn"
+ignore = [
+  # zbus 5.x (via gpui's accesskit_unix, atspi and ashpd 0.13) has no fixed release; the
+  # fix is in 6.9.0, which zbus 6 here is on. Session-bus peers only; ADR 1431.
+  { id = "RUSTSEC-2026-0724", reason = "no fixed zbus 5.x; gpui's crates require ^5 (ADR 1431)" },
+]
 
 [sources]
 unknown-registry = "deny"
