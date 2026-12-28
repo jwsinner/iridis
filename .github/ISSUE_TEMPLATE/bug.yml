@@ -1,12 +1,11 @@
-name: Alpha bug report
-description: Something in the Iridis alpha doesn't work as expected
-title: "[alpha] "
-labels: ["alpha", "bug"]
+name: Bug report
+description: Something in Iridis doesn't work as expected
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing Iridis. Please check docs/alpha/known-limitations.md first: the problem may be listed there.
+        Thanks for trying Iridis. The [known issues](https://github.com/jwsinner/iridis#known-issues) may already cover what you saw. A short report is fine: what you did, and what happened.
   - type: textarea
     id: what-happened
     attributes:

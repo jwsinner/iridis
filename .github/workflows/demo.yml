@@ -54,7 +54,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $out = "Iridis-demo-windows-x86_64"
+          $out = "Iridis-windows-x86_64"
           New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item target/release/iridis.exe $out/
           Copy-Item -Recurse fixtures/library $out/sample_project
@@ -62,8 +62,8 @@ jobs:
           Compress-Archive -Path $out/* -DestinationPath "$out.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Iridis-demo-windows-x86_64
-          path: Iridis-demo-windows-x86_64.zip
+          name: Iridis-windows-x86_64
+          path: Iridis-windows-x86_64.zip
       # Informational (ADR 0112): time-to-work of the packaged binary on the hosted runner,
       # without an Elixir toolchain (ttw.s3/s4 are skipped). Hosted numbers are not reference
       # numbers (tickets.md §3.5), so nothing is written to perf/results.
@@ -92,6 +92,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete demo-latest --yes --cleanup-tag || true
-          gh release create demo-latest Iridis-demo-windows-x86_64.zip \
+          gh release create demo-latest Iridis-windows-x86_64.zip \
             --prerelease --title "Iridis demo (latest main, ${GITHUB_SHA::7})" \
             --notes-file docs/demo/README-windows.md --target "$GITHUB_SHA"

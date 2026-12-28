@@ -1,6 +1,6 @@
-# Build the Windows demo zip
+# Build the Windows zip
 
-`cargo xtask demo windows` makes `Iridis-demo-windows-x86_64.zip`: `iridis.exe`, `README.md`
+`cargo xtask demo windows` makes `Iridis-windows-x86_64.zip`: `iridis.exe`, `README.md`
 (this folder's `README-windows.md`, CRLF), `THIRD-PARTY-NOTICES.txt` from `cargo xtask notices`
 ([ADR 0281](../adr/0281-third-party-notices-xtask.md)), Iridis' own `LICENSE` and `NOTICE`
 ([ADR 1432](../adr/1432-the-packages-carry-iridis-licence.md)) and `sample_project/`
@@ -59,8 +59,8 @@ Windows SDK: C:\Program Files (x86)\Windows Kits\10\bin\10.0.…\x64\fxc.exe
 Then it runs `cargo build --release --locked --target x86_64-pc-windows-msvc -p ide-ui`,
 checks the exe, and writes:
 
-- `target\demo\Iridis-demo-windows-x86_64.zip`
-- `target\demo\Iridis-demo-windows-x86_64.build.txt` (the commit, the zip's SHA-256 and
+- `target\demo\Iridis-windows-x86_64.zip`
+- `target\demo\Iridis-windows-x86_64.build.txt` (the commit, the zip's SHA-256 and
   the check results)
 
 If something is missing, it stops before building and says what. When the Build Tools
@@ -122,7 +122,7 @@ Options: `--target-dir <dir>` (default `target`), `--out <dir>` (default `target
 
 ```sh
 cargo xtask demo windows
-# → target/demo/Iridis-demo-windows-x86_64.zip (+ .build.txt with commit, sha256, checks)
+# → target/demo/Iridis-windows-x86_64.zip (+ .build.txt with commit, sha256, checks)
 ```
 
 A clean build on the 16-core dev machine took 6 min 10 s. That included building the

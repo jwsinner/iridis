@@ -7,13 +7,13 @@
 //!
 //! Output (`target/demo/` by default):
 //! ```text
-//! Iridis-demo-macos-<arch>/
+//! Iridis-macos-<arch>/
 //!   Iridis.app/Contents/{Info.plist, MacOS/iridis, Resources/THIRD-PARTY-NOTICES.txt}
 //!   README.md                 docs/demo/README-macos.md
 //!   THIRD-PARTY-NOTICES.txt   cargo xtask notices for the target
 //!   sample_project/           the tracked files of fixtures/library
-//! Iridis-demo-macos-<arch>.zip        ditto -c -k --keepParent of that folder
-//! Iridis-demo-macos-<arch>.build.txt  commit, checks, hashes
+//! Iridis-macos-<arch>.zip        ditto -c -k --keepParent of that folder
+//! Iridis-macos-<arch>.build.txt  commit, checks, hashes
 //! ```
 
 use std::fs;
@@ -109,7 +109,7 @@ pub struct MacOpts {
 
 /// The package's folder (and zip) name.
 pub fn package_name(arch: Arch) -> String {
-    format!("Iridis-demo-macos-{}", arch.label())
+    format!("Iridis-macos-{}", arch.label())
 }
 
 fn xml_escape(s: &str) -> String {
@@ -663,7 +663,7 @@ mod tests {
             ["aarch64-apple-darwin", "x86_64-apple-darwin"]
         );
         assert!(Arch::parse("ppc").is_err());
-        assert_eq!(package_name(Arch::Arm64), "Iridis-demo-macos-arm64");
+        assert_eq!(package_name(Arch::Arm64), "Iridis-macos-arm64");
     }
 
     #[test]

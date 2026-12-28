@@ -4,7 +4,7 @@ The Linux package is one `.tar.gz` with an install script
 ([ADR 1210](../adr/1210-linux-package-tarball-built-on-ubuntu-22-04.md)). A tester runs
 
 ```sh
-tar xzf Iridis-demo-linux-x86_64.tar.gz && ./Iridis-demo-linux-x86_64/install.sh
+tar xzf Iridis-linux-x86_64.tar.gz && ./Iridis-linux-x86_64/install.sh
 ```
 
 and Iridis is in their app menu and on their `PATH`. The tester's side is
@@ -18,9 +18,9 @@ in the build image.
 
 ```sh
 cargo xtask demo linux --smoke
-# → target/demo/Iridis-demo-linux-x86_64.tar.gz
-#   target/demo/Iridis-demo-linux-x86_64/          the same files, unpacked
-#   target/demo/Iridis-demo-linux-x86_64.build.txt commit, checks, hashes, smoke results
+# → target/demo/Iridis-linux-x86_64.tar.gz
+#   target/demo/Iridis-linux-x86_64/          the same files, unpacked
+#   target/demo/Iridis-linux-x86_64.build.txt commit, checks, hashes, smoke results
 ```
 
 The first run builds the image `iridis-linux-package:<hash>` from

@@ -35,7 +35,7 @@ pub const USAGE: &str = "usage: cargo xtask demo <command>
 
   windows [opts]
         build iridis.exe (release, x86_64-pc-windows-msvc), check it and package
-        Iridis-demo-windows-x86_64.zip with the README, notices and sample project.
+        Iridis-windows-x86_64.zip with the README, notices and sample project.
         On Windows: a native MSVC build (needs rustup and Visual Studio Build Tools with
         \"Desktop development with C++\"). On Linux: a cross-build with cargo xwin in Docker
         (needs Docker and rustup; the image is built on first use)
@@ -57,7 +57,7 @@ pub const USAGE: &str = "usage: cargo xtask demo <command>
         the checks `windows` runs on its output, for any exe
   macos [opts]          (on a Mac)
         release-build Iridis.app for this Mac, ad-hoc sign it and package
-        Iridis-demo-macos-<arch>.zip with the README, notices and sample project
+        Iridis-macos-<arch>.zip with the README, notices and sample project
       --arch arm64|x86_64|universal   default: this Mac's architecture
       --runtime-shaders      no Xcode: GPUI compiles its Metal shaders at app startup
       --smoke                start the built app once and wait for the sample file
@@ -65,7 +65,7 @@ pub const USAGE: &str = "usage: cargo xtask demo <command>
       --allow-dirty          package uncommitted changes
   linux [opts]          (on Linux, with Docker)
         release-build iridis in an Ubuntu 22.04 container (glibc 2.35), check it and package
-        Iridis-demo-linux-x86_64.tar.gz with install.sh, uninstall.sh, the README, notices
+        Iridis-linux-x86_64.tar.gz with install.sh, uninstall.sh, the README, notices
         and sample project
       --smoke                then install and start it in fresh containers (see linux-smoke)
       --target-dir <dir>     cargo target dir for the container build
@@ -86,7 +86,7 @@ pub const USAGE: &str = "usage: cargo xtask demo <command>
 See docs/demo/build-windows-locally.md, build-macos-locally.md and build-linux-locally.md.";
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
-const ZIP_NAME: &str = "Iridis-demo-windows-x86_64.zip";
+const ZIP_NAME: &str = "Iridis-windows-x86_64.zip";
 
 /// Parsed options of the `demo` subcommands.
 #[derive(Default)]
@@ -1051,7 +1051,7 @@ fn windows(o: Opts) -> Res<()> {
         sha256_hex(&archive),
         entries.len()
     );
-    let side = out_dir.join("Iridis-demo-windows-x86_64.build.txt");
+    let side = out_dir.join("Iridis-windows-x86_64.build.txt");
     fs::write(&side, &summary).map_err(|e| format!("{}: {e}", side.display()))?;
     println!(
         "wrote {} ({} bytes, commit {}{})",

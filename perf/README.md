@@ -245,7 +245,7 @@ seconds per run; don't click it). PowerShell:
 ```powershell
 $env:IRIDIS_PERF_MACHINE = "founder-windows"
 cargo xtask perf-e2e                       # builds ide-ui in release first
-cargo xtask perf-e2e --exe .\Iridis-demo-windows-x86_64\iridis.exe --no-write   # the demo zip
+cargo xtask perf-e2e --exe .\Iridis-windows-x86_64\iridis.exe --no-write   # the demo zip
 ```
 
 The demo workflow (`demo.yml`) runs the GUI scenarios once on the hosted Windows runner,

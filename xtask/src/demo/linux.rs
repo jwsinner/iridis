@@ -10,7 +10,7 @@
 //!
 //! Output (`target/demo/` by default):
 //! ```text
-//! Iridis-demo-linux-x86_64/
+//! Iridis-linux-x86_64/
 //!   iridis                    the app (opens sample_project/ when started from here)
 //!   install.sh, uninstall.sh  per-user install under ~/.local, no sudo
 //!   README.md                 docs/demo/README-linux.md
@@ -18,8 +18,8 @@
 //!   VERSION                   <workspace version>-<commit>
 //!   share/dev.iridis.Iridis.desktop   the launcher entry, filled in by install.sh
 //!   sample_project/           the tracked files of fixtures/library
-//! Iridis-demo-linux-x86_64.tar.gz
-//! Iridis-demo-linux-x86_64.build.txt  commit, checks, hashes
+//! Iridis-linux-x86_64.tar.gz
+//! Iridis-linux-x86_64.build.txt  commit, checks, hashes
 //! ```
 //!
 //! `--smoke` (or `demo linux-smoke [<tar.gz>]`) then installs the package in fresh
@@ -37,7 +37,7 @@ use super::tar;
 use crate::util::{self, Res};
 
 /// The package's folder and archive name.
-pub const PACKAGE: &str = "Iridis-demo-linux-x86_64";
+pub const PACKAGE: &str = "Iridis-linux-x86_64";
 /// The Rust target.
 pub const TRIPLE: &str = "x86_64-unknown-linux-gnu";
 /// The newest glibc symbol version the binary may ask for: Ubuntu 22.04's.
@@ -1027,7 +1027,7 @@ pub fn printed_command(output: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// Every path under the home folder, sorted, except the extracted package.
-const SNAPSHOT: &str = r#"cd "$HOME" && find . -path ./Iridis-demo-linux-x86_64 -prune -o -path ./lx-next -prune -o -print | LC_ALL=C sort"#;
+const SNAPSHOT: &str = r#"cd "$HOME" && find . -path ./Iridis-linux-x86_64 -prune -o -path ./lx-next -prune -o -print | LC_ALL=C sort"#;
 
 struct Box_ {
     name: String,
@@ -1158,7 +1158,7 @@ fn smoke_one(d: &Distro, tgz: &Path, version: &str, work: &Path, shots: &Path) -
     let (_, before) = b.user(SNAPSHOT)?;
 
     // 1. No libraries: the exact command, a non-zero exit, nothing written.
-    let install = "cd \"$HOME\" && ./Iridis-demo-linux-x86_64/install.sh";
+    let install = "cd \"$HOME\" && ./Iridis-linux-x86_64/install.sh";
     let (ok, out) = b.user(install)?;
     if ok {
         return Err(format!(
@@ -1254,13 +1254,13 @@ ls -A .local/opt/iridis | tr '\n' ' '"#,
     }
     let upgrade = r#"set -e
 cd "$HOME"
-rm -rf lx-next && cp -R Iridis-demo-linux-x86_64 lx-next
+rm -rf lx-next && cp -R Iridis-linux-x86_64 lx-next
 printf '%s-next\n' "$(cat lx-next/VERSION)" > lx-next/VERSION
 lx-next/install.sh >/dev/null
 test "$(readlink .local/opt/iridis/current)" = "$(cat lx-next/VERSION)"
 test "$(ls .local/opt/iridis | wc -l)" = 2
-./Iridis-demo-linux-x86_64/install.sh | grep -m 1 installed
-test "$(readlink .local/opt/iridis/current)" = "$(cat Iridis-demo-linux-x86_64/VERSION)"
+./Iridis-linux-x86_64/install.sh | grep -m 1 installed
+test "$(readlink .local/opt/iridis/current)" = "$(cat Iridis-linux-x86_64/VERSION)"
 test "$(ls .local/opt/iridis | wc -l)" = 2
 rm -rf lx-next"#;
     let (ok, out) = b.user(upgrade)?;
@@ -1281,7 +1281,7 @@ rm -rf lx-next"#;
         r#"cd "$HOME"
 Xvfb :99 -screen 0 1440x900x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
 sleep 1
-P="$HOME/Iridis-demo-linux-x86_64/sample_project"
+P="$HOME/Iridis-linux-x86_64/sample_project"
 PATH="$HOME/.local/bin:$PATH" DISPLAY=:99 IRIDIS_TRACE={trace} IRIDIS_TRACE_EXIT_AFTER=editor.file_visible \
   timeout 240 iridis "$P" "$P/lib/sample_bank.ex" >/tmp/lx-app.log 2>&1
 s=$?
@@ -1320,7 +1320,7 @@ echo "exit $s"
     // 5. Window class and a screenshot.
     if d.window != Window::Skip {
         let hold = r#"cd "$HOME"
-P="$HOME/Iridis-demo-linux-x86_64/sample_project"
+P="$HOME/Iridis-linux-x86_64/sample_project"
 DISPLAY=:99 "$HOME/.local/bin/iridis" "$P" "$P/lib/sample_bank.ex" >/tmp/lx-hold.log 2>&1 &
 pid=$!
 i=0

@@ -256,9 +256,19 @@ fn sample_candidates(exe: &Path) -> Vec<PathBuf> {
 /// Startup state from the command line `iridis [FOLDER] [FILE…]` and the saved `session`.
 ///
 /// Folder: the first folder argument; else the parent of the first file argument; else
-/// `sample_project` next to the exe; else the session's folder; else `None` (the workspace
-/// then shows an Open Folder dialog). Arguments starting with `-` are skipped (flags).
+/// the session's folder; else `sample_project` next to the exe (a first start from an
+/// unzipped download); else `None` (the workspace then shows an Open Folder dialog).
+/// Arguments starting with `-` are skipped (flags).
 pub fn startup(args: impl Iterator<Item = OsString>, session: Session) -> Startup {
+    startup_with(args, session, sample_next_to_exe)
+}
+
+/// [`startup`] with the sample-project lookup passed in, for tests.
+fn startup_with(
+    args: impl Iterator<Item = OsString>,
+    session: Session,
+    sample: impl FnOnce() -> Option<PathBuf>,
+) -> Startup {
     let mut folder = None;
     let mut files = Vec::new();
     let mut goto = None;
@@ -290,8 +300,10 @@ pub fn startup(args: impl Iterator<Item = OsString>, session: Session) -> Startu
                 .and_then(|f| f.parent())
                 .map(Path::to_path_buf)
         })
-        .or_else(sample_next_to_exe)
+        // The last folder wins over the bundled sample: once someone has opened their own
+        // project, starting the unzipped app again must not take them back to the sample.
         .or_else(|| session.folder.clone().filter(|f| f.is_dir()))
+        .or_else(sample)
         .map(|p| canonical(&p));
     if let Some(g) = goto {
         // The position travels with the startup session, which applies to the startup
@@ -475,6 +487,38 @@ mod tests {
             Session::default(),
         );
         assert_eq!(s.folder, Some(canonical(&dir.join("lib"))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_sample_project_opens_only_when_there_is_no_last_folder() {
+        let dir = std::env::temp_dir().join(format!("iridis-sample-{}", std::process::id()));
+        let (sample, mine) = (dir.join("sample_project"), dir.join("my_app"));
+        std::fs::create_dir_all(&sample).unwrap();
+        std::fs::create_dir_all(&mine).unwrap();
+        let session = |folder: Option<&Path>| Session {
+            folder: folder.map(Path::to_path_buf),
+            ..Session::default()
+        };
+        let none = std::iter::empty::<OsString>;
+        // First start: no session, so the sample beside the exe opens.
+        let s = startup_with(none(), session(None), || Some(sample.clone()));
+        assert_eq!(s.folder, Some(canonical(&sample)));
+        // Later starts: the folder used last, though the sample is still beside the exe.
+        let s = startup_with(none(), session(Some(&mine)), || Some(sample.clone()));
+        assert_eq!(s.folder, Some(canonical(&mine)));
+        // The last folder is gone: back to the sample.
+        let s = startup_with(none(), session(Some(&dir.join("gone"))), || {
+            Some(sample.clone())
+        });
+        assert_eq!(s.folder, Some(canonical(&sample)));
+        // An argument still beats both.
+        let s = startup_with(
+            [mine.clone().into_os_string()].into_iter(),
+            session(Some(&sample)),
+            || Some(sample.clone()),
+        );
+        assert_eq!(s.folder, Some(canonical(&mine)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

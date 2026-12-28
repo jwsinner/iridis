@@ -4965,3 +4965,15 @@ Running log of ticket work, decisions and deviations, newest first.
 - **Licence in every package (ADR 1432):** `LICENSE` and `NOTICE` are at the top of the Linux tarball (and `install.sh` copies them into the install), the Windows zip (CRLF) and the macOS zip and `Iridis.app/Contents/Resources/`. They are embedded in xtask, and a test checks they match the repository's. The package READMEs and build guides say where they are.
 - **Wording:** the release notes no longer call this a private alpha, and the package READMEs point to the public issue tracker instead of "the repository you were invited to".
 - **Name (founder, ADR 1433):** "Iridis" stays for now. The ADR lists what a later rename would touch, including a one-time move of settings and recovery data.
+
+## 2026-12-28 — Lead: 0.1.0-alpha.1, permanent download links, a user guide and short package READMEs (ADR 1434)
+
+- **Version and names:** the workspace version is `0.1.0-alpha.1`. Packages are `Iridis-linux-x86_64.tar.gz`, `Iridis-windows-x86_64.zip` and `Iridis-macos-<arch>.zip` (no "demo"). Releases get their own tag and are marked latest, so `releases/latest/download/<file>` links stay valid; `demo-latest` is retired.
+- **README:** a screenshot first, a three-command Linux install with `curl` (no GitHub CLI needed), Windows steps that start with Extract All, no macOS download until it has run on a Mac, first run, features with four screenshots, privacy, known issues, reporting, building.
+- **User guide:** `docs/user-guide.md` is the feature tour, written for users.
+- **Package READMEs:** short and the same shape on Linux, Windows and macOS. The old Windows and macOS READMEs, which had become the manual test log, moved unchanged to `docs/testing/manual-checks-windows.md` and `docs/testing/manual-checks-macos.md`. The founder's pending checks are there; older entries in this log name them by their old path. The macOS step-by-step build moved into `docs/demo/build-macos-locally.md`.
+- **Startup folder:** started from an unzipped package, Iridis opened the bundled `sample_project` every time, even after you'd opened your own project. The last session's folder now comes first and the sample opens only when there is none (`paths::startup`, with a test).
+- **install.sh:** when `~/.local/bin` isn't on `PATH`, the commands it prints use the full path, so they work at once; the sample-project command comes first.
+- **Release notes:** a table of what has been tested on each platform replaces the line that listed macOS (Intel and Apple silicon) and arm64 Linux as running.
+- **Issue form:** `bug.yml` (was `alpha-bug.yml`) links to the known issues and uses the repository's `bug` label (the `alpha` label never existed). The new-issue page links to the user guide and the known issues.
+- **Screenshots:** the README and guide use only shots with no ticket ids, test project names, error banners or crash dumps in view. Go to Suspect, the supervision graph, routes and blame have no clean shot yet and need recapturing.

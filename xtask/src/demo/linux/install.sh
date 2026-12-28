@@ -307,20 +307,27 @@ elif [ "$previous" = "$VERSION" ]; then
 else
   say "Iridis $VERSION installed."
 fi
-say ""
-say "  Start it from your app menu (Iridis), or in a terminal:"
-say "    iridis                  the folder you used last"
-say "    iridis ~/code/my_app    a project folder"
-say "  Try the sample project:  iridis \"$HERE/sample_project\""
-say "  Uninstall:               ~/.local/opt/iridis/current/uninstall.sh"
-
+# The command to show: plain `iridis` once ~/.local/bin is on PATH, its full path until then.
 case ":${PATH:-}:" in
-  *":$BIN_DIR:"* | *":$BIN_DIR/:"*) ;;
-  *)
-    say ""
-    say "Note: $BIN_DIR is not on your PATH, so the iridis command is not found yet."
-    say "Add this line to ~/.profile (or ~/.bashrc, or ~/.zshrc), then open a new terminal:"
-    say "  export PATH=\"\$HOME/.local/bin:\$PATH\""
-    say "(fish: fish_add_path ~/.local/bin). On many systems logging out and back in is enough."
-    ;;
+  *":$BIN_DIR:"* | *":$BIN_DIR/:"*) on_path=yes cmd=iridis ;;
+  *) on_path= cmd=$LINK ;;
 esac
+
+say ""
+say "Start it from your app menu (Iridis), or in a terminal:"
+say ""
+say "  $cmd \"$HERE/sample_project\""
+say ""
+say "That opens the sample project that came with the package. For your own project, give"
+say "its folder instead ($cmd ~/code/my_app); with no folder, Iridis opens the last one."
+say ""
+say "To uninstall: ~/.local/opt/iridis/current/uninstall.sh"
+
+if [ -z "$on_path" ]; then
+  say ""
+  say "Note: $BIN_DIR is not on your PATH yet, so a plain 'iridis' is not found; the full"
+  say "path above works now. To use 'iridis', add this line to ~/.profile (or ~/.bashrc,"
+  say "or ~/.zshrc) and open a new terminal (on many systems, log out and back in):"
+  say "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+  say "(fish: fish_add_path ~/.local/bin)."
+fi

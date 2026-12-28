@@ -1,6 +1,6 @@
-# Build the macOS demo locally
+# Build Iridis on a Mac
 
-The macOS demo is built **on a Mac**, with one command
+The macOS package is built **on a Mac**, with one command
 ([ADR 0374](../adr/0374-demo-macos-app-bundle.md)). It can't be cross-built on Linux the
 way the Windows zip is (ADR 0280): linking needs Apple's SDK, which Apple licenses for
 Apple hardware only, and GPUI's Metal shaders need Xcode's compiler
@@ -8,10 +8,79 @@ Apple hardware only, and GPUI's Metal shaders need Xcode's compiler
 `cargo xtask check-macos` type-checks and lints all macOS code instead
 ([ADR 0373](../adr/0373-check-macos-from-linux.md)).
 
-The founder's step-by-step version is [README-macos.md](README-macos.md), which also ships
-in the package.
+## Step by step
 
-## On the Mac
+You need an Apple Silicon Mac with macOS 12 Monterey or later, and about 10 GB free.
+
+**1. Xcode** (for GPUI's Metal shaders, and the C compiler and macOS SDK the build needs).
+Install it from the App Store, open it once to accept the licence, then run in Terminal:
+
+```sh
+sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
+xcodebuild -downloadComponent MetalToolchain   # Xcode 26 and later; harmless if already there
+```
+
+Don't want Xcode? The Command Line Tools are enough (`xcode-select --install`). Then add
+`--runtime-shaders` to the build command in step 4. The app then compiles its shaders each
+time it starts, so its startup numbers are not the real ones.
+
+**2. Rust** (rustup; the repository pins the exact toolchain and rustup fetches it by
+itself):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+```
+
+**3. Elixir and Erlang/OTP** (to use the language features, tests and Run; the editor works
+without them). Either Homebrew:
+
+```sh
+brew install elixir        # installs erlang too
+```
+
+or your version manager (asdf or mise) as you already use it. Iridis finds Homebrew's
+Elixir even when you start it from Finder. With asdf or mise it follows your project's
+`.tool-versions` or `mise.toml`. Or skip this step and let Iridis install them (the README in the package
+explains **Set Up Elixir…**).
+
+**4. Build** (from a clone of the repository):
+
+```sh
+git clone https://github.com/jwsinner/iridis.git && cd iridis
+cargo xtask demo macos --smoke
+```
+
+The first build downloads crates and takes several minutes. Later builds are faster.
+`--smoke` starts the finished app once on the sample project, waits until a file is
+visible, quits, and prints the startup times. A window flashes up; that is expected.
+The command stops early, with the exact fix, if Xcode, the Metal compiler or the Rust
+toolchain is missing.
+
+Among the checks it prints, a line `WARNING privacy: the binary holds this Mac's home
+folder or user name` should no longer appear: the build replaces your home folder's path in
+the source locations it records, as the Linux and Windows builds do
+([ADR 1211](../adr/1211-linux-binary-checks.md)). Please tell us if you see it, with the
+example it prints.
+
+The result is in `target/demo/`:
+
+- `Iridis-macos-arm64/Iridis.app`, with `README.md`, `THIRD-PARTY-NOTICES.txt`, `LICENSE`, `NOTICE` and
+  `sample_project/` next to it;
+- `Iridis-macos-arm64.zip`, the same folder zipped (for another Mac);
+- `Iridis-macos-arm64.build.txt`, with the commit and what was checked.
+
+To update later: `git pull && cargo xtask demo macos --smoke`.
+
+Then start it:
+
+```sh
+open target/demo/Iridis-macos-arm64/Iridis.app
+```
+
+The package's README (`target/demo/Iridis-macos-arm64/README.md`) covers the first run.
+
+## Reference
 
 You need:
 - Xcode, with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain` on
@@ -22,9 +91,9 @@ You need:
 
 ```sh
 cargo xtask demo macos --smoke
-# → target/demo/Iridis-demo-macos-arm64/{Iridis.app, README.md, THIRD-PARTY-NOTICES.txt, LICENSE, NOTICE, sample_project/}
-#   target/demo/Iridis-demo-macos-arm64.zip  (ditto, keeps modes and the signature)
-#   target/demo/Iridis-demo-macos-arm64.build.txt
+# → target/demo/Iridis-macos-arm64/{Iridis.app, README.md, THIRD-PARTY-NOTICES.txt, LICENSE, NOTICE, sample_project/}
+#   target/demo/Iridis-macos-arm64.zip  (ditto, keeps modes and the signature)
+#   target/demo/Iridis-macos-arm64.build.txt
 ```
 
 | Option | Effect |
