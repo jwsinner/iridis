@@ -22,7 +22,7 @@ You need:
 
 ```sh
 cargo xtask demo macos --smoke
-# → target/demo/Iridis-demo-macos-arm64/{Iridis.app, README.md, THIRD-PARTY-NOTICES.txt, sample_project/}
+# → target/demo/Iridis-demo-macos-arm64/{Iridis.app, README.md, THIRD-PARTY-NOTICES.txt, LICENSE, NOTICE, sample_project/}
 #   target/demo/Iridis-demo-macos-arm64.zip  (ditto, keeps modes and the signature)
 #   target/demo/Iridis-demo-macos-arm64.build.txt
 ```
@@ -49,7 +49,7 @@ cargo xtask demo macos --smoke
    is linked).
 5. **Bundle:** `Iridis.app/Contents/Info.plist` (`dev.iridis.Iridis`, version, minimum
    macOS 12.0, Retina, developer-tools category, `IridisCommit`, `IridisShaders`),
-   `MacOS/iridis` (0755), and `Resources/THIRD-PARTY-NOTICES.txt`. `plutil -lint`
+   `MacOS/iridis` (0755), and `Resources/` with `THIRD-PARTY-NOTICES.txt`, `LICENSE` and `NOTICE`. `plutil -lint`
    checks the plist.
 6. **Signature:** `codesign --force --sign - --timestamp=none`, then
    `codesign --verify --strict`. That's ad-hoc, which is enough on the Mac that built it.

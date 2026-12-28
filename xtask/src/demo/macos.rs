@@ -222,6 +222,19 @@ pub fn layout(
             notices.as_bytes().to_vec(),
         ),
     ];
+    // The licence goes in the bundle and next to it, as the notices do (ADR 1432).
+    for (i, (name, text)) in super::LICENCE_FILES.into_iter().enumerate() {
+        v.insert(
+            3 + i,
+            file(
+                format!("{APP}/Contents/Resources/{name}"),
+                text.as_bytes().to_vec(),
+            ),
+        );
+    }
+    for (name, text) in super::LICENCE_FILES {
+        v.push(file(name.into(), text.as_bytes().to_vec()));
+    }
     v.extend(
         sample
             .into_iter()
@@ -702,8 +715,12 @@ mod tests {
                 "Iridis.app/Contents/Info.plist",
                 "Iridis.app/Contents/MacOS/iridis",
                 "Iridis.app/Contents/Resources/THIRD-PARTY-NOTICES.txt",
+                "Iridis.app/Contents/Resources/LICENSE",
+                "Iridis.app/Contents/Resources/NOTICE",
                 "README.md",
                 "THIRD-PARTY-NOTICES.txt",
+                "LICENSE",
+                "NOTICE",
                 "sample_project/mix.exs",
                 "sample_project/lib/a.ex",
             ]

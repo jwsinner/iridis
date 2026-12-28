@@ -925,9 +925,18 @@ fn crlf(text: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Iridis' own licence (`LICENSE`, Apache-2.0) and `NOTICE`, shipped at the top of every
+/// package (ADR 1432). Embedded when xtask is built, so a package always has the text of
+/// the commit it is built from.
+pub const LICENCE_FILES: [(&str, &str); 2] = [
+    ("LICENSE", include_str!("../../../LICENSE")),
+    ("NOTICE", include_str!("../../../NOTICE")),
+];
+
 /// The package demo.yml made: `iridis.exe`, `README.md` (docs/demo/README-windows.md) and
 /// `sample_project/` (the tracked files of fixtures/library, byte-exact: fixtures are `-text`),
-/// plus `THIRD-PARTY-NOTICES.txt` for the exe's dependency graph (F-02, ADR 0281).
+/// plus `THIRD-PARTY-NOTICES.txt` for the exe's dependency graph (F-02, ADR 0281) and
+/// Iridis' own `LICENSE` and `NOTICE` (ADR 1432), all CRLF for Notepad.
 fn package_entries(exe: &[u8]) -> Res<Vec<(String, Vec<u8>)>> {
     let root = util::root();
     let mut entries = vec![
@@ -941,6 +950,9 @@ fn package_entries(exe: &[u8]) -> Res<Vec<(String, Vec<u8>)>> {
             crlf(crate::notices::generate(TARGET)?.as_bytes()),
         ),
     ];
+    for (name, text) in LICENCE_FILES {
+        entries.push((name.to_owned(), crlf(text.as_bytes())));
+    }
     let listed = util::output(util::git(&root).args(["ls-files", "-z", "--", "fixtures/library"]))?;
     for path in listed.split('\0').filter(|p| !p.is_empty()) {
         let rel = path
@@ -1078,6 +1090,16 @@ mod tests {
         // The fake exe is not a PE.
         assert!(check(&exe_path, &files, ShaderRule::Exact, None).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_packaged_licence_is_the_repositorys() {
+        for (name, text) in LICENCE_FILES {
+            let file = fs::read_to_string(util::root().join(name)).unwrap();
+            assert_eq!(file, text, "{name}");
+        }
+        assert!(LICENCE_FILES[0].1.contains("Version 2.0, January 2004"));
+        assert!(LICENCE_FILES[1].1.contains("Apache License, Version 2.0"));
     }
 
     #[test]

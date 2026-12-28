@@ -40,7 +40,7 @@ case $HOME in
 '*) fail "HOME contains a line break" ;;
 esac
 
-for f in iridis VERSION uninstall.sh README.md THIRD-PARTY-NOTICES.txt "share/$APP_ID.desktop"; do
+for f in iridis VERSION uninstall.sh README.md THIRD-PARTY-NOTICES.txt LICENSE NOTICE "share/$APP_ID.desktop"; do
   [ -f "$HERE/$f" ] || fail "$HERE/$f is missing: extract the whole package and run install.sh from it"
 done
 VERSION=$(cat "$HERE/VERSION")
@@ -230,7 +230,7 @@ rm -rf -- "$STAGE"
 mkdir -- "$STAGE" "$STAGE/bin"
 cp -- "$HERE/iridis" "$STAGE/bin/iridis"
 chmod 755 "$STAGE/bin/iridis"
-for f in uninstall.sh README.md THIRD-PARTY-NOTICES.txt VERSION; do
+for f in uninstall.sh README.md THIRD-PARTY-NOTICES.txt LICENSE NOTICE VERSION; do
   cp -- "$HERE/$f" "$STAGE/$f"
 done
 chmod 755 "$STAGE/uninstall.sh"

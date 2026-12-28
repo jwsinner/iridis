@@ -579,6 +579,16 @@ pub fn layout(
             notices.as_bytes().to_vec(),
             0o644,
         ),
+        file(
+            "LICENSE",
+            super::LICENCE_FILES[0].1.as_bytes().to_vec(),
+            0o644,
+        ),
+        file(
+            "NOTICE",
+            super::LICENCE_FILES[1].1.as_bytes().to_vec(),
+            0o644,
+        ),
         file("VERSION", format!("{version}\n").into_bytes(), 0o644),
         file(
             &format!("share/{BUNDLE_ID}.desktop"),
@@ -1866,6 +1876,8 @@ mod tests {
                 "uninstall.sh",
                 "README.md",
                 "THIRD-PARTY-NOTICES.txt",
+                "LICENSE",
+                "NOTICE",
                 "VERSION",
                 "share/dev.iridis.Iridis.desktop",
                 "sample_project/mix.exs",

@@ -60,7 +60,7 @@ binary checks below on any Linux binary.
    - an `RPATH`/`RUNPATH`, or `.debug_*` sections;
    - the build machine's home folder, or its user name as a word, anywhere in the bytes.
 4. **Packages** `iridis`, `install.sh`, `uninstall.sh`, `README.md`,
-   `THIRD-PARTY-NOTICES.txt`, `VERSION` (`0.0.1-<commit>`), the launcher entry template
+   `THIRD-PARTY-NOTICES.txt`, `LICENSE`, `NOTICE`, `VERSION` (`0.0.1-<commit>`), the launcher entry template
    and `sample_project/` into a reproducible `.tar.gz` (owner 0, the commit's time), reads
    it back, and runs `shellcheck` on the scripts if it is installed.
 5. **With `--smoke`** ([ADR 1213](../adr/1213-linux-install-tests-in-fresh-containers.md)),

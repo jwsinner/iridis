@@ -1,7 +1,8 @@
 # Iridis alpha: release notes
 
-Thanks for testing Iridis. This is a private alpha. Things will break, and we want to hear
-when they do.
+Thanks for trying Iridis. This is an early alpha, open to anyone who wants to try it.
+Things will break, and we want to hear when they do: open an issue at
+<https://github.com/jwsinner/iridis/issues>.
 
 ## What Iridis is
 

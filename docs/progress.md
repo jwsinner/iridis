@@ -4959,3 +4959,9 @@ Running log of ticket work, decisions and deviations, newest first.
 - **README:** rewritten for visitors: what Iridis is, the main features, downloads for Linux and Windows (macOS: build from a clone), the known limitations, reporting a bug, building, the project documents, contributing and the licence. The Specification link now points to `spec.md`; the old one was broken.
 - **Not done:** the demo packages don't ship `LICENSE` yet (next rebuild). The name's trademark check (F-02) is open.
 - **Advisory found on the way (ADR 1431):** `cargo deny` started failing on RUSTSEC-2026-0724 (zbus stops reading a D-Bus connection at an unknown header field). zbus 6 moved from 6.7.0 to the fixed 6.9.0. zbus 5.19.0 has no fixed release and is required by GPUI's accessibility and portal crates, so `deny.toml` ignores the advisory by id: Iridis is only a session-bus client, and the worst case is screen-reader or file-dialog support stopping until a restart. Checked with ide-ui clippy, its tests, journeys and crash cases on Linux.
+
+## 2026-12-28 — Lead: the downloads carry the licence; release notes for an open alpha; the name stays Iridis (ADRs 1432–1433)
+
+- **Licence in every package (ADR 1432):** `LICENSE` and `NOTICE` are at the top of the Linux tarball (and `install.sh` copies them into the install), the Windows zip (CRLF) and the macOS zip and `Iridis.app/Contents/Resources/`. They are embedded in xtask, and a test checks they match the repository's. The package READMEs and build guides say where they are.
+- **Wording:** the release notes no longer call this a private alpha, and the package READMEs point to the public issue tracker instead of "the repository you were invited to".
+- **Name (founder, ADR 1433):** "Iridis" stays for now. The ADR lists what a later rename would touch, including a one-time move of settings and recovery data.

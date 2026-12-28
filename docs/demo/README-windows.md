@@ -2476,10 +2476,13 @@ step that fails, with a screenshot.
 Iridis is built on open-source components. Their licences and notices are in
 `THIRD-PARTY-NOTICES.txt`, next to `iridis.exe`.
 
+Iridis itself is licensed under the Apache License 2.0: see `LICENSE` and `NOTICE`, next
+to the third-party notices.
+
 ## Reporting issues
 
-Open an issue on the Iridis repository you were invited to, using the fields in
-`docs/alpha/issue-template.md`. **? → Export Diagnostics…** collects the version, OS,
+Open an issue at <https://github.com/jwsinner/iridis/issues> with the bug template (its
+fields are in `docs/alpha/issue-template.md`). **? → Export Diagnostics…** collects the version, OS,
 GPU, toolchain report, trace, logs and settings into one zip you can review first (see
 above). Otherwise, include:
 

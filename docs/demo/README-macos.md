@@ -67,7 +67,7 @@ example it prints.
 
 The result is in `target/demo/`:
 
-- `Iridis-demo-macos-arm64/Iridis.app`, with `README.md`, `THIRD-PARTY-NOTICES.txt` and
+- `Iridis-demo-macos-arm64/Iridis.app`, with `README.md`, `THIRD-PARTY-NOTICES.txt`, `LICENSE`, `NOTICE` and
   `sample_project/` next to it;
 - `Iridis-demo-macos-arm64.zip`, the same folder zipped (for another Mac);
 - `Iridis-demo-macos-arm64.build.txt`, with the commit and what was checked.
@@ -2024,10 +2024,13 @@ Iridis is built on open-source components. Their licences and notices are in
 `THIRD-PARTY-NOTICES.txt` next to the app and inside it
 (`Iridis.app/Contents/Resources/`).
 
+Iridis itself is licensed under the Apache License 2.0: see `LICENSE` and `NOTICE`, next
+to the third-party notices.
+
 ## Reporting issues
 
-Open an issue on the Iridis repository you were invited to, using the fields in
-`docs/alpha/issue-template.md`. **Help → Export Diagnostics…** collects the version, OS,
+Open an issue at <https://github.com/jwsinner/iridis/issues> with the bug template (its
+fields are in `docs/alpha/issue-template.md`). **Help → Export Diagnostics…** collects the version, OS,
 GPU, toolchain report, trace, logs and settings into one zip you can review first (see
 above). Otherwise, include:
 

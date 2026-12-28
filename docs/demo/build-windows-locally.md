@@ -2,7 +2,8 @@
 
 `cargo xtask demo windows` makes `Iridis-demo-windows-x86_64.zip`: `iridis.exe`, `README.md`
 (this folder's `README-windows.md`, CRLF), `THIRD-PARTY-NOTICES.txt` from `cargo xtask notices`
-([ADR 0281](../adr/0281-third-party-notices-xtask.md)) and `sample_project/`
+([ADR 0281](../adr/0281-third-party-notices-xtask.md)), Iridis' own `LICENSE` and `NOTICE`
+([ADR 1432](../adr/1432-the-packages-carry-iridis-licence.md)) and `sample_project/`
 (`fixtures/library`). It is the same command on Windows and on Linux. On Windows it builds
 natively ([ADR 1234](../adr/1234-demo-windows-builds-natively-on-windows.md)). On Linux it
 cross-builds in Docker ([ADR 0280](../adr/0280-local-windows-demo-cross-build.md),

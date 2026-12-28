@@ -826,3 +826,5 @@ decision and the Gate A record. Other decisions start at 0005.
 | [1424](1424-the-caret-after-u-is-where-the-editor-put-it.md) | After `u` or `<C-r>` the caret is where the editor's undo put it, snapped to a character | accepted |
 | [1430](1430-iridis-is-licensed-under-apache-2-0.md) | Iridis is licensed under Apache-2.0 (founder's decision); contributions use DCO sign-off, no CLA (F-02) | accepted |
 | [1431](1431-zbus-5-advisory-accepted-until-gpui-moves-to-zbus-6.md) | RUSTSEC-2026-0724: zbus 6 updated to 6.9.0; zbus 5 (GPUI's accessibility and portal crates, no fixed 5.x) ignored by id in `deny.toml` until GPUI moves to zbus 6 | accepted |
+| [1432](1432-the-packages-carry-iridis-licence.md) | Every package (Linux tarball and install, Windows zip, macOS zip and bundle) carries Iridis' own `LICENSE` and `NOTICE`, embedded in xtask (F-02) | accepted |
+| [1433](1433-the-name-stays-iridis-for-now.md) | The name stays "Iridis" for now (founder); what a later rename would touch, and that it needs a one-time move of settings and recovery data | accepted |

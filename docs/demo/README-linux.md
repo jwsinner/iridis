@@ -80,8 +80,8 @@ start it from a terminal with `iridis`: the error is printed there.
 
 ## Reporting a problem
 
-Open an issue on the repository you were invited to, using the fields in
-`docs/alpha/issue-template.md`. Help → **Export Diagnostics…** collects the version,
+Open an issue at <https://github.com/jwsinner/iridis/issues> with the bug template (its
+fields are in `docs/alpha/issue-template.md`). Help → **Export Diagnostics…** collects the version,
 system, GPU, toolchain report, logs and settings into one zip you can read before you
 send it; your user name and paths are replaced. Please say which distribution and desktop
 you use (for example "Ubuntu 24.04, GNOME on Wayland"), and attach the `.build.txt` that
@@ -101,3 +101,6 @@ logs and recovery data. It prints where they are; delete `~/.local/state/iridis`
 
 Iridis is built on open-source components. Their licences and notices are in
 `THIRD-PARTY-NOTICES.txt`, next to this file and in `~/.local/opt/iridis/current/`.
+
+Iridis itself is licensed under the Apache License 2.0: see `LICENSE` and `NOTICE`, next
+to the third-party notices.
